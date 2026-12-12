@@ -3,24 +3,33 @@
 # Smash
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
-production-ready [Stash](https://github.com/stashapp/stash) plugin that:
+production-ready [Stash](https://github.com/stashapp/stash) plugin that
+brings your paid studio subscriptions into your library, next to your
+local files.
 
-- **Subscription hierarchy** - group StashDB studios and parent networks
-  (e.g. *Brazzers*, *Mofos*, *Reality Kings* plus their sub-studios) under
-  "subscription accounts" and toggle each network or sub-studio on/off.
-- **StashDB ingestion** - a Python task imports (or refreshes) metadata-only
-  scenes for every enabled subscription: title, date, details, performers,
-  tags, studio, cover image, StashID and the official scene URL.
-- **One-click filtering** - a `Subscribed` tag (plus per-account
+## Why use it
+
+- **One library: stream what you pay for, play what you own.** Group the
+  StashDB studios and networks you subscribe to (Brazzers, Mofos, Reality
+  Kings, ...) under subscription accounts and toggle each network or
+  sub-studio on/off. Their scenes appear in Stash as a browsable,
+  metadata-only collection - no files are downloaded. With **no local
+  file**, play opens the studio's official page so you can stream it with
+  your active subscription; **with a local file**, Stash's normal player
+  takes over and you just get a small "Open on `<Studio>`" chip.
+- **Filter what you pay for.** A `Subscribed` tag (plus per-account
   `Sub: <name>` tags) is kept in sync on scenes and studios, and a
-  **Subscribed Only** button is added to the scenes toolbar.
-- **Smart play button** - when a scene has **no local file** (`files.length === 0`)
-  clicking play opens the official scene URL in a new tab so you can stream it
-  with your active subscription. Scenes **with** a local file keep Stash's
-  normal player and only get a secondary "Open on `<Studio>`" chip.
-- **Play tracking** - every click on a Watch/Stream/Open-on link records a
-  play on the scene (play count, last played, history), so your Stash stats
-  include sessions streamed on the studio's site.
+  **Subscribed Only** button in the scenes toolbar jumps straight to your
+  subscribed content.
+- **Complete stats, even for streams.** Every Watch/Stream/Open-on click
+  records a play on the scene (play count, last played, history), so
+  sessions streamed on studio sites show up in your Stash stats and
+  sorting just like local playback.
+- **Kind to StashDB.** Syncs are incremental and paced to the rate
+  StashDB's [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336)
+  ask for (default 60 requests/min) - a steady-state run costs about one
+  page per subscription, gentle on the shared database and no risk to
+  your API access.
 
 ---
 
