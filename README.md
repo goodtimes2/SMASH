@@ -256,6 +256,14 @@ plugins/smash/
 * No JSX/npm build step: the UI is plain `React.createElement` against
   `window.PluginApi`.
 
+## Feature requests
+
+No code contributions, but suggestions are welcome.
+Open an issue - describe the idea in your own words.
+AI-generated issues and pull requests will be closed without review.
+
+[![Open a feature request](https://img.shields.io/badge/Feature_request-Open_an_issue-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/sparks1223/smash/issues/new)
+
 ## License
 
 MIT - see [LICENSE](LICENSE).
