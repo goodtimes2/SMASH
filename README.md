@@ -5,8 +5,8 @@
 Your paid studio subscriptions, next to your local files.
 
 **✨ AI usage** - this project was enabled by AI.  
-Setup help? Point your AI of choice at this README.  
-The [route addons](#optional-route-addon-networks-through-your-bundle) are the trickiest part.
+
+Setup help? Point your AI of choice at this README. The [route addons](#optional-route-addon-networks-through-your-bundle) are the trickiest part.
 
 ## Features
 
