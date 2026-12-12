@@ -1,0 +1,420 @@
+/*
+ * Subscription Manager & External Launcher
+ * Styling for the plugin page, scene-card badges, scene-page overlays and the
+ * "Subscribed Only" list toolbar toggle. Tuned for Stash's dark theme.
+ */
+
+:root {
+  --sm-accent: #d14ba8;
+  --sm-accent-strong: #b13a8d;
+  --sm-accent-soft: rgba(209, 75, 168, 0.18);
+  --sm-panel-bg: #202024;
+  --sm-panel-bg-2: #26262b;
+  --sm-border: rgba(255, 255, 255, 0.09);
+  --sm-text: #e9e9ec;
+  --sm-text-muted: #9a9aa2;
+}
+
+/* ------------------------------------------------------------------ page -- */
+
+.sm-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 4rem;
+  color: var(--sm-text);
+}
+
+.sm-page h1 {
+  font-size: 1.6rem;
+  margin-bottom: 0.25rem;
+}
+
+.sm-page .sm-subtitle {
+  color: var(--sm-text-muted);
+  margin-bottom: 1.5rem;
+}
+
+.sm-section {
+  background: var(--sm-panel-bg);
+  border: 1px solid var(--sm-border);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.sm-section > h2 {
+  font-size: 1.1rem;
+  margin: 0 0 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sm-muted {
+  color: var(--sm-text-muted);
+}
+
+.sm-small {
+  font-size: 0.82rem;
+}
+
+.sm-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+}
+
+.sm-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sm-row + .sm-row {
+  margin-top: 0.6rem;
+}
+
+.sm-grow {
+  flex: 1 1 auto;
+}
+
+.sm-status-ok {
+  color: #7bd88f;
+}
+
+.sm-status-bad {
+  color: #ff7676;
+}
+
+.sm-divider {
+  border: 0;
+  border-top: 1px solid var(--sm-border);
+  margin: 1rem 0;
+}
+
+/* ------------------------------------------------------------- accounts -- */
+
+.sm-account {
+  border: 1px solid var(--sm-border);
+  border-radius: 10px;
+  background: var(--sm-panel-bg-2);
+  padding: 0.9rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.sm-account-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.sm-account-name-input {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--sm-text);
+  font-size: 1.05rem;
+  font-weight: 600;
+  padding: 0.15rem 0.4rem;
+  min-width: 10rem;
+}
+
+.sm-account-name-input:hover,
+.sm-account-name-input:focus {
+  border-color: var(--sm-border);
+  outline: none;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sm-entries {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sm-entry {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+}
+
+.sm-entry:hover {
+  border-color: var(--sm-border);
+}
+
+.sm-entry.mode-network {
+  background: var(--sm-accent-soft);
+}
+
+.sm-entry-name {
+  font-weight: 500;
+}
+
+.sm-entry-kind {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--sm-border);
+  color: var(--sm-text-muted);
+}
+
+.sm-entry.mode-network .sm-entry-kind {
+  color: #f2b7de;
+  border-color: rgba(209, 75, 168, 0.5);
+}
+
+.sm-entry-children {
+  margin: 0.2rem 0 0.5rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+}
+
+.sm-child-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.2rem 0;
+  font-size: 0.88rem;
+  color: var(--sm-text-muted);
+}
+
+.sm-child-row .form-check-input {
+  cursor: pointer;
+}
+
+/* --------------------------------------------------------------- search -- */
+
+.sm-tabs {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+.sm-tab {
+  padding: 0.3rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--sm-border);
+  background: transparent;
+  color: var(--sm-text-muted);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.sm-tab.active {
+  background: var(--sm-accent-soft);
+  color: var(--sm-text);
+  border-color: rgba(209, 75, 168, 0.55);
+}
+
+.sm-search-results {
+  margin-top: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.sm-search-result {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.45rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid transparent;
+}
+
+.sm-search-result:hover {
+  border-color: var(--sm-border);
+}
+
+.sm-search-result-meta {
+  font-size: 0.78rem;
+  color: var(--sm-text-muted);
+  flex: 1 1 auto;
+}
+
+.sm-result-name {
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------ subscribed toggle -- */
+
+.sm-subscribed-toggle.sm-toolbar-btn {
+  white-space: nowrap;
+}
+
+.sm-toolbar-btn {
+  margin-left: 0.25rem;
+}
+
+/* ---------------------------------------------------------- scene badge -- */
+
+.sm-stream-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(17, 17, 20, 0.82);
+  color: #fff;
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sm-stream-badge:hover {
+  background: var(--sm-accent-strong);
+  border-color: #fff;
+}
+
+.sm-stream-badge .sm-arrow {
+  font-size: 0.8em;
+}
+
+/* --------------------------------------------------- scene page overlay -- */
+
+/* The player column is a flex child; make it the containing block for the
+   overlay panel portaled into it. This does not affect layout. */
+.scene-player-container {
+  position: relative;
+}
+
+.sm-watch-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background-color: #101013;
+  background-size: cover;
+  background-position: center;
+  color: #fff;
+  padding: 1.5rem;
+}
+
+.sm-watch-panel.inline {
+  position: static;
+  border-radius: 10px;
+  min-height: 180px;
+}
+
+.sm-watch-panel-inner {
+  max-width: 30rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  background: rgba(18, 18, 22, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 14px;
+  padding: 1.25rem 1.75rem 1.05rem;
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+}
+
+/* Fallback when backdrop-filter is unavailable: solid-ish panel for contrast */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sm-watch-panel-inner {
+    background: rgba(18, 18, 22, 0.72);
+  }
+}
+
+.sm-watch-kicker {
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.6);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+.sm-watch-title {
+  margin: 0;
+  font-size: 1.15rem;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.55);
+}
+
+.sm-watch-button {
+  background: var(--sm-accent);
+  border-color: var(--sm-accent);
+  color: #fff;
+  font-weight: 600;
+  padding: 0.55rem 1.4rem;
+  border-radius: 999px;
+  border-width: 1px;
+  border-style: solid;
+  font-size: 1rem;
+}
+
+.sm-watch-button:hover {
+  background: var(--sm-accent-strong);
+  border-color: var(--sm-accent-strong);
+  color: #fff;
+}
+
+.sm-watch-alt-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  justify-content: center;
+  font-size: 0.72rem;
+}
+
+.sm-watch-alt-links a {
+  color: rgba(255, 255, 255, 0.42);
+  text-decoration: none;
+  transition: color 120ms ease-in-out;
+}
+
+.sm-watch-alt-links a:hover {
+  color: rgba(255, 255, 255, 0.85);
+  text-decoration: none;
+}
+
+.sm-toolbar-chip {
+  border-radius: 999px;
+}
+
+/* --------------------------------------------------------------- nav bar -- */
+
+.sm-nav-link {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  padding: 0.5rem 1rem !important;
+  margin-right: 0.75rem;
+  color: rgba(255, 255, 255, 0.8);
+  font-weight: 500;
+  white-space: nowrap;
+  border-radius: 4px;
+}
+
+.sm-nav-link:hover {
+  color: #fff;
+  text-decoration: none;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sm-nav-link.active {
+  color: #fff;
+  text-decoration: none;
+}

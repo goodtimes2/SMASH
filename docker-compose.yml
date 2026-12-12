@@ -1,0 +1,92 @@
+# Subscription Manager & External Launcher - throwaway test environment.
+#
+# This stack is fully self-contained: everything lives in this folder
+# (./config, ./data, ./metadata, ...) and Stash listens on port 9999, so it
+# can run side by side with your main Stash instance. A lightweight
+# `scheduler` sidecar runs the daily StashDB refresh - see README
+# "Keep everything up to date on a schedule".
+#
+#   docker compose up -d --build      # start (builds the image once)
+#   docker compose logs -f stash      # follow logs
+#   docker compose logs -f scheduler  # daily refresh sidecar
+#   docker compose down               # stop
+#
+# The UI is at http://localhost:9999
+services:
+  stash:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stash-subscription-manager:dev
+    container_name: stash-subscription-manager
+    restart: unless-stopped
+    ports:
+      - "9999:9999"
+      # 8999 is only used by the optional bundled mock StashDB helper
+      # (tools/mock_stashdb.py) - see README "Test without a StashDB account".
+      - "8999:8999"
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "3"
+        max-size: "2m"
+    environment:
+      - STASH_STASH=/data/
+      - STASH_GENERATED=/generated/
+      - STASH_METADATA=/metadata/
+      - STASH_CACHE=/cache/
+      # Store scene covers / blobs on the mounted ./blobs volume.
+      - STASH_BLOBS=/blobs/
+      # Adjust below to change the default port (9999). Must match the
+      # container side of the port mapping above.
+      - STASH_PORT=9999
+      # Set your timezone, e.g. America/New_York or Europe/Berlin
+      # https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+      - TZ=Etc/UTC
+    volumes:
+      # Configs, database, scrapers and plugins live here.
+      - ./config:/root/.stash
+      # Local media (optional). Drop a few videos in here if you want to
+      # test the "local file wins" playback path as well.
+      - ./data:/data
+      # Stash's metadata location.
+      - ./metadata:/metadata
+      # Cache content.
+      - ./cache:/cache
+      # Binary blob data (scene covers, images).
+      - ./blobs:/blobs
+      # Generated content (screenshots, previews, transcodes, sprites).
+      - ./generated:/generated
+      # Live-mounted plugin source. Edit files locally and click
+      # Settings -> Plugins -> "Reload plugins" in the UI to pick up changes.
+      - ./plugins/subscription_manager:/root/.stash/plugins/subscription_manager
+
+  # Daily refresh sidecar: runs tools/scheduled_update.py inside the stack,
+  # so the schedule travels with the app instead of living in a host crontab.
+  # Change the time with --time below and the timezone with TZ.
+  scheduler:
+    image: python:3-alpine
+    container_name: stash-subscription-scheduler
+    restart: unless-stopped
+    depends_on:
+      - stash
+    environment:
+      # Timezone that decides when "20:00" fires for the daily run.
+      # https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+      - TZ=Etc/UTC
+      # Reach Stash through the compose network by service name.
+      - STASH_URL=http://stash:9999/graphql
+    volumes:
+      # The refresh scripts themselves (read-only), plus the log folder.
+      - ./tools:/tools:ro
+      - ./logs:/logs
+      # Optional API-key lookup (only needed if Stash auth is enabled).
+      - ./config/config.yml:/config/config.yml:ro
+    command: >-
+      python3 -u /tools/scheduler_loop.py --time 20:00
+      --log /logs/scheduled_update.log
+    logging:
+      driver: "json-file"
+      options:
+        max-file: "3"
+        max-size: "2m"

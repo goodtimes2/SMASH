@@ -1,0 +1,2829 @@
+#!/usr/bin/env python3
+"""Subscription Manager & External Launcher - backend task script.
+
+This script runs as an external Stash plugin task (``interface: raw``). Stash
+spawns it with ``python3`` (installed in the test image) and, when triggered
+from the UI, pipes a JSON payload to stdin containing the server connection
+details and task arguments. It can also be run manually, e.g.::
+
+    docker compose exec stash python3 \\
+        /root/.stash/plugins/subscription_manager/subscription_manager.py \\
+        --mode status
+
+Modes
+-----
+sync      Import/update metadata-only scenes from StashDB for every enabled
+          subscription and keep the subscription tags in sync.
+reconcile Only reconcile the subscription tags (no StashDB import).
+status    Resolve the configured subscriptions against the local database and
+          print studio ids and scene counts without changing anything.
+
+Logging follows the Stash plugin protocol: messages are written to stderr
+prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
+the Stash source). The final machine-readable result is printed to stdout as
+JSON: {"output": "...", "error": "..."} - the raw plugin interface consumes it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import re
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+try:
+    import requests
+except Exception as exc:  # pragma: no cover - only hit on broken installs
+    sys.stderr.write(
+        "[subscription-manager] fatal: the 'requests' module is missing "
+        f"({exc}). Rebuild the container (docker compose build) so the Docker "
+        "image installs the Python dependencies.\n"
+    )
+    raise SystemExit(2)
+
+
+PLUGIN_ID = "subscription_manager"
+PLUGIN_PAGE = "/subscriptions"
+DEFAULT_STASH_URL = "http://localhost:9999/graphql"
+DEFAULT_STASHDB_ENDPOINT = "https://stashdb.org/graphql"
+USER_AGENT = "stash-subscription-manager/1.0"
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SESSION_TIMEOUT = 60
+
+# Hosts that serve scene *metadata* rather than the scene itself. When a
+# scene has several URLs, these are pushed to the end so the watch button
+# opens the actual studio page.
+METADATA_URL_HOSTS = ("theporndb.net", "data18.com", "iafd.com")
+
+# Performer field mapping helpers (StashDB performer records -> Stash fields).
+# --------------------------------------------------------------------------
+# Logging (Stash raw plugin protocol)
+# --------------------------------------------------------------------------
+
+_SOH = "\x01"
+_STX = "\x02"
+
+_LEVELS = {"t": 0, "d": 1, "i": 2, "w": 3, "e": 4}
+_MIN_LEVEL = _LEVELS["i"]
+
+
+def set_log_level(level: str) -> None:
+    global _MIN_LEVEL
+    _MIN_LEVEL = _LEVELS.get(level, _LEVELS["i"])
+
+
+def _emit(level: str, message: str) -> None:
+    if _LEVELS.get(level, 2) < _MIN_LEVEL:
+        return
+    sys.stderr.write(f"{_SOH}{level}{_STX}{message}\n")
+    sys.stderr.flush()
+
+
+def log_trace(message: str) -> None:
+    _emit("t", message)
+
+
+def log_debug(message: str) -> None:
+    _emit("d", message)
+
+
+def log_info(message: str) -> None:
+    _emit("i", message)
+
+
+def log_warning(message: str) -> None:
+    _emit("w", message)
+
+
+def log_error(message: str) -> None:
+    _emit("e", message)
+
+
+def log_progress(value: float) -> None:
+    clamped = max(0.0, min(1.0, float(value)))
+    sys.stderr.write(f"{_SOH}p{_STX}{clamped:.4f}\n")
+    sys.stderr.flush()
+
+
+# --------------------------------------------------------------------------
+# Scene URL selection helpers (stream_url_rewrites)
+# --------------------------------------------------------------------------
+
+
+def _host_of(url: str) -> str:
+    try:
+        return (urlparse(url).netloc or "").lower()
+    except ValueError:
+        return ""
+
+
+def _host_matches(host: str, candidates: Iterable[str]) -> bool:
+    bare = host[4:] if host.startswith("www.") else host
+    for candidate in candidates:
+        candidate = (candidate or "").lower()
+        candidate_bare = candidate[4:] if candidate.startswith("www.") else candidate
+        if candidate_bare and (bare == candidate_bare or bare.endswith("." + candidate_bare)):
+            return True
+    return False
+
+
+def apply_url_rewrites(url: str, rules: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """Return the rewritten URL for the first matching rule, otherwise None."""
+    host = _host_of(url)
+    if not host:
+        return None
+    for rule in rules:
+        match = str(rule.get("match") or "").strip().lower()
+        if not match or match not in host:
+            continue
+        target = rule.get("target")
+        if isinstance(target, str) and target.strip():
+            return target.strip()
+
+        parsed = urlparse(url)
+        changes: Dict[str, Any] = {}
+        set_host = rule.get("set_host")
+        if isinstance(set_host, str) and set_host.strip():
+            changes["netloc"] = set_host.strip()
+        path = parsed.path
+        for replacement in rule.get("path_replace") or []:
+            if isinstance(replacement, (list, tuple)) and len(replacement) == 2:
+                path = path.replace(str(replacement[0]), str(replacement[1]))
+        query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+        for key, value in (rule.get("add_query") or {}).items():
+            query[str(key)] = str(value)
+        changes["path"] = path
+        changes["query"] = urlencode(query)
+        rewritten = urlunparse(parsed._replace(**changes))
+        return rewritten if rewritten and rewritten != url else None
+    return None
+
+
+def parse_url_rewrites(raw: Any) -> List[Dict[str, Any]]:
+    """Parse the `stream_url_rewrites` plugin setting (JSON string or list)."""
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            log_warning("stream_url_rewrites is not valid JSON; ignoring it")
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [
+        entry
+        for entry in raw
+        if isinstance(entry, dict) and str(entry.get("match") or "").strip()
+    ]
+
+
+def rank_scene_urls(
+    urls: Sequence[str],
+    studio_urls: Sequence[str],
+    rules: Sequence[Dict[str, Any]],
+) -> List[str]:
+    """Order a scene's URLs for the external launcher.
+
+    Rewritten URLs (stream_url_rewrites) rank first, then URLs hosted on the
+    scene's own studio domain, then any other URL; metadata aggregator URLs
+    (theporndb/data18/iafd) rank last. The first URL is what the "Stream
+    on ..." badge and the scene-page watch button open.
+    """
+    studio_hosts = [host for host in (_host_of(u) for u in studio_urls) if host]
+    scores: Dict[str, int] = {}
+    order: List[str] = []
+
+    def remember(url: str, score: int) -> None:
+        if not url:
+            return
+        if url not in scores:
+            scores[url] = score
+            order.append(url)
+        else:
+            scores[url] = max(scores[url], score)
+
+    for raw_url in urls:
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            continue
+        url = raw_url.strip()
+        rewritten = apply_url_rewrites(url, rules)
+        if rewritten and rewritten != url:
+            remember(rewritten, 100)
+        host = _host_of(url)
+        if _host_matches(host, studio_hosts):
+            score = 50
+        elif _host_matches(host, METADATA_URL_HOSTS):
+            score = 0
+        else:
+            score = 20
+        remember(url, score)
+
+    return sorted(order, key=lambda item: -scores[item])
+
+
+# --------------------------------------------------------------------------
+# GraphQL plumbing
+# --------------------------------------------------------------------------
+
+
+class ApiError(Exception):
+    """Raised for HTTP or generic GraphQL failures."""
+
+
+class GraphQLResponseError(ApiError):
+    """Raised when a GraphQL response contains an `errors` array."""
+
+
+class GraphQLClient:
+    """Small resilient GraphQL-over-HTTP client shared by Stash and StashDB."""
+
+    def __init__(
+        self,
+        url: str,
+        extra_headers: Optional[Dict[str, str]] = None,
+        cookie: Optional[str] = None,
+        timeout: int = SESSION_TIMEOUT,
+        max_retries: int = 3,
+    ) -> None:
+        self.url = url
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            }
+        )
+        if extra_headers:
+            self.session.headers.update(extra_headers)
+        if cookie:
+            self.session.headers["Cookie"] = cookie
+
+    def gql(self, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        body = {"query": query, "variables": variables or {}}
+        last_error: Optional[Exception] = None
+
+        for attempt in range(self.max_retries):
+            try:
+                response = self.session.post(self.url, json=body, timeout=self.timeout)
+            except requests.RequestException as exc:
+                last_error = exc
+                log_warning(f"Request to {self.url} failed (attempt {attempt + 1}/{self.max_retries}): {exc}")
+                time.sleep(2.0 * (attempt + 1))
+                continue
+
+            if response.status_code in (429, 502, 503, 504):
+                last_error = ApiError(f"HTTP {response.status_code}: {response.text[:200]}")
+                log_warning(
+                    f"Transient HTTP {response.status_code} from {self.url} "
+                    f"(attempt {attempt + 1}/{self.max_retries})"
+                )
+                time.sleep(3.0 * (attempt + 1))
+                continue
+
+            if response.status_code >= 400:
+                raise ApiError(f"HTTP {response.status_code} from {self.url}: {response.text[:500]}")
+
+            try:
+                payload = response.json()
+            except ValueError:
+                raise ApiError(f"Non-JSON response from {self.url}: {response.text[:300]}")
+
+            errors = payload.get("errors")
+            if errors:
+                messages = "; ".join(str(e.get("message", "unknown error")) for e in errors)
+                raise GraphQLResponseError(messages)
+
+            return payload.get("data") or {}
+
+        raise ApiError(f"Request to {self.url} failed after {self.max_retries} attempts: {last_error}")
+
+
+# --------------------------------------------------------------------------
+# Local Stash GraphQL queries/mutations
+# --------------------------------------------------------------------------
+
+Q_CONFIGURATION = """
+query SM_Configuration($ids: [ID!]) {
+  configuration {
+    general {
+      stashBoxes {
+        name
+        endpoint
+        api_key
+        max_requests_per_minute
+      }
+    }
+    plugins(include: $ids)
+  }
+}
+"""
+
+M_CONFIGURE_PLUGIN = """
+mutation SM_ConfigurePlugin($plugin_id: ID!, $input: Map!) {
+  configurePlugin(plugin_id: $plugin_id, input: $input)
+}
+"""
+
+Q_ALL_STUDIOS = """
+query SM_AllStudios {
+  findStudios(filter: { per_page: -1 }) {
+    count
+    studios {
+      id
+      name
+      parent_studio {
+        id
+        name
+      }
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
+Q_ALL_TAGS = """
+query SM_AllTags {
+  findTags(filter: { per_page: -1 }) {
+    count
+    tags {
+      id
+      name
+    }
+  }
+}
+"""
+
+Q_STUDIOS_BY_STASH_ID = """
+query SM_StudiosByStashID($endpoint: String!, $stash_id: String!) {
+  findStudios(
+    studio_filter: {
+      stash_ids_endpoint: { endpoint: $endpoint, stash_ids: [$stash_id], modifier: EQUALS }
+    }
+    filter: { per_page: 10 }
+  ) {
+    count
+    studios {
+      id
+      name
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
+Q_STUDIOS_BY_NAME = """
+query SM_StudiosByName($name: String!) {
+  findStudios(
+    studio_filter: { name: { value: $name, modifier: EQUALS } }
+    filter: { per_page: 10 }
+  ) {
+    count
+    studios {
+      id
+      name
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
+M_STUDIO_CREATE = """
+mutation SM_StudioCreate($input: StudioCreateInput!) {
+  studioCreate(input: $input) {
+    id
+    name
+    parent_studio {
+      id
+      name
+    }
+    stash_ids {
+      endpoint
+      stash_id
+    }
+  }
+}
+"""
+
+M_STUDIO_UPDATE = """
+mutation SM_StudioUpdate($input: StudioUpdateInput!) {
+  studioUpdate(input: $input) {
+    id
+    name
+    parent_studio {
+      id
+      name
+    }
+    stash_ids {
+      endpoint
+      stash_id
+    }
+  }
+}
+"""
+
+M_PERFORMER_CREATE = """
+mutation SM_PerformerCreate($input: PerformerCreateInput!) {
+  performerCreate(input: $input) {
+    id
+    name
+    stash_ids {
+      endpoint
+      stash_id
+    }
+  }
+}
+"""
+
+M_PERFORMER_UPDATE = """
+mutation SM_PerformerUpdate($input: PerformerUpdateInput!) {
+  performerUpdate(input: $input) {
+    id
+    name
+    stash_ids {
+      endpoint
+      stash_id
+    }
+  }
+}
+"""
+
+Q_PERFORMERS_BY_STASH_ID = """
+query SM_PerformersByStashID($endpoint: String!, $stash_id: String!) {
+  findPerformers(
+    performer_filter: {
+      stash_ids_endpoint: { endpoint: $endpoint, stash_ids: [$stash_id], modifier: EQUALS }
+    }
+    filter: { per_page: 10 }
+  ) {
+    count
+    performers {
+      id
+      name
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
+Q_PERFORMERS_BY_NAME = """
+query SM_PerformersByName($name: String!) {
+  findPerformers(
+    performer_filter: { name: { value: $name, modifier: EQUALS } }
+    filter: { per_page: 10 }
+  ) {
+    count
+    performers {
+      id
+      name
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
+M_TAG_CREATE = """
+mutation SM_TagCreate($input: TagCreateInput!) {
+  tagCreate(input: $input) {
+    id
+    name
+  }
+}
+"""
+
+Q_TAGS_BY_NAME = """
+query SM_TagsByName($name: String!) {
+  findTags(tag_filter: { name: { value: $name, modifier: EQUALS } }, filter: { per_page: 10 }) {
+    count
+    tags {
+      id
+      name
+    }
+  }
+}
+"""
+
+Q_SCENES_BY_STASH_ID = """
+query SM_ScenesByStashID($endpoint: String!, $stash_id: String!) {
+  findScenes(
+    scene_filter: {
+      stash_ids_endpoint: { endpoint: $endpoint, stash_ids: [$stash_id], modifier: EQUALS }
+    }
+    filter: { per_page: 10 }
+  ) {
+    count
+    scenes {
+      id
+    }
+  }
+}
+"""
+
+Q_SCENES_BY_URL = """
+query SM_ScenesByURL($url: String!) {
+  findScenes(scene_filter: { url: { value: $url, modifier: EQUALS } }, filter: { per_page: 10 }) {
+    count
+    scenes {
+      id
+    }
+  }
+}
+"""
+
+Q_SCENE = """
+query SM_Scene($id: ID!) {
+  findScene(id: $id) {
+    id
+    title
+    details
+    code
+    date
+    urls
+    organized
+    files {
+      id
+    }
+    studio {
+      id
+      name
+    }
+    performers {
+      id
+    }
+    tags {
+      id
+      name
+    }
+    stash_ids {
+      endpoint
+      stash_id
+    }
+  }
+}
+"""
+
+M_SCENE_CREATE = """
+mutation SM_SceneCreate($input: SceneCreateInput!) {
+  sceneCreate(input: $input) {
+    id
+    title
+  }
+}
+"""
+
+M_SCENE_UPDATE = """
+mutation SM_SceneUpdate($input: SceneUpdateInput!) {
+  sceneUpdate(input: $input) {
+    id
+    title
+  }
+}
+"""
+
+Q_SCENES_PAGE = """
+query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      tags {
+        id
+      }
+      studio {
+        id
+      }
+    }
+  }
+}
+"""
+
+Q_STUDIOS_PAGE = """
+query SM_StudiosPage($studio_filter: StudioFilterType, $page: Int!, $per_page: Int!) {
+  findStudios(studio_filter: $studio_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    studios {
+      id
+      tags {
+        id
+      }
+    }
+  }
+}
+"""
+
+Q_STUDIOS_BY_IDS = """
+query SM_StudiosByIds($ids: [ID!]) {
+  findStudios(ids: $ids, filter: { per_page: -1 }) {
+    studios {
+      id
+      tags {
+        id
+      }
+    }
+  }
+}
+"""
+
+M_BULK_SCENE_TAGS = """
+mutation SM_BulkSceneTags($input: BulkSceneUpdateInput!) {
+  bulkSceneUpdate(input: $input) {
+    id
+  }
+}
+"""
+
+M_BULK_STUDIO_TAGS = """
+mutation SM_BulkStudioTags($input: BulkStudioUpdateInput!) {
+  bulkStudioUpdate(input: $input) {
+    id
+  }
+}
+"""
+
+
+# --------------------------------------------------------------------------
+# StashDB (stash-box) queries
+# --------------------------------------------------------------------------
+
+
+def build_box_scenes_query(
+    include_release_date: bool,
+    urls_are_objects: bool,
+    include_images: bool,
+    include_updated: bool = True,
+) -> str:
+    date_fields = "release_date\n      date" if include_release_date else "date"
+    updated_field = "\n      updated" if include_updated else ""
+    urls_field = "urls { url }" if urls_are_objects else "urls"
+    image_field = "\n      images { url }" if include_images else ""
+    return f"""
+query SM_BoxScenes($input: SceneQueryInput!) {{
+  queryScenes(input: $input) {{
+    count
+    scenes {{
+      id
+      title
+      details
+      code
+      director
+      duration
+      {date_fields}{updated_field}
+      {urls_field}{image_field}
+      studio {{
+        id
+        name
+        urls {{
+          url
+        }}
+        parent {{
+          id
+          name
+          parent {{
+            id
+            name
+          }}
+        }}
+      }}
+      performers {{
+        as
+        performer {{
+          id
+          name
+        }}
+      }}
+      tags {{
+        id
+        name
+      }}
+    }}
+  }}
+}}
+"""
+
+
+BOX_QUERY_STUDIOS_V1 = """
+query SM_BoxStudios($term: String!, $page: Int!, $per_page: Int!) {
+  queryStudios(input: { names: $term, page: $page, per_page: $per_page }) {
+    count
+    studios {
+      id
+      name
+      parent {
+        id
+        name
+      }
+      sub_studios(input: { per_page: 1 }) {
+        count
+      }
+    }
+  }
+}
+"""
+
+BOX_QUERY_STUDIOS_V2 = """
+query SM_BoxStudios($term: String!, $page: Int!, $per_page: Int!) {
+  queryStudios(input: { names: $term, page: $page, per_page: $per_page }) {
+    count
+    studios {
+      id
+      name
+      parent {
+        id
+        name
+      }
+    }
+  }
+}
+"""
+
+BOX_QUERY_STUDIOS_V3 = """
+query SMLegacyStudioSearch($term: String!, $limit: Int!) {
+  searchStudio(term: $term, limit: $limit) {
+    id
+    name
+    parent {
+      id
+      name
+    }
+  }
+}
+"""
+
+BOX_QUERY_SUB_STUDIOS_V1 = """
+query SM_BoxSubStudios($id: ID!, $page: Int!, $per_page: Int!) {
+  findStudio(id: $id) {
+    id
+    name
+    sub_studios(input: { page: $page, per_page: $per_page }) {
+      count
+      studios {
+        id
+        name
+      }
+    }
+  }
+}
+"""
+
+BOX_QUERY_SUB_STUDIOS_V2 = """
+query SM_BoxSubStudios($id: ID!) {
+  findStudio(id: $id) {
+    id
+    name
+    child_studios {
+      id
+      name
+    }
+  }
+}
+"""
+
+
+# --------------------------------------------------------------------------
+# Local data caches
+# --------------------------------------------------------------------------
+
+
+class StudioIndex:
+    """All local studios, indexed for fast resolution during a sync."""
+
+    def __init__(self) -> None:
+        self.by_id: Dict[str, Dict[str, Any]] = {}
+        self.by_stash_id: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        self.by_name: Dict[str, Dict[str, Any]] = {}
+        self.children: Dict[str, List[str]] = {}
+
+    def load(self, stash: "StashClient") -> None:
+        data = stash.gql(Q_ALL_STUDIOS)
+        studios = ((data.get("findStudios") or {}).get("studios")) or []
+        for studio in studios:
+            self.add(studio)
+        log_debug(f"Loaded {len(self.by_id)} local studios")
+
+    def add(self, studio: Dict[str, Any]) -> None:
+        studio_id = str(studio.get("id") or "")
+        if not studio_id:
+            return
+        self.by_id[studio_id] = studio
+        name = (studio.get("name") or "").strip()
+        if name:
+            self.by_name.setdefault(name.casefold(), studio)
+        for stash_id in studio.get("stash_ids") or []:
+            endpoint = stash_id.get("endpoint")
+            box_id = stash_id.get("stash_id")
+            if endpoint and box_id:
+                self.by_stash_id[(endpoint, str(box_id))] = studio
+        parent = studio.get("parent_studio") or {}
+        parent_id = str(parent.get("id") or "")
+        if parent_id:
+            self.children.setdefault(parent_id, [])
+            if studio_id not in self.children[parent_id]:
+                self.children[parent_id].append(studio_id)
+
+    def descendants_of(self, studio_id: str) -> Set[str]:
+        result: Set[str] = set()
+        stack = [studio_id]
+        while stack:
+            current = stack.pop()
+            for child_id in self.children.get(current, []):
+                if child_id not in result:
+                    result.add(child_id)
+                    stack.append(child_id)
+        return result
+
+    def find_by_name(self, name: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not name:
+            return None
+        return self.by_name.get(name.strip().casefold())
+
+    def find_by_stash_id(self, endpoint: str, box_id: str) -> Optional[Dict[str, Any]]:
+        return self.by_stash_id.get((endpoint, str(box_id)))
+
+    def all_ids(self) -> List[str]:
+        return list(self.by_id.keys())
+
+
+class TagIndex:
+    """All local tags, indexed by name for fast resolution."""
+
+    def __init__(self) -> None:
+        self.by_id: Dict[str, Dict[str, Any]] = {}
+        self.by_name: Dict[str, Dict[str, Any]] = {}
+
+    def load(self, stash: "StashClient") -> None:
+        data = stash.gql(Q_ALL_TAGS)
+        tags = ((data.get("findTags") or {}).get("tags")) or []
+        for tag in tags:
+            self.add(tag)
+        log_debug(f"Loaded {len(self.by_id)} local tags")
+
+    def add(self, tag: Dict[str, Any]) -> None:
+        tag_id = str(tag.get("id") or "")
+        if not tag_id:
+            return
+        self.by_id[tag_id] = tag
+        name = (tag.get("name") or "").strip()
+        if name:
+            self.by_name.setdefault(name.casefold(), tag)
+
+    def find_by_name(self, name: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not name:
+            return None
+        return self.by_name.get(name.strip().casefold())
+
+    def all_ids(self) -> List[str]:
+        return list(self.by_id.keys())
+
+
+# --------------------------------------------------------------------------
+# Stash client
+# --------------------------------------------------------------------------
+
+
+class StashClient(GraphQLClient):
+    """GraphQL access to the local Stash instance + resolution caches."""
+
+    def __init__(self, url: str, cookie: Optional[str] = None) -> None:
+        super().__init__(url, cookie=cookie)
+        self.studio_index: Optional[StudioIndex] = None
+        self.tag_index: Optional[TagIndex] = None
+        self._performer_cache: Dict[Tuple[str, str], Optional[str]] = {}
+        self._plugin_settings: Optional[Dict[str, Any]] = None
+
+    # -------------------------------------------------------------- config --
+
+    def get_configuration(self) -> Dict[str, Any]:
+        data = self.gql(Q_CONFIGURATION, {"ids": [PLUGIN_ID]})
+        return data.get("configuration") or {}
+
+    def get_plugin_settings(self, refresh: bool = False) -> Dict[str, Any]:
+        if self._plugin_settings is not None and not refresh:
+            return self._plugin_settings
+        configuration = self.get_configuration()
+        plugins_map = configuration.get("plugins") or {}
+        settings: Dict[str, Any] = {}
+        if isinstance(plugins_map, dict):
+            entry = plugins_map.get(PLUGIN_ID)
+            if isinstance(entry, dict):
+                settings = entry
+            elif all(not isinstance(v, dict) for v in plugins_map.values()):
+                # Defensive: some Stash versions may return the settings map directly.
+                settings = plugins_map
+        self._plugin_settings = settings
+        return settings
+
+    def save_plugin_setting(self, key: str, value: Any) -> None:
+        """Merge a single key into the plugin settings via configurePlugin."""
+        current = dict(self.get_plugin_settings(refresh=True))
+        current[key] = value
+        self.gql(M_CONFIGURE_PLUGIN, {"plugin_id": PLUGIN_ID, "input": current})
+        self._plugin_settings = current
+
+    # ------------------------------------------------------------- studios --
+
+    def ensure_studio_index(self) -> StudioIndex:
+        if self.studio_index is None:
+            index = StudioIndex()
+            index.load(self)
+            self.studio_index = index
+        return self.studio_index
+
+    def find_studio_by_stash_id(self, endpoint: str, box_id: str) -> Optional[Dict[str, Any]]:
+        index = self.ensure_studio_index()
+        found = index.find_by_stash_id(endpoint, box_id)
+        if found:
+            return found
+        data = self.gql(Q_STUDIOS_BY_STASH_ID, {"endpoint": endpoint, "stash_id": str(box_id)})
+        studios = ((data.get("findStudios") or {}).get("studios")) or []
+        if studios:
+            index.add(studios[0])
+            return studios[0]
+        return None
+
+    def find_studio_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+        index = self.ensure_studio_index()
+        found = index.find_by_name(name)
+        if found:
+            return found
+        data = self.gql(Q_STUDIOS_BY_NAME, {"name": name})
+        studios = ((data.get("findStudios") or {}).get("studios")) or []
+        if len(studios) == 1:
+            index.add(studios[0])
+            return studios[0]
+        return None
+
+    def attach_studio_stash_id(
+        self, studio: Dict[str, Any], endpoint: str, box_id: str
+    ) -> None:
+        existing = [
+            {"endpoint": s.get("endpoint"), "stash_id": s.get("stash_id")}
+            for s in studio.get("stash_ids") or []
+        ]
+        if any(s.get("endpoint") == endpoint and str(s.get("stash_id")) == str(box_id) for s in existing):
+            return
+        merged = existing + [{"endpoint": endpoint, "stash_id": str(box_id)}]
+        result = self.gql(
+            M_STUDIO_UPDATE,
+            {"input": {"id": str(studio["id"]), "stash_ids": merged}},
+        )
+        updated = (result.get("studioUpdate") or {})
+        if updated:
+            studio.update(updated)
+            self.ensure_studio_index().add(studio)
+
+    def update_studio_parent(self, studio: Dict[str, Any], parent_id: str) -> None:
+        """Link a studio to a parent (self-heals the local hierarchy)."""
+        result = self.gql(
+            M_STUDIO_UPDATE,
+            {"input": {"id": str(studio["id"]), "parent_id": str(parent_id)}},
+        )
+        updated = result.get("studioUpdate") or {}
+        if updated:
+            studio.update(updated)
+            self.ensure_studio_index().add(studio)
+
+    def create_studio(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        result = self.gql(M_STUDIO_CREATE, {"input": payload})
+        studio = result.get("studioCreate") or {}
+        if studio:
+            self.ensure_studio_index().add(studio)
+        return studio
+
+    # ---------------------------------------------------------- performers --
+
+    def find_performer_by_stash_id(self, endpoint: str, box_id: str) -> Optional[Dict[str, Any]]:
+        key = ("stash", f"{endpoint}:{box_id}")
+        if key in self._performer_cache:
+            performer_id = self._performer_cache[key]
+            if performer_id is None:
+                return None
+            return {"id": performer_id}
+        data = self.gql(Q_PERFORMERS_BY_STASH_ID, {"endpoint": endpoint, "stash_id": str(box_id)})
+        performers = ((data.get("findPerformers") or {}).get("performers")) or []
+        if performers:
+            performer = performers[0]
+            self._performer_cache[key] = str(performer["id"])
+            return performer
+        self._performer_cache[key] = None
+        return None
+
+    def find_performers_by_name(self, name: str) -> List[Dict[str, Any]]:
+        data = self.gql(Q_PERFORMERS_BY_NAME, {"name": name})
+        return ((data.get("findPerformers") or {}).get("performers")) or []
+
+    def attach_performer_stash_id(self, performer: Dict[str, Any], endpoint: str, box_id: str) -> None:
+        existing = [
+            {"endpoint": s.get("endpoint"), "stash_id": s.get("stash_id")}
+            for s in performer.get("stash_ids") or []
+        ]
+        if any(s.get("endpoint") == endpoint and str(s.get("stash_id")) == str(box_id) for s in existing):
+            return
+        merged = existing + [{"endpoint": endpoint, "stash_id": str(box_id)}]
+        self.gql(
+            M_PERFORMER_UPDATE,
+            {"input": {"id": str(performer["id"]), "stash_ids": merged}},
+        )
+        self._performer_cache[("stash", f"{endpoint}:{box_id}")] = str(performer["id"])
+
+    def create_performer(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        result = self.gql(M_PERFORMER_CREATE, {"input": payload})
+        performer = result.get("performerCreate") or {}
+        if performer:
+            self._performer_cache[("stash", f"{payload.get('stash_ids', [{}])[0].get('endpoint')}:{payload.get('stash_ids', [{}])[0].get('stash_id')}")] = str(performer["id"])
+        return performer
+
+    # ---------------------------------------------------------------- tags --
+
+    def ensure_tag_index(self) -> TagIndex:
+        if self.tag_index is None:
+            index = TagIndex()
+            index.load(self)
+            self.tag_index = index
+        return self.tag_index
+
+    def find_tag_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+        index = self.ensure_tag_index()
+        found = index.find_by_name(name)
+        if found:
+            return found
+        data = self.gql(Q_TAGS_BY_NAME, {"name": name})
+        tags = ((data.get("findTags") or {}).get("tags")) or []
+        if tags:
+            index.add(tags[0])
+            return tags[0]
+        return None
+
+    def create_tag(self, name: str) -> Dict[str, Any]:
+        result = self.gql(M_TAG_CREATE, {"input": {"name": name}})
+        tag = result.get("tagCreate") or {}
+        if tag:
+            self.ensure_tag_index().add(tag)
+        return tag
+
+    def ensure_tag(self, name: str) -> Dict[str, Any]:
+        existing = self.find_tag_by_name(name)
+        if existing:
+            return existing
+        return self.create_tag(name)
+
+    # ------------------------------------------------------------- scenes --
+
+    def find_scene_by_stash_id(self, endpoint: str, box_id: str) -> Optional[str]:
+        data = self.gql(Q_SCENES_BY_STASH_ID, {"endpoint": endpoint, "stash_id": str(box_id)})
+        scenes = ((data.get("findScenes") or {}).get("scenes")) or []
+        return str(scenes[0]["id"]) if scenes else None
+
+    def find_scene_by_url(self, url: str) -> Optional[str]:
+        data = self.gql(Q_SCENES_BY_URL, {"url": url})
+        scenes = ((data.get("findScenes") or {}).get("scenes")) or []
+        return str(scenes[0]["id"]) if scenes else None
+
+    def get_scene(self, scene_id: str) -> Optional[Dict[str, Any]]:
+        data = self.gql(Q_SCENE, {"id": scene_id})
+        scene = data.get("findScene")
+        return scene if isinstance(scene, dict) else None
+
+    def create_scene(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        result = self.gql(M_SCENE_CREATE, {"input": payload})
+        return result.get("sceneCreate") or {}
+
+    def update_scene(self, scene_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        request = {"id": scene_id}
+        request.update(payload)
+        result = self.gql(M_SCENE_UPDATE, {"input": request})
+        return result.get("sceneUpdate") or {}
+
+    # ------------------------------------------------------------- pages --
+
+    def scenes_page(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
+        data = self.gql(Q_SCENES_PAGE, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
+    def studios_page(self, studio_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
+        data = self.gql(Q_STUDIOS_PAGE, {"studio_filter": studio_filter, "page": page, "per_page": per_page})
+        return data.get("findStudios") or {"count": 0, "studios": []}
+
+    def studios_missing_tag(self, studio_ids: Sequence[str], tag_id: str) -> List[str]:
+        """Studio ids from the list that do not carry the tag yet."""
+        missing: List[str] = []
+        ids = [str(i) for i in studio_ids]
+        for start in range(0, len(ids), 200):
+            chunk = ids[start : start + 200]
+            data = self.gql(Q_STUDIOS_BY_IDS, {"ids": chunk})
+            studios = ((data.get("findStudios") or {}).get("studios")) or []
+            for studio in studios:
+                tag_ids = {str(t.get("id")) for t in studio.get("tags") or []}
+                if str(tag_id) not in tag_ids:
+                    missing.append(str(studio["id"]))
+        return missing
+
+    def bulk_scene_tags(self, scene_ids: Sequence[str], tag_id: str, mode: str) -> int:
+        ids = [str(i) for i in scene_ids]
+        total = 0
+        for chunk_start in range(0, len(ids), 200):
+            chunk = ids[chunk_start : chunk_start + 200]
+            self.gql(
+                M_BULK_SCENE_TAGS,
+                {"input": {"ids": chunk, "tag_ids": {"ids": [str(tag_id)], "mode": mode}}},
+            )
+            total += len(chunk)
+        return total
+
+    def bulk_studio_tags(self, studio_ids: Sequence[str], tag_id: str, mode: str) -> int:
+        ids = [str(i) for i in studio_ids]
+        total = 0
+        for chunk_start in range(0, len(ids), 200):
+            chunk = ids[chunk_start : chunk_start + 200]
+            self.gql(
+                M_BULK_STUDIO_TAGS,
+                {"input": {"ids": chunk, "tag_ids": {"ids": [str(tag_id)], "mode": mode}}},
+            )
+            total += len(chunk)
+        return total
+
+
+# --------------------------------------------------------------------------
+# StashDB client
+# --------------------------------------------------------------------------
+
+
+class StashBoxClient(GraphQLClient):
+    """GraphQL access to a StashDB (stash-box) instance with graceful
+    degradation for slightly older schemas."""
+
+    def __init__(
+        self, endpoint: str, api_key: Optional[str], max_requests_per_minute: int = 60
+    ) -> None:
+        headers = {"User-Agent": USER_AGENT}
+        if api_key:
+            headers["ApiKey"] = api_key
+        super().__init__(endpoint, extra_headers=headers)
+        # Respect the rate limit configured for this stash-box in Stash.
+        # StashDB's posted API rules ask for <= 60 requests/min by default;
+        # 0/missing means the default, not "unlimited".
+        try:
+            rpm = int(max_requests_per_minute)
+        except (TypeError, ValueError):
+            rpm = 60
+        if rpm <= 0:
+            rpm = 60
+        self.max_requests_per_minute = rpm
+        self.min_interval = 60.0 / rpm
+        self._last_request_at = 0.0
+        self.scene_variant = 0  # index into the scenes query variants
+        self.studio_query_variant = 0
+        self.sub_studios_variant = 0
+
+    def gql(self, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        wait = self.min_interval - (time.monotonic() - self._last_request_at)
+        if wait > 0:
+            time.sleep(wait)
+        self._last_request_at = time.monotonic()
+        return super().gql(query, variables)
+
+    # ------------------------------------------------------------- scenes --
+
+    def query_scenes(self, input_obj: Dict[str, Any]) -> Dict[str, Any]:
+        variants = [
+            (True, True, True, True),
+            (False, True, True, True),
+            (False, False, True, True),
+            (False, False, False, True),
+            (False, False, False, False),
+        ]
+        last_error: Optional[Exception] = None
+
+        while self.scene_variant < len(variants):
+            include_release_date, urls_are_objects, include_images, include_updated = variants[
+                self.scene_variant
+            ]
+            query = build_box_scenes_query(
+                include_release_date, urls_are_objects, include_images, include_updated
+            )
+            try:
+                data = self.gql(query, {"input": input_obj})
+                return data.get("queryScenes") or {"count": 0, "scenes": []}
+            except GraphQLResponseError as exc:
+                message = str(exc)
+                lowered = message.lower()
+                last_error = exc
+                if "release_date" in message and include_release_date:
+                    self.scene_variant = 1
+                    log_debug("StashDB schema has no release_date field; falling back to 'date'")
+                    continue
+                if "images" in message and include_images:
+                    self.scene_variant = 3
+                    log_debug("StashDB schema has no scene images; omitting cover lookups")
+                    continue
+                if "urls" in lowered and urls_are_objects:
+                    self.scene_variant = 2
+                    log_debug("StashDB schema returns scene urls as plain strings; adapting query")
+                    continue
+                if "updated" in lowered and "updated_at" not in lowered and include_updated:
+                    self.scene_variant = 4
+                    log_info(
+                        "StashDB schema has no scene 'updated' field; incremental sync "
+                        "will fall back to full walks"
+                    )
+                    continue
+                raise
+        raise ApiError(f"Unable to query StashDB scenes: {last_error}")
+
+    # ------------------------------------------------------------ studios --
+
+    def query_studios(self, term: str, page: int = 1, per_page: int = 25) -> Dict[str, Any]:
+        """Search studios by name/aliases. Returns {"count", "studios"}."""
+        if self.studio_query_variant == 0:
+            try:
+                data = self.gql(BOX_QUERY_STUDIOS_V1, {"term": term, "page": page, "per_page": per_page})
+                return data.get("queryStudios") or {"count": 0, "studios": []}
+            except GraphQLResponseError as exc:
+                message = str(exc)
+                if "sub_studios" in message:
+                    self.studio_query_variant = 1
+                elif "names" in message or "queryStudios" in message or "StudioQueryInput" in message:
+                    self.studio_query_variant = 2
+                else:
+                    raise
+                log_debug(f"Adapting StashDB studio search after schema mismatch: {message}")
+
+        if self.studio_query_variant == 1:
+            try:
+                data = self.gql(BOX_QUERY_STUDIOS_V2, {"term": term, "page": page, "per_page": per_page})
+                return data.get("queryStudios") or {"count": 0, "studios": []}
+            except GraphQLResponseError as exc:
+                message = str(exc)
+                if "names" in message or "queryStudios" in message or "StudioQueryInput" in message:
+                    self.studio_query_variant = 2
+                else:
+                    raise
+
+        data = self.gql(BOX_QUERY_STUDIOS_V3, {"term": term, "limit": per_page})
+        studios = data.get("searchStudio") or []
+        return {"count": len(studios), "studios": studios}
+
+    def get_sub_studios(self, studio_id: str) -> List[Dict[str, Any]]:
+        """Return all sub-studios of a studio (paged)."""
+        studios: List[Dict[str, Any]] = []
+        if self.sub_studios_variant == 1:
+            data = self.gql(BOX_QUERY_SUB_STUDIOS_V2, {"id": studio_id})
+            studio = data.get("findStudio") or {}
+            return (studio.get("child_studios") or [])[:500]
+
+        try:
+            page = 1
+            while page <= 20:
+                data = self.gql(
+                    BOX_QUERY_SUB_STUDIOS_V1,
+                    {"id": studio_id, "page": page, "per_page": 100},
+                )
+                studio = data.get("findStudio") or {}
+                block = studio.get("sub_studios") or {}
+                studios.extend(block.get("studios") or [])
+                count = block.get("count") or 0
+                if len(studios) >= count or not block.get("studios"):
+                    break
+                page += 1
+            return studios
+        except GraphQLResponseError as exc:
+            if "sub_studios" in str(exc):
+                self.sub_studios_variant = 1
+                log_debug("StashDB schema has no sub_studios field; falling back to child_studios")
+                return self.get_sub_studios(studio_id)
+            raise
+
+
+def normalize_box_scene(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize a raw StashDB scene dict to the shape the importer uses."""
+    date = raw.get("release_date") or raw.get("date") or None
+    if date and not DATE_RE.match(str(date)):
+        date = str(date)[:10]
+        if not DATE_RE.match(date):
+            date = None
+
+    urls: List[str] = []
+    for candidate in raw.get("urls") or []:
+        if isinstance(candidate, dict):
+            candidate = candidate.get("url")
+        if isinstance(candidate, str) and candidate.strip():
+            clean = candidate.strip()
+            if clean not in urls:
+                urls.append(clean)
+
+    cover_url: Optional[str] = None
+    for image in raw.get("images") or []:
+        if isinstance(image, dict) and image.get("url"):
+            cover_url = str(image["url"])
+            break
+
+    performers: List[Dict[str, str]] = []
+    seen_performers: Set[str] = set()
+    for appearance in raw.get("performers") or []:
+        performer = (appearance or {}).get("performer") or {}
+        performer_id = performer.get("id")
+        if performer_id and str(performer_id) not in seen_performers:
+            seen_performers.add(str(performer_id))
+            performers.append(
+                {
+                    "id": str(performer_id),
+                    "name": performer.get("name") or f"Performer {performer_id}",
+                }
+            )
+
+    tags: List[Dict[str, str]] = []
+    seen_tags: Set[str] = set()
+    for tag in raw.get("tags") or []:
+        tag_id = tag.get("id")
+        if tag_id and str(tag_id) not in seen_tags:
+            seen_tags.add(str(tag_id))
+            tags.append({"id": str(tag_id), "name": tag.get("name") or f"Tag {tag_id}"})
+
+    studio = raw.get("studio") or None
+    studio_urls: List[str] = []
+    if isinstance(studio, dict):
+        for candidate in studio.get("urls") or []:
+            if isinstance(candidate, dict):
+                candidate = candidate.get("url")
+            if isinstance(candidate, str) and candidate.strip():
+                studio_urls.append(candidate.strip())
+
+    return {
+        "id": str(raw.get("id") or ""),
+        "title": (raw.get("title") or "").strip() or None,
+        "details": (raw.get("details") or "").strip() or None,
+        "code": (raw.get("code") or "").strip() or None,
+        "date": date,
+        "updated": raw.get("updated"),
+        "urls": urls,
+        "cover_url": cover_url,
+        "studio": studio,
+        "studio_urls": studio_urls,
+        "performers": performers,
+        "tags": tags,
+    }
+
+
+# --------------------------------------------------------------------------
+# Options & state
+# --------------------------------------------------------------------------
+
+WATERMARK_SETTING = "sync_watermarks"
+# Scenes edited on StashDB between the start of one run and the next are
+# covered by overlapping the new watermark with the previous run start.
+WATERMARK_OVERLAP = timedelta(minutes=15)
+
+
+def parse_timestamp(value: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp (Stash/StashDB ``...Z`` form) to UTC."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def format_timestamp(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def watermark_key(endpoint: str, box_id: str) -> str:
+    """Composite key for one sync target in the sync_watermarks setting."""
+    return f"{endpoint}|{box_id}"
+
+
+def parse_sync_watermarks(raw: Any) -> Dict[str, str]:
+    """Parse the ``sync_watermarks`` plugin setting (JSON string or dict)."""
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            log_warning("sync_watermarks is not valid JSON; starting from a clean slate")
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    watermarks: Dict[str, str] = {}
+    for key, value in raw.items():
+        if isinstance(value, str) and value.strip():
+            watermarks[str(key)] = value.strip()
+    return watermarks
+
+
+def parse_last_report(raw: Any) -> Optional[Dict[str, Any]]:
+    """Parse the stored ``last_sync_report`` setting, if it is a JSON object."""
+    if isinstance(raw, dict):
+        report = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            report = json.loads(raw)
+        except ValueError:
+            return None
+    else:
+        return None
+    return report if isinstance(report, dict) else None
+
+
+@dataclass
+class SyncOptions:
+    mode: str = "sync"
+    dry_run: bool = False
+    full: bool = False  # ignore stored watermarks and walk the whole catalog
+    limit: int = 25
+    only_after: Optional[str] = None
+    subscribed_tag_name: str = "Subscribed"
+    tag_enabled: bool = True
+    max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
+    box_page_size: int = 100  # stash-box max page size
+    url_rewrites: List[Dict[str, Any]] = field(default_factory=list)
+
+    @staticmethod
+    def _as_bool(value: Any, default: bool = False) -> bool:
+        if value is None:
+            return default
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+    @classmethod
+    def from_sources(
+        cls, cli: argparse.Namespace, task_args: Dict[str, Any], settings: Dict[str, Any]
+    ) -> "SyncOptions":
+        options = cls()
+
+        mode = cli.mode or task_args.get("mode") or "sync"
+        options.mode = str(mode).strip().lower()
+
+        options.dry_run = bool(cli.dry_run) or cls._as_bool(task_args.get("dry_run"), False)
+
+        options.full = bool(cli.full) or cls._as_bool(task_args.get("full"), False)
+
+        limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 25))
+        try:
+            options.limit = int(limit_raw)
+        except (TypeError, ValueError):
+            options.limit = 25
+        if options.limit <= 0:
+            options.limit = 0  # 0 means "no limit"
+
+        after_raw = cli.after or task_args.get("only_after") or task_args.get("after") or settings.get("only_after") or ""
+        after_raw = str(after_raw).strip()
+        options.only_after = after_raw if DATE_RE.match(after_raw) else None
+
+        tag_name = cli.tag_name or task_args.get("tag_name") or settings.get("subscribed_tag_name") or "Subscribed"
+        options.subscribed_tag_name = str(tag_name).strip() or "Subscribed"
+
+        options.tag_enabled = cls._as_bool(settings.get("tag_scenes"), True)
+        options.url_rewrites = parse_url_rewrites(settings.get("stream_url_rewrites"))
+        if cls._as_bool(task_args.get("no_tags"), False):
+            options.tag_enabled = False
+
+        if cli.max_pages:
+            options.max_pages = int(cli.max_pages)
+
+        return options
+
+
+@dataclass
+class BoxFetchResult:
+    """Outcome of one target's StashDB fetch."""
+
+    box_count: int
+    scenes: List[Dict[str, Any]]
+    incremental: bool
+    watermark: Optional[str]
+    complete: bool
+
+
+def parse_state(raw: Any) -> Dict[str, Any]:
+    if isinstance(raw, dict):
+        state = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            state = json.loads(raw)
+        except ValueError:
+            raise ApiError("The stored subscription state is not valid JSON. Open the Subscription Manager page and re-save it.")
+    else:
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    accounts = state.get("accounts")
+    if not isinstance(accounts, list):
+        state["accounts"] = []
+    return state
+
+
+def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Flatten accounts/studios state into enabled sync targets."""
+    targets: List[Dict[str, Any]] = []
+    seen: Set[Tuple[str, str]] = set()
+
+    for account in state.get("accounts") or []:
+        if not isinstance(account, dict) or account.get("enabled") is False:
+            continue
+        account_name = (account.get("name") or "").strip() or "Subscription"
+        entries = [e for e in (account.get("studios") or []) if isinstance(e, dict) and e.get("box_id")]
+        enabled_parents = {str(e["box_id"]) for e in entries if e.get("kind") == "parent" and e.get("enabled")}
+
+        for entry in entries:
+            if not entry.get("enabled"):
+                continue
+            kind = "parent" if entry.get("kind") == "parent" else "child"
+            if kind == "child" and str(entry.get("parent_box_id") or "") in enabled_parents:
+                continue  # already covered by the enabled network
+            key = (kind, str(entry["box_id"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            excluded: List[str] = []
+            if kind == "parent":
+                excluded = [
+                    str(child.get("box_id"))
+                    for child in entries
+                    if child.get("kind") == "child"
+                    and child.get("enabled") is False
+                    and str(child.get("parent_box_id") or "") == str(entry["box_id"])
+                    and child.get("box_id")
+                ]
+            targets.append(
+                {
+                    "kind": "network" if kind == "parent" else "studio",
+                    "box_id": str(entry["box_id"]),
+                    "name": (entry.get("name") or "").strip() or str(entry["box_id"]),
+                    "account_name": account_name,
+                    "account_id": str(account.get("id") or account_name),
+                    "parent_box_id": str(entry.get("parent_box_id") or "") or None,
+                    "parent_name": (entry.get("parent_name") or "").strip() or None,
+                    "excluded_box_ids": excluded,
+                }
+            )
+    return targets
+
+
+# --------------------------------------------------------------------------
+# Sync engine
+# --------------------------------------------------------------------------
+
+
+class SyncEngine:
+    def __init__(
+        self,
+        stash: StashClient,
+        box: Optional[StashBoxClient],
+        options: SyncOptions,
+        state: Dict[str, Any],
+        watermarks: Optional[Dict[str, str]] = None,
+        last_report: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self.stash = stash
+        self.box = box
+        self.options = options
+        self.state = state
+        self.endpoint = box.url if box else DEFAULT_STASHDB_ENDPOINT
+
+        self._studio_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
+        self._performer_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
+        self._cover_cache: Dict[str, Optional[str]] = {}
+
+        # Incremental sync state: per-target StashDB watermarks + the last
+        # saved report (used to seed watermarks after an upgrade).
+        self.watermarks: Dict[str, str] = dict(watermarks or {})
+        self._initial_watermarks: Dict[str, str] = dict(self.watermarks)
+        self.last_report = last_report
+        self.run_started_at: datetime = datetime.now(timezone.utc)
+
+        self.stats: Dict[str, int] = {
+            "created": 0,
+            "updated": 0,
+            "unchanged": 0,
+            "skipped": 0,
+            "errors": 0,
+            "studios_created": 0,
+            "performers_created": 0,
+            "tags_created": 0,
+            "scenes_tagged": 0,
+            "scenes_untagged": 0,
+            "studios_tagged": 0,
+        }
+        self.target_reports: List[Dict[str, Any]] = []
+
+    # --------------------------------------------------------- resolution --
+
+    def resolve_studio(self, box_studio: Optional[Dict[str, Any]], depth: int = 0) -> Optional[str]:
+        """Resolve (or create) the local studio for a StashDB studio dict."""
+        if not box_studio or not box_studio.get("id"):
+            return None
+        box_id = str(box_studio["id"])
+        cache_key = (self.endpoint, box_id)
+        if cache_key in self._studio_id_cache:
+            return self._studio_id_cache[cache_key]
+
+        index = self.stash.ensure_studio_index()
+        local = index.find_by_stash_id(self.endpoint, box_id)
+
+        if local is None:
+            name = (box_studio.get("name") or "").strip()
+            if name:
+                local = index.find_by_name(name)
+                if local is not None:
+                    log_debug(f"Linking existing studio '{local.get('name')}' to StashDB id {box_id}")
+                    if not self.options.dry_run:
+                        self.stash.attach_studio_stash_id(local, self.endpoint, box_id)
+
+        if local is None:
+            name = (box_studio.get("name") or "").strip() or f"Studio {box_id}"
+            if self.options.dry_run:
+                log_debug(f"DRY RUN: would create studio '{name}' (StashDB id {box_id})")
+                self._studio_id_cache[cache_key] = None
+                return None
+            payload: Dict[str, Any] = {"name": name}
+            parent = box_studio.get("parent")
+            if parent and parent.get("id") and depth < 4:
+                parent_id = self.resolve_studio(parent, depth + 1)
+                if parent_id:
+                    payload["parent_id"] = parent_id
+            payload["stash_ids"] = [{"endpoint": self.endpoint, "stash_id": box_id}]
+            try:
+                created = self.stash.create_studio(payload)
+                self.stats["studios_created"] += 1
+                log_debug(f"Created studio '{name}' (StashDB id {box_id})")
+                local = created
+            except ApiError as exc:
+                log_warning(f"Could not create studio '{name}': {exc}")
+                self.stats["errors"] += 1
+                self._studio_id_cache[cache_key] = None
+                return None
+
+        # Keep the local parent hierarchy in sync with StashDB. Self-heals
+        # studios that exist locally but are missing their parent link.
+        if local is not None and not self.options.dry_run:
+            box_parent = box_studio.get("parent")
+            if box_parent and box_parent.get("id") and depth < 4:
+                current_parent_id = str((local.get("parent_studio") or {}).get("id") or "")
+                desired_parent_id = self.resolve_studio(box_parent, depth + 1)
+                if desired_parent_id and desired_parent_id != current_parent_id:
+                    log_debug(
+                        f"Linking studio '{local.get('name')}' under parent {desired_parent_id} (StashDB hierarchy)"
+                    )
+                    self.stash.update_studio_parent(local, desired_parent_id)
+
+        local_id = str(local["id"])
+        self._studio_id_cache[cache_key] = local_id
+        name = (local.get("name") or "").strip()
+        if name:
+            index.by_name.setdefault(name.casefold(), local)
+        return local_id
+
+    def resolve_performer(self, box_performer: Dict[str, Any]) -> Optional[str]:
+        performer_id = str(box_performer.get("id") or "")
+        name = (box_performer.get("name") or "").strip()
+        if not performer_id and not name:
+            return None
+
+        cache_key = (self.endpoint, performer_id)
+        if performer_id and cache_key in self._performer_id_cache:
+            return self._performer_id_cache[cache_key]
+
+        if performer_id:
+            existing = self.stash.find_performer_by_stash_id(self.endpoint, performer_id)
+            if existing:
+                self._performer_id_cache[cache_key] = str(existing["id"])
+                return str(existing["id"])
+
+        if name:
+            matches = self.stash.find_performers_by_name(name)
+            if len(matches) == 1:
+                performer = matches[0]
+                if performer_id and not self.options.dry_run:
+                    self.stash.attach_performer_stash_id(performer, self.endpoint, performer_id)
+                self._performer_id_cache[cache_key] = str(performer["id"])
+                return str(performer["id"])
+
+        if not name:
+            return None
+
+        if self.options.dry_run:
+            log_debug(f"DRY RUN: would create performer '{name}'")
+            return None
+
+        payload: Dict[str, Any] = {"name": name}
+        if performer_id:
+            payload["stash_ids"] = [{"endpoint": self.endpoint, "stash_id": performer_id}]
+        try:
+            created = self.stash.create_performer(payload)
+            self.stats["performers_created"] += 1
+            log_debug(f"Created performer '{name}'")
+            created_id = str(created.get("id") or "")
+            if performer_id and created_id:
+                self._performer_id_cache[cache_key] = created_id
+            return created_id or None
+        except ApiError as exc:
+            log_warning(f"Could not create performer '{name}': {exc}")
+            self.stats["errors"] += 1
+            return None
+
+    def resolve_tag(self, name: str) -> Optional[str]:
+        name = (name or "").strip()
+        if not name:
+            return None
+        existing = self.stash.find_tag_by_name(name)
+        if existing:
+            return str(existing["id"])
+        if self.options.dry_run:
+            log_debug(f"DRY RUN: would create tag '{name}'")
+            return None
+        try:
+            created = self.stash.create_tag(name)
+            self.stats["tags_created"] += 1
+            log_debug(f"Created tag '{name}'")
+            return str(created.get("id") or "") or None
+        except ApiError as exc:
+            log_warning(f"Could not create tag '{name}': {exc}")
+            self.stats["errors"] += 1
+            return None
+
+    def download_cover(self, url: str) -> Optional[str]:
+        """Download a cover image and return it as a base64 data URI."""
+        if url in self._cover_cache:
+            return self._cover_cache[url]
+        data_uri: Optional[str] = None
+        try:
+            response = requests.get(
+                url,
+                timeout=25,
+                headers={"User-Agent": USER_AGENT},
+            )
+            if response.status_code == 200 and response.content and len(response.content) <= 10 * 1024 * 1024:
+                content_type = (response.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+                if not content_type.startswith("image/"):
+                    content_type = "image/jpeg"
+                encoded = base64.b64encode(response.content).decode("ascii")
+                data_uri = f"data:{content_type};base64,{encoded}"
+            else:
+                log_debug(f"Cover download failed for {url} (HTTP {response.status_code})")
+        except requests.RequestException as exc:
+            log_debug(f"Cover download failed for {url}: {exc}")
+        self._cover_cache[url] = data_uri
+        return data_uri
+
+    # ------------------------------------------------------ scene import --
+
+    def process_scene(self, box_scene: Dict[str, Any], extra_tag_ids: List[str]) -> str:
+        """Import or update a single StashDB scene. Returns a status string."""
+        urls = box_scene["urls"]
+        local_id = self.stash.find_scene_by_stash_id(self.endpoint, box_scene["id"])
+        if local_id is None:
+            for url in urls:
+                local_id = self.stash.find_scene_by_url(url)
+                if local_id:
+                    log_debug(f"Matched scene by URL instead of StashID: {url}")
+                    break
+
+        if local_id is None:
+            return self.create_scene(box_scene, extra_tag_ids)
+        return self.update_scene(local_id, box_scene, extra_tag_ids)
+
+    def create_scene(self, box_scene: Dict[str, Any], extra_tag_ids: List[str]) -> str:
+        studio_id = self.resolve_studio(box_scene.get("studio"))
+        performer_ids: List[str] = []
+        for performer in box_scene.get("performers") or []:
+            performer_id = self.resolve_performer(performer)
+            if performer_id and performer_id not in performer_ids:
+                performer_ids.append(performer_id)
+
+        tag_ids: List[str] = []
+        for tag in box_scene.get("tags") or []:
+            tag_id = self.resolve_tag(tag.get("name") or "")
+            if tag_id and tag_id not in tag_ids:
+                tag_ids.append(tag_id)
+        for tag_id in extra_tag_ids:
+            if tag_id and tag_id not in tag_ids:
+                tag_ids.append(tag_id)
+
+        if self.options.dry_run:
+            log_info(f"DRY RUN: would create scene '{box_scene['title'] or box_scene['id']}'")
+            return "would_create"
+
+        payload: Dict[str, Any] = {"stash_ids": [{"endpoint": self.endpoint, "stash_id": box_scene["id"]}]}
+        if box_scene.get("title"):
+            payload["title"] = box_scene["title"]
+        if box_scene.get("details"):
+            payload["details"] = box_scene["details"]
+        if box_scene.get("code"):
+            payload["code"] = box_scene["code"]
+        if box_scene.get("date"):
+            payload["date"] = box_scene["date"]
+        ranked_urls = rank_scene_urls(
+            box_scene["urls"], box_scene.get("studio_urls") or [], self.options.url_rewrites
+        )
+        if ranked_urls:
+            payload["urls"] = ranked_urls
+        if studio_id:
+            payload["studio_id"] = studio_id
+        if performer_ids:
+            payload["performer_ids"] = performer_ids
+        if tag_ids:
+            payload["tag_ids"] = tag_ids
+        if box_scene.get("cover_url"):
+            cover = self.download_cover(box_scene["cover_url"])
+            if cover:
+                payload["cover_image"] = cover
+
+        try:
+            self.stash.create_scene(payload)
+        except ApiError as exc:
+            self.stats["errors"] += 1
+            log_warning(f"Could not create scene {box_scene['id']}: {exc}")
+            return "error"
+
+        self.stats["created"] += 1
+        log_debug(f"Created scene '{box_scene['title'] or box_scene['id']}'")
+        return "created"
+
+    def update_scene(self, local_id: str, box_scene: Dict[str, Any], extra_tag_ids: List[str]) -> str:
+        current = self.stash.get_scene(local_id)
+        if not current:
+            return "skipped"
+
+        fileless = not (current.get("files") or [])
+        patch: Dict[str, Any] = {}
+
+        if box_scene.get("title") and (fileless or not current.get("title")) and current.get("title") != box_scene["title"]:
+            patch["title"] = box_scene["title"]
+        if box_scene.get("details") and (fileless or not current.get("details")) and current.get("details") != box_scene["details"]:
+            patch["details"] = box_scene["details"]
+        if box_scene.get("code") and (fileless or not current.get("code")) and current.get("code") != box_scene["code"]:
+            patch["code"] = box_scene["code"]
+        if box_scene.get("date") and (fileless or not current.get("date")) and current.get("date") != box_scene["date"]:
+            patch["date"] = box_scene["date"]
+
+        current_urls = [u for u in (current.get("urls") or []) if u]
+        ranked_urls = rank_scene_urls(
+            current_urls + list(box_scene["urls"]),
+            box_scene.get("studio_urls") or [],
+            self.options.url_rewrites,
+        )
+        if ranked_urls != current_urls:
+            patch["urls"] = ranked_urls
+
+        current_stash_ids = [
+            {"endpoint": s.get("endpoint"), "stash_id": s.get("stash_id")}
+            for s in current.get("stash_ids") or []
+            if s.get("endpoint") and s.get("stash_id")
+        ]
+        merged_stash_ids = list(current_stash_ids)
+        same_endpoint = [s for s in merged_stash_ids if s.get("endpoint") == self.endpoint]
+        if not same_endpoint:
+            merged_stash_ids.append({"endpoint": self.endpoint, "stash_id": box_scene["id"]})
+        elif not any(str(s.get("stash_id")) == box_scene["id"] for s in same_endpoint):
+            # Stash only allows one stash_id per endpoint on a scene, and a
+            # second entry makes the update fail with a UNIQUE constraint
+            # error. Keep the existing link (the other fields still update).
+            log_debug(
+                f"Scene {local_id} already has a StashID for {self.endpoint} "
+                f"({same_endpoint[0].get('stash_id')}); keeping it instead of {box_scene['id']}"
+            )
+        if merged_stash_ids != current_stash_ids:
+            patch["stash_ids"] = merged_stash_ids
+
+        studio_id = self.resolve_studio(box_scene.get("studio"))
+        if studio_id and not (current.get("studio") or {}).get("id"):
+            patch["studio_id"] = studio_id
+
+        current_performer_ids = [str(p.get("id")) for p in current.get("performers") or [] if p.get("id")]
+        merged_performer_ids = list(current_performer_ids)
+        for performer in box_scene.get("performers") or []:
+            performer_id = self.resolve_performer(performer)
+            if performer_id and performer_id not in merged_performer_ids:
+                merged_performer_ids.append(performer_id)
+        if merged_performer_ids != current_performer_ids and not self.options.dry_run:
+            patch["performer_ids"] = merged_performer_ids
+
+        current_tag_ids = [str(t.get("id")) for t in current.get("tags") or [] if t.get("id")]
+        merged_tag_ids = list(current_tag_ids)
+        for tag in box_scene.get("tags") or []:
+            tag_id = self.resolve_tag(tag.get("name") or "")
+            if tag_id and tag_id not in merged_tag_ids:
+                merged_tag_ids.append(tag_id)
+        for tag_id in extra_tag_ids:
+            if tag_id and tag_id not in merged_tag_ids:
+                merged_tag_ids.append(tag_id)
+        if merged_tag_ids != current_tag_ids and not self.options.dry_run:
+            patch["tag_ids"] = merged_tag_ids
+
+        if self.options.dry_run:
+            if patch:
+                log_info(f"DRY RUN: would update scene '{box_scene['title'] or local_id}' ({', '.join(sorted(patch))})")
+                return "would_update"
+            return "unchanged"
+
+        if not patch:
+            self.stats["unchanged"] += 1
+            return "unchanged"
+
+        try:
+            self.stash.update_scene(local_id, patch)
+        except ApiError as exc:
+            self.stats["errors"] += 1
+            log_warning(f"Could not update scene {local_id}: {exc}")
+            return "error"
+
+        self.stats["updated"] += 1
+        log_debug(f"Updated scene '{box_scene['title'] or local_id}' ({', '.join(sorted(patch))})")
+        return "updated"
+
+    # ------------------------------------------------------------ targets --
+
+    @staticmethod
+    def _box_studio_chain_ids(box_studio: Optional[Dict[str, Any]]) -> List[str]:
+        """Studio id plus its ancestors (up to 3 levels) from a stash-box dict."""
+        ids: List[str] = []
+        node = box_studio
+        depth = 0
+        while isinstance(node, dict) and node.get("id") and depth < 4:
+            ids.append(str(node["id"]))
+            node = node.get("parent")
+            depth += 1
+        return ids
+
+    def _seed_watermark(self, target: Dict[str, Any]) -> Optional[str]:
+        """Seed a target's watermark from the last sync report, if possible.
+
+        The library is already fully imported, so after an upgrade the stored
+        report lets the first incremental run skip a redundant full walk.
+        """
+        report = self.last_report
+        if not isinstance(report, dict):
+            return None
+        if report.get("mode") != "sync" or report.get("dry_run"):
+            return None
+        finished = parse_timestamp(report.get("finished_at"))
+        if finished is None:
+            return None
+        for entry in report.get("targets") or []:
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("box_id") or "") != target["box_id"]:
+                continue
+            if entry.get("error") or entry.get("box_scene_count") is None:
+                return None
+            return format_timestamp(finished)
+        return None
+
+    def _advance_watermark(self, key: str) -> None:
+        """Move a target's watermark to (run start - overlap) after a full fetch."""
+        self.watermarks[key] = format_timestamp(self.run_started_at - WATERMARK_OVERLAP)
+
+    def fetch_box_scenes(self, target: Dict[str, Any]) -> BoxFetchResult:
+        """Fetch the scenes that changed for a target since the last run.
+
+        The first sync of a target (and ``--full`` runs) walk the whole
+        catalog sorted by release date. Later runs ask StashDB for scenes
+        sorted by ``updated`` (descending) and stop at the first scene older
+        than the stored watermark. Watermarks only advance when the walk
+        completed (reached the watermark or exhausted the catalog).
+        """
+        if self.box is None:
+            raise ApiError(
+                "No StashDB endpoint/API key available. Configure StashDB under "
+                "Settings -> Metadata Providers, or set the overrides on the "
+                f"Subscription Manager page ({PLUGIN_PAGE})."
+            )
+
+        key = watermark_key(self.endpoint, target["box_id"])
+        watermark: Optional[str] = None if self.options.full else self.watermarks.get(key)
+        if watermark is None and not self.options.full:
+            watermark = self._seed_watermark(target)
+            if watermark:
+                log_debug(f"{target['name']}: seeded watermark from the last sync report ({watermark})")
+        watermark_dt = parse_timestamp(watermark) if watermark else None
+        if watermark and watermark_dt is None:
+            log_warning(
+                f"{target['name']}: stored sync watermark '{watermark}' is not a valid "
+                "timestamp; doing a full walk"
+            )
+            watermark = None
+        incremental = watermark_dt is not None
+
+        base_input: Dict[str, Any] = {
+            "direction": "DESC",
+            "sort": "UPDATED_AT" if incremental else "DATE",
+            "per_page": self.options.box_page_size,
+        }
+        if target["kind"] == "network":
+            base_input["parentStudio"] = target["box_id"]
+        else:
+            base_input["studios"] = {"value": [target["box_id"]], "modifier": "EQUALS"}
+        if self.options.only_after:
+            base_input["date"] = {"value": self.options.only_after, "modifier": "GREATER_THAN"}
+
+        collected: List[Dict[str, Any]] = []
+        box_count = 0
+        page = 1
+        page_cap = self.options.max_pages or (600 if not self.options.limit else 50)
+        complete = False
+        reached_watermark = False
+        missing_updated_logged = False
+        sort_fallback_done = False
+        while page <= page_cap:
+            input_obj = dict(base_input)
+            input_obj["page"] = page
+            try:
+                result = self.box.query_scenes(input_obj)
+            except GraphQLResponseError as exc:
+                if base_input["sort"] != "UPDATED_AT" or "updated" not in str(exc).lower():
+                    raise
+                # Older stash-box schemas may not know UPDATED_AT in
+                # SceneSortEnum. Fall back to a full walk for this run.
+                sort_fallback_done = True
+                incremental = False
+                watermark_dt = None
+                base_input["sort"] = "DATE"
+                log_info(
+                    f"{target['name']}: StashDB does not support 'updated' sorting ({exc}); "
+                    "falling back to a full walk"
+                )
+                continue
+            box_count = result.get("count") or 0
+            raw_scenes = result.get("scenes") or []
+            if not raw_scenes:
+                complete = True
+                break
+            for raw in raw_scenes:
+                scene = normalize_box_scene(raw)
+                if not scene["id"]:
+                    continue
+                if incremental:
+                    updated_dt = parse_timestamp(scene.get("updated"))
+                    if updated_dt is None:
+                        if not missing_updated_logged:
+                            missing_updated_logged = True
+                            log_info(
+                                f"{target['name']}: StashDB did not return scene 'updated' "
+                                "timestamps; falling back to a full walk for this target"
+                            )
+                        incremental = False
+                        watermark_dt = None
+                        base_input["sort"] = "DATE"
+                    elif updated_dt < watermark_dt:
+                        reached_watermark = True
+                        break
+                if self.options.only_after and scene["date"] and scene["date"] < self.options.only_after:
+                    continue
+                collected.append(scene)
+            if reached_watermark:
+                complete = True
+                break
+            if self.options.limit and len(collected) >= self.options.limit:
+                break
+            if len(collected) >= box_count:
+                complete = True
+                break
+            page += 1
+
+        if self.options.limit:
+            collected = collected[: self.options.limit]
+
+        if complete:
+            self._advance_watermark(key)
+        elif sort_fallback_done or missing_updated_logged:
+            log_debug(
+                f"{target['name']}: full-walk fallback was truncated; keeping the "
+                "previous watermark"
+            )
+
+        return BoxFetchResult(
+            box_count=box_count,
+            scenes=collected,
+            incremental=incremental,
+            watermark=watermark if incremental else None,
+            complete=complete,
+        )
+
+    def run_target(self, target: Dict[str, Any]) -> Dict[str, Any]:
+        report: Dict[str, Any] = {
+            "box_id": target["box_id"],
+            "name": target["name"],
+            "kind": target["kind"],
+            "account": target["account_name"],
+            "box_scene_count": None,
+            "incremental": False,
+            "processed": 0,
+            "created": 0,
+            "updated": 0,
+            "unchanged": 0,
+            "errors": 0,
+        }
+
+        # Ensure the target studio itself exists locally (so its page shows up
+        # and children can link to it).
+        target_studio: Dict[str, Any] = {"id": target["box_id"], "name": target["name"]}
+        if target.get("parent_box_id"):
+            target_studio["parent"] = {
+                "id": target["parent_box_id"],
+                "name": target.get("parent_name") or target["parent_box_id"],
+            }
+        self.resolve_studio(target_studio)
+
+        fetch = self.fetch_box_scenes(target)
+        scenes = fetch.scenes
+        report["box_scene_count"] = fetch.box_count
+        report["incremental"] = fetch.incremental
+        if fetch.incremental:
+            detail = f"incremental since {fetch.watermark}, {len(scenes)} changed scene(s)"
+        elif self.options.full:
+            detail = f"full walk (--full), processing {len(scenes)} scene(s)"
+        else:
+            detail = f"starting sync (full walk), processing {len(scenes)} scene(s)"
+        log_info(f"{target['name']}: {detail} ({fetch.box_count} on StashDB)")
+
+        extra_tags: List[str] = []
+        if self.options.tag_enabled:
+            subscribed_tag = self.stash.ensure_tag(self.options.subscribed_tag_name)
+            if subscribed_tag:
+                extra_tags.append(str(subscribed_tag["id"]))
+            account_tag_name = f"Sub: {target['account_name']}"
+            account_tag = self.stash.ensure_tag(account_tag_name)
+            if account_tag:
+                extra_tags.append(str(account_tag["id"]))
+
+        excluded_box_ids = set(target.get("excluded_box_ids") or [])
+        for index, scene in enumerate(scenes, start=1):
+            if excluded_box_ids and set(self._box_studio_chain_ids(scene.get("studio"))) & excluded_box_ids:
+                self.stats["skipped"] += 1
+                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+                continue
+            try:
+                status = self.process_scene(scene, extra_tags)
+            except ApiError as exc:
+                self.stats["errors"] += 1
+                report["errors"] += 1
+                log_warning(f"Scene {scene['id']} failed: {exc}")
+                continue
+            report["processed"] += 1
+            if status in ("created", "would_create"):
+                report["created"] += 1
+            elif status in ("updated", "would_update"):
+                report["updated"] += 1
+            elif status == "unchanged":
+                report["unchanged"] += 1
+            elif status == "error":
+                report["errors"] += 1
+            log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+        return report
+
+    # --------------------------------------------------------- tagging --
+
+    def _all_scene_ids(self) -> Set[str]:
+        return set(self.stash.ensure_studio_index().by_id.keys())
+
+    def reconcile_tags(self) -> Dict[str, int]:
+        """Bring the subscription tags in line with the enabled subscriptions."""
+        index = self.stash.ensure_studio_index()
+        report = {"tagged_scenes": 0, "untagged_scenes": 0, "tagged_studios": 0, "untagged_studios": 0}
+
+        subscribed_tag = self.stash.ensure_tag(self.options.subscribed_tag_name)
+        if not subscribed_tag:
+            raise ApiError(f"Could not create/find the '{self.options.subscribed_tag_name}' tag.")
+        subscribed_tag_id = str(subscribed_tag["id"])
+
+        # Resolve the local studio id sets.
+        allowed_all: Set[str] = set()
+        per_account: Dict[str, Dict[str, Any]] = {}
+        for target in collect_targets(self.state):
+            cache_key = (self.endpoint, target["box_id"])
+            local_id = self._studio_id_cache.get(cache_key)
+            if local_id is None:
+                local = index.find_by_stash_id(self.endpoint, target["box_id"]) or index.find_by_name(target["name"])
+                local_id = str(local["id"]) if local else None
+            if local_id is None:
+                log_debug(f"Tag reconcile: no local studio for '{target['name']}' yet; skipped")
+                continue
+            allowed = {local_id} | index.descendants_of(local_id)
+            for excluded_box_id in target.get("excluded_box_ids") or []:
+                excluded_local = index.find_by_stash_id(self.endpoint, excluded_box_id)
+                if excluded_local is None:
+                    continue
+                excluded_id = str(excluded_local["id"])
+                allowed -= {excluded_id} | index.descendants_of(excluded_id)
+            allowed_all |= allowed
+            account = per_account.setdefault(
+                target["account_name"],
+                {"tag_id": None, "allowed": set()},
+            )
+            if account["tag_id"] is None and self.options.tag_enabled:
+                account_tag = self.stash.ensure_tag(f"Sub: {target['account_name']}")
+                account["tag_id"] = str(account_tag["id"]) if account_tag else None
+            account["allowed"] |= allowed
+
+        if not allowed_all:
+            log_warning("Tag reconcile: no enabled subscriptions resolved to local studios; nothing to do")
+            return report
+
+        def pages(scene_filter: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
+            page = 1
+            while page <= 200:
+                block = self.stash.scenes_page(scene_filter, page, 500)
+                scenes = block.get("scenes") or []
+                if not scenes:
+                    return
+                yield from scenes
+                if page * 500 >= (block.get("count") or 0):
+                    return
+                page += 1
+
+        # 1) Add the Subscribed tag to scenes of active subscriptions.
+        filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+        to_add: List[str] = []
+        for scene in pages(filter_add):
+            tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
+            if subscribed_tag_id not in tag_ids:
+                to_add.append(str(scene["id"]))
+        if to_add and not self.options.dry_run:
+            report["tagged_scenes"] += self.stash.bulk_scene_tags(to_add, subscribed_tag_id, "ADD")
+        elif to_add:
+            report["tagged_scenes"] += len(to_add)
+        self.stats["scenes_tagged"] += report["tagged_scenes"]
+        log_info(f"Subscribed tag: +{report['tagged_scenes']} scene(s)")
+
+        # 2) Remove the Subscribed tag from scenes no longer covered.
+        filter_remove = {"tags": {"value": [subscribed_tag_id], "modifier": "INCLUDES", "depth": 0}}
+        to_remove: List[str] = []
+        for scene in pages(filter_remove):
+            studio = scene.get("studio") or {}
+            studio_id = str(studio.get("id") or "")
+            if studio_id not in allowed_all:
+                to_remove.append(str(scene["id"]))
+        if to_remove and not self.options.dry_run:
+            report["untagged_scenes"] += self.stash.bulk_scene_tags(to_remove, subscribed_tag_id, "REMOVE")
+        elif to_remove:
+            report["untagged_scenes"] += len(to_remove)
+        self.stats["scenes_untagged"] += report["untagged_scenes"]
+        log_info(f"Subscribed tag: -{report['untagged_scenes']} scene(s)")
+
+        # 3) Per-account tags on scenes.
+        if self.options.tag_enabled:
+            for account_name, account in per_account.items():
+                account_tag_id = account["tag_id"]
+                if not account_tag_id or not account["allowed"]:
+                    continue
+                filter_account = {
+                    "studios": {"value": sorted(account["allowed"]), "modifier": "INCLUDES", "depth": -1}
+                }
+                account_add: List[str] = []
+                for scene in pages(filter_account):
+                    tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
+                    if account_tag_id not in tag_ids:
+                        account_add.append(str(scene["id"]))
+                if account_add and not self.options.dry_run:
+                    self.stash.bulk_scene_tags(account_add, account_tag_id, "ADD")
+                log_info(f"'Sub: {account_name}' tag: +{len(account_add)} scene(s)")
+
+                filter_account_remove = {"tags": {"value": [account_tag_id], "modifier": "INCLUDES", "depth": 0}}
+                account_remove: List[str] = []
+                for scene in pages(filter_account_remove):
+                    studio = scene.get("studio") or {}
+                    studio_id = str(studio.get("id") or "")
+                    if studio_id not in account["allowed"]:
+                        account_remove.append(str(scene["id"]))
+                if account_remove and not self.options.dry_run:
+                    self.stash.bulk_scene_tags(account_remove, account_tag_id, "REMOVE")
+                log_info(f"'Sub: {account_name}' tag: -{len(account_remove)} scene(s)")
+
+                # Account tag on the account's studios (add + remove).
+                account_studios_missing = self.stash.studios_missing_tag(sorted(account["allowed"]), account_tag_id)
+                if account_studios_missing and not self.options.dry_run:
+                    self.stash.bulk_studio_tags(account_studios_missing, account_tag_id, "ADD")
+                account_studios_remove: List[str] = []
+                page = 1
+                while page <= 200:
+                    block = self.stash.studios_page(
+                        {"tags": {"value": [account_tag_id], "modifier": "INCLUDES", "depth": 0}}, page, 500
+                    )
+                    studios = block.get("studios") or []
+                    if not studios:
+                        break
+                    for studio in studios:
+                        if str(studio.get("id")) not in account["allowed"]:
+                            account_studios_remove.append(str(studio["id"]))
+                    if page * 500 >= (block.get("count") or 0):
+                        break
+                    page += 1
+                if account_studios_remove and not self.options.dry_run:
+                    self.stash.bulk_studio_tags(account_studios_remove, account_tag_id, "REMOVE")
+                log_info(
+                    f"'Sub: {account_name}' studios: +{len(account_studios_missing)}/-{len(account_studios_remove)}"
+                )
+
+        # 4) Tag the studios themselves (adds only when the tag is missing).
+        studio_add = self.stash.studios_missing_tag(sorted(allowed_all), subscribed_tag_id)
+        if studio_add and not self.options.dry_run:
+            report["tagged_studios"] = self.stash.bulk_studio_tags(studio_add, subscribed_tag_id, "ADD")
+        else:
+            report["tagged_studios"] = len(studio_add)
+        self.stats["studios_tagged"] += report["tagged_studios"]
+        if studio_add:
+            log_info(f"Subscribed tag: +{report['tagged_studios']} studio(s)")
+
+        to_untag_studios: List[str] = []
+        page = 1
+        while page <= 200:
+            block = self.stash.studios_page({"tags": {"value": [subscribed_tag_id], "modifier": "INCLUDES", "depth": 0}}, page, 500)
+            studios = block.get("studios") or []
+            if not studios:
+                break
+            for studio in studios:
+                if str(studio.get("id")) not in allowed_all:
+                    to_untag_studios.append(str(studio["id"]))
+            if page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+        if to_untag_studios and not self.options.dry_run:
+            report["untagged_studios"] += self.stash.bulk_studio_tags(to_untag_studios, subscribed_tag_id, "REMOVE")
+        elif to_untag_studios:
+            report["untagged_studios"] += len(to_untag_studios)
+
+        return report
+
+    # -------------------------------------------------------------- engine --
+
+    _target_progress_target = 0.0
+    _target_progress_weight = 1.0
+
+    def backfill_child_lists(self) -> None:
+        """Fill missing sub-studio lists in the UI state from the stash-box.
+
+        Runs server-side so the UI never depends on the browser being able
+        to reach the stash-box directly. Re-reads the freshest state and
+        merges, so concurrent UI edits are not clobbered.
+        """
+        if self.box is None:
+            return
+        try:
+            settings = self.stash.get_plugin_settings(refresh=True)
+            state = parse_state(settings.get("state"))
+        except ApiError:
+            return
+        changed = False
+        for account in state.get("accounts") or []:
+            for entry in account.get("studios") or []:
+                if (
+                    entry.get("kind") != "parent"
+                    or entry.get("children")
+                    or not entry.get("enabled")
+                ):
+                    continue
+                box_id = str(entry.get("box_id") or "")
+                if not box_id:
+                    continue
+                try:
+                    children = self.box.get_sub_studios(box_id)
+                except ApiError as exc:
+                    log_debug(f"Sub-studio prefetch failed for '{entry.get('name')}': {exc}")
+                    continue
+                entry["children"] = [
+                    {"box_id": str(c.get("id")), "name": c.get("name") or str(c.get("id"))}
+                    for c in children[:300]
+                    if c.get("id")
+                ]
+                changed = True
+                log_debug(f"Filled {len(entry['children'])} sub-studio(s) for '{entry.get('name')}'")
+        if changed and not self.options.dry_run:
+            try:
+                self.stash.save_plugin_setting("state", json.dumps(state))
+                log_info("Stored sub-studio lists for the subscription page")
+            except ApiError as exc:
+                log_warning(f"Could not store updated sub-studio lists: {exc}")
+
+    def run_sync(self) -> Dict[str, Any]:
+        targets = collect_targets(self.state)
+        if not targets:
+            raise ApiError(
+                "No enabled subscriptions found. Open "
+                f"http://<stash-host>:9999{PLUGIN_PAGE} , add a StashDB studio or "
+                "network and enable it, then run the sync task again."
+            )
+
+        # Watermarks are anchored to the run start (minus the overlap margin).
+        self.run_started_at = datetime.now(timezone.utc)
+
+        if self.options.dry_run:
+            log_info("DRY RUN: no changes will be written to Stash.")
+
+        # Ensure the studio/tag indexes exist even for the first target.
+        self.stash.ensure_studio_index()
+        self.stash.ensure_tag_index()
+
+        # Fill in missing sub-studio lists for the UI (server-side).
+        self.backfill_child_lists()
+
+        total = len(targets)
+        for position, target in enumerate(targets):
+            self._target_progress_target = position / total
+            self._target_progress_weight = 1.0 / total
+            log_info(f"[{position + 1}/{total}] Syncing {target['name']} ({target['kind']}) ...")
+            try:
+                report = self.run_target(target)
+            except ApiError as exc:
+                self.stats["errors"] += 1
+                report = {
+                    "box_id": target["box_id"],
+                    "name": target["name"],
+                    "kind": target["kind"],
+                    "account": target["account_name"],
+                    "incremental": False,
+                    "error": str(exc),
+                }
+                log_error(f"{target['name']} failed: {exc}")
+            self.target_reports.append(report)
+
+        # Persist the advanced watermarks for targets whose fetch completed.
+        if not self.options.dry_run and self.watermarks != self._initial_watermarks:
+            try:
+                self.stash.save_plugin_setting(WATERMARK_SETTING, json.dumps(self.watermarks))
+                log_info(f"Stored sync watermarks for {len(self.watermarks)} target(s)")
+            except ApiError as exc:
+                log_warning(f"Could not store sync watermarks: {exc}")
+
+        tag_report: Optional[Dict[str, int]] = None
+        if self.options.tag_enabled:
+            log_info("Reconciling subscription tags ...")
+            try:
+                tag_report = self.reconcile_tags()
+            except ApiError as exc:
+                self.stats["errors"] += 1
+                log_error(f"Tag reconcile failed: {exc}")
+
+        log_progress(1.0)
+        return {"targets": self.target_reports, "tags": tag_report}
+
+    def run_reconcile(self) -> Dict[str, Any]:
+        if not self.options.tag_enabled:
+            log_warning("Tagging is disabled in the plugin settings; nothing to reconcile")
+            return {"tags": None}
+        self.stash.ensure_studio_index()
+        self.stash.ensure_tag_index()
+        # Re-resolve studio ids for targets (tag reconcile needs them).
+        for target in collect_targets(self.state):
+            cache_key = (self.endpoint, target["box_id"])
+            if cache_key not in self._studio_id_cache:
+                target_studio = {"id": target["box_id"], "name": target["name"]}
+                if target.get("parent_box_id"):
+                    target_studio["parent"] = {
+                        "id": target["parent_box_id"],
+                        "name": target.get("parent_name") or target["parent_box_id"],
+                    }
+                self._studio_id_cache[cache_key] = self.resolve_studio(target_studio)
+        log_progress(0.5)
+        tags = self.reconcile_tags()
+        log_progress(1.0)
+        return {"tags": tags}
+
+    def run_status(self) -> Dict[str, Any]:
+        index = self.stash.ensure_studio_index()
+        targets = collect_targets(self.state)
+        report: List[Dict[str, Any]] = []
+        for target in targets:
+            local = index.find_by_stash_id(self.endpoint, target["box_id"]) or index.find_by_name(target["name"])
+            local_id = str(local["id"]) if local else None
+            allowed = ({local_id} | index.descendants_of(local_id)) if local_id else set()
+            for excluded_box_id in target.get("excluded_box_ids") or []:
+                excluded_local = index.find_by_stash_id(self.endpoint, excluded_box_id)
+                if excluded_local is None:
+                    continue
+                excluded_id = str(excluded_local["id"])
+                allowed -= {excluded_id} | index.descendants_of(excluded_id)
+            local_scene_count = 0
+            if local_id:
+                block = self.stash.scenes_page(
+                    {"studios": {"value": sorted(allowed), "modifier": "INCLUDES", "depth": -1}}, 1, 1
+                )
+                local_scene_count = block.get("count") or 0
+            box_scene_count: Optional[int] = None
+            if self.box is not None:
+                try:
+                    input_obj: Dict[str, Any] = {
+                        "page": 1,
+                        "per_page": 1,
+                        "direction": "DESC",
+                        "sort": "DATE",
+                    }
+                    if target["kind"] == "network":
+                        input_obj["parentStudio"] = target["box_id"]
+                    else:
+                        input_obj["studios"] = {"value": [target["box_id"]], "modifier": "EQUALS"}
+                    box_scene_count = (self.box.query_scenes(input_obj).get("count")) or 0
+                except ApiError as exc:
+                    log_debug(f"StashDB count lookup failed for {target['name']}: {exc}")
+            report.append(
+                {
+                    "name": target["name"],
+                    "kind": target["kind"],
+                    "account": target["account_name"],
+                    "box_id": target["box_id"],
+                    "local_studio_id": local_id,
+                    "local_scene_count": local_scene_count,
+                    "box_scene_count": box_scene_count,
+                    "resolved": local_id is not None,
+                }
+            )
+            log_info(
+                f"{target['name']} [{target['kind']}] -> local id {local_id or 'not imported yet'}, "
+                f"{local_scene_count} local scene(s)"
+                + (f", {box_scene_count} on StashDB" if box_scene_count is not None else "")
+            )
+        return {"targets": report}
+
+
+# --------------------------------------------------------------------------
+# Entrypoint
+# --------------------------------------------------------------------------
+
+
+def read_task_input() -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Read the raw plugin interface JSON from stdin (if piped)."""
+    try:
+        stdin = sys.stdin
+        if stdin is None or stdin.isatty():
+            return {}, {}
+        raw = stdin.read()
+        if not raw or not raw.strip():
+            return {}, {}
+        payload = json.loads(raw)
+        if isinstance(payload, dict):
+            connection = payload.get("server_connection") or {}
+            args = payload.get("args") or {}
+            if isinstance(connection, dict) and isinstance(args, dict):
+                log_debug(
+                    "Received task input from stdin: "
+                    f"args={list(args.keys())}, connection={'yes' if connection else 'no'}"
+                )
+                return connection, args
+    except Exception as exc:  # pragma: no cover - defensive
+        log_debug(f"Could not parse stdin task input: {exc}")
+    return {}, {}
+
+
+def build_stash_client(connection: Dict[str, Any], cli: argparse.Namespace) -> StashClient:
+    url = cli.stash_url or DEFAULT_STASH_URL
+    cookie: Optional[str] = cli.stash_cookie
+
+    if connection and not cli.stash_url:
+        scheme = connection.get("Scheme") or "http"
+        port = connection.get("Port") or 9999
+        url = f"{scheme}://localhost:{port}/graphql"
+
+    if connection and not cookie:
+        session_cookie = connection.get("SessionCookie") or {}
+        if isinstance(session_cookie, dict):
+            name = session_cookie.get("Name")
+            value = session_cookie.get("Value")
+            if name and value:
+                cookie = f"{name}={value}"
+
+    return StashClient(url, cookie=cookie)
+
+
+def resolve_stash_box(
+    configuration: Dict[str, Any], settings: Dict[str, Any], cli: argparse.Namespace
+) -> Tuple[str, Optional[str], int]:
+    """Pick the StashDB endpoint + API key (CLI > plugin settings > Stash config)."""
+    boxes = ((configuration.get("general") or {}).get("stashBoxes")) or []
+
+    default_box: Optional[Dict[str, Any]] = None
+    for box in boxes:
+        if not isinstance(box, dict) or not box.get("endpoint"):
+            continue
+        name = str(box.get("name") or "").lower()
+        endpoint = str(box.get("endpoint") or "").lower()
+        if "stashdb" in name or "stashdb" in endpoint:
+            default_box = box
+            break
+        if default_box is None:
+            default_box = box
+
+    endpoint = (
+        cli.endpoint
+        or str(settings.get("stash_box_endpoint") or "").strip()
+        or (str(default_box.get("endpoint")) if default_box else "")
+        or DEFAULT_STASHDB_ENDPOINT
+    )
+    api_key = (
+        cli.api_key
+        or str(settings.get("stash_box_api_key") or "").strip()
+        or (str(default_box.get("api_key")) if default_box else "")
+        or None
+    )
+    max_rpm = 60
+    if default_box:
+        try:
+            max_rpm = int(default_box.get("max_requests_per_minute") or 60)
+        except (TypeError, ValueError):
+            max_rpm = 60
+    if max_rpm <= 0:
+        max_rpm = 60
+    return endpoint, api_key, max_rpm
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="subscription_manager.py",
+        description="Subscription Manager & External Launcher - Stash plugin task",
+    )
+    parser.add_argument("--mode", choices=["sync", "reconcile", "status"], default=None,
+                        help="Task mode (default: sync, or the 'mode' task argument).")
+    parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
+    parser.add_argument("--full", action="store_true",
+                        help="Ignore stored sync watermarks and walk the whole StashDB catalog for "
+                             "every target (watermarks still advance afterwards).")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="Max scenes per studio per run (0 = no limit). Defaults to the plugin setting.")
+    parser.add_argument("--after", default=None, help="Only scenes released after YYYY-MM-DD.")
+    parser.add_argument("--tag-name", dest="tag_name", default=None,
+                        help="Name of the 'Subscribed' tag. Defaults to the plugin setting.")
+    parser.add_argument("--stash-url", dest="stash_url", default=None,
+                        help="Stash GraphQL URL. Defaults to the server connection from stdin, "
+                             f"otherwise {DEFAULT_STASH_URL}.")
+    parser.add_argument("--stash-cookie", dest="stash_cookie", default=None,
+                        help="Session cookie (name=value) used when Stash authentication is enabled.")
+    parser.add_argument("--endpoint", default=None, help="StashDB GraphQL endpoint override.")
+    parser.add_argument("--api-key", dest="api_key", default=None, help="StashDB API key override.")
+    parser.add_argument("--max-pages", dest="max_pages", type=int, default=None,
+                        help="Safety cap on StashDB result pages per studio (default 50).")
+    parser.add_argument("--verbose", action="store_true", help="Enable debug logging.")
+    return parser
+
+
+def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine], result: Dict[str, Any]) -> str:
+    lines: List[str] = []
+    prefix = "DRY RUN - " if options.dry_run else ""
+    if mode == "status":
+        lines.append(f"{prefix}Subscription status:")
+        for target in result.get("targets") or []:
+            lines.append(
+                f"  - {target['name']} [{target['kind']}] account='{target['account']}': "
+                + (f"local studio {target['local_studio_id']}, {target['local_scene_count']} local scene(s)"
+                   if target.get("resolved")
+                   else "NOT imported yet (run the sync task)")
+                + (f", {target['box_scene_count']} on StashDB" if target.get("box_scene_count") is not None else "")
+            )
+        if not result.get("targets"):
+            lines.append("  (no enabled subscriptions configured)")
+        return "\n".join(lines)
+
+    if engine is not None:
+        stats = engine.stats
+        lines.append(
+            f"{prefix}Sync summary: {stats['created']} created, {stats['updated']} updated, "
+            f"{stats['unchanged']} unchanged, {stats['errors']} error(s)."
+        )
+        lines.append(
+            f"New entities: {stats['studios_created']} studio(s), "
+            f"{stats['performers_created']} performer(s), {stats['tags_created']} tag(s)."
+        )
+        tag_report = result.get("tags")
+        if tag_report:
+            lines.append(
+                "Tag reconcile: "
+                f"+{tag_report['tagged_scenes']}/-{tag_report['untagged_scenes']} scene(s), "
+                f"+{tag_report['tagged_studios']}/-{tag_report['untagged_studios']} studio(s)."
+            )
+        for target in result.get("targets") or []:
+            if target.get("error"):
+                lines.append(f"  - {target['name']}: ERROR - {target['error']}")
+            else:
+                lines.append(
+                    f"  - {target['name']}: {target.get('created', 0)} created, "
+                    f"{target.get('updated', 0)} updated, {target.get('unchanged', 0)} unchanged "
+                    f"(StashDB has {target.get('box_scene_count', '?')})"
+                )
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str]) -> int:
+    parser = build_parser()
+    cli = parser.parse_args(list(argv))
+    if cli.verbose:
+        set_log_level("d")
+
+    connection, task_args = read_task_input()
+    stash = build_stash_client(connection, cli)
+
+    try:
+        configuration = stash.get_configuration()
+    except ApiError as exc:
+        log_error(f"Could not reach Stash at {stash.url}: {exc}")
+        print(json.dumps({"error": f"Could not reach Stash at {stash.url}: {exc}"}))
+        return 1
+
+    settings = stash.get_plugin_settings()
+    options = SyncOptions.from_sources(cli, task_args, settings)
+
+    mode = options.mode
+    log_info(f"Subscription Manager starting (mode={mode}{', dry-run' if options.dry_run else ''})")
+
+    # StashDB client is required for sync/status but not for reconcile.
+    box: Optional[StashBoxClient] = None
+    if mode in ("sync", "status"):
+        endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
+        if not api_key and mode == "sync":
+            log_warning(
+                "No StashDB API key configured. Set one under Settings -> Metadata "
+                "Providers -> Stash-boxes, or in the override fields on the "
+                f"Subscription Manager page ({PLUGIN_PAGE})."
+            )
+        box = StashBoxClient(endpoint, api_key, max_rpm)
+        log_info(
+            f"Using StashDB endpoint {endpoint}"
+            + ("" if api_key else " (no API key)")
+            + f" (limit {max_rpm} requests/min)"
+        )
+
+    try:
+        state = parse_state(settings.get("state"))
+    except ApiError as exc:
+        log_error(str(exc))
+        print(json.dumps({"error": str(exc)}))
+        return 1
+
+    engine = SyncEngine(
+        stash,
+        box,
+        options,
+        state,
+        watermarks=parse_sync_watermarks(settings.get("sync_watermarks")),
+        last_report=parse_last_report(settings.get("last_sync_report")),
+    )
+
+    error_text: Optional[str] = None
+    summary = ""
+    try:
+        if mode == "sync":
+            result = engine.run_sync()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "reconcile":
+            result = engine.run_reconcile()
+            summary = format_summary(mode, options, engine, result)
+        else:
+            result = engine.run_status()
+            summary = format_summary(mode, options, None, result)
+
+        report = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "mode": mode,
+            "dry_run": options.dry_run,
+            "stats": engine.stats,
+            "targets": engine.target_reports,
+        }
+        if mode == "status":
+            report["status"] = result.get("targets")
+        if not options.dry_run:
+            try:
+                stash.save_plugin_setting("last_sync_report", json.dumps(report))
+            except ApiError as exc:
+                log_warning(f"Could not store the sync report: {exc}")
+    except ApiError as exc:
+        error_text = str(exc)
+        log_error(error_text)
+        summary = f"Failed: {error_text}"
+
+    output: Dict[str, Any] = {"output": summary}
+    if error_text:
+        output["error"] = error_text
+    print(json.dumps(output))
+    return 0 if not error_text else 1
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        raise SystemExit(130)

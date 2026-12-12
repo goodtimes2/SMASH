@@ -1,0 +1,105 @@
+name: Subscription Manager & External Launcher
+description: >-
+  Manage subscriptions to StashDB studios/networks, import metadata-only scenes
+  for the subscriptions you enable, keep a "Subscribed" tag in sync, and open
+  the external scene URL when a scene has no local file instead of playing.
+version: 1.0.0
+# Raw interface: task input is received as JSON on stdin (server_connection + args).
+interface: raw
+# errLog defaults to "error", which is what we want for stray tracebacks on
+# stderr. Log levels/progress are encoded explicitly by the script anyway.
+exec:
+  - python3
+  - "{pluginDir}/subscription_manager.py"
+tasks:
+  - name: Sync Subscriptions (StashDB)
+    description: >-
+      Import or update metadata-only scenes (with cover images, performers,
+      tags and studio links) for every enabled subscription, then keep the
+      subscription tags in sync.
+    defaultArgs:
+      mode: sync
+  - name: Apply Subscription Tags
+    description: >-
+      Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across
+      scenes and studios without importing anything from StashDB.
+    defaultArgs:
+      mode: reconcile
+  - name: Subscription Status
+    description: >-
+      Resolve every enabled subscription against the local database and print
+      studio ids and scene counts. Makes no changes.
+    defaultArgs:
+      mode: status
+ui:
+  javascript:
+    - subscription_manager.js
+  css:
+    - subscription_manager.css
+settings:
+  state:
+    displayName: Subscription state (JSON, managed by the UI)
+    description: >-
+      Written by the Subscription Manager page. Do not edit by hand unless you
+      know what you are doing - the page will offer to reset malformed state.
+    type: STRING
+  last_sync_report:
+    displayName: Last sync report (JSON, managed by the sync task)
+    description: >-
+      Written after each sync with resolved studio ids, counts and timestamps.
+    type: STRING
+  sync_watermarks:
+    displayName: Sync watermarks (JSON, managed by the sync task)
+    description: >-
+      Written after each sync: the StashDB "updated" timestamp each target
+      continues from on the next incremental run. Do not edit by hand.
+    type: STRING
+  subscribed_tag_name:
+    displayName: Subscribed tag name
+    description: >-
+      Tag that is applied to every scene and studio covered by an enabled
+      subscription. Defaults to "Subscribed".
+    type: STRING
+  max_scenes_per_studio:
+    displayName: Max scenes per studio per sync
+    description: >-
+      How many StashDB scenes are imported/updated per studio on each sync run.
+      Set to 0 for no limit. Defaults to 25.
+    type: NUMBER
+  only_after:
+    displayName: Only scenes released after (YYYY-MM-DD)
+    description: >-
+      Optional. Scenes released before this date are skipped. Leave empty to
+      import everything. Example: 2024-01-01
+    type: STRING
+  stash_box_endpoint:
+    displayName: StashDB endpoint override
+    description: >-
+      Optional. Leave empty to use the StashDB instance configured under
+      Settings -> Metadata Providers (stash-boxes).
+    type: STRING
+  stash_box_api_key:
+    displayName: StashDB API key override
+    description: >-
+      Optional. Leave empty to use the API key configured under
+      Settings -> Metadata Providers (stash-boxes).
+    type: STRING
+  stream_url_rewrites:
+    displayName: Stream URL rewrites (JSON)
+    description: >-
+      Optional JSON list of URL rewrite rules applied to imported scene URLs.
+      The first matching rule wins, and the rewritten URL is placed first -
+      that is what the "Stream on ..." badge and the scene-page watch button
+      open. Rule fields: match (host substring, required), set_host (replace
+      the host), add_query (map of query parameters to add), path_replace
+      (list of [from, to] path segment replacements), or target (a fixed URL
+      to open instead). Use it to route addon networks through your main
+      bundle, e.g. match digitalplayground.com, set_host www.brazzers.com,
+      add_query addon=142.
+    type: STRING
+  tag_scenes:
+    displayName: Apply subscription tags to scenes and studios
+    description: >-
+      When enabled (default), subscribed scenes and studios get the
+      "Subscribed" tag and a per-account tag such as "Sub: Brazzers".
+    type: BOOLEAN
