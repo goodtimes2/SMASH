@@ -1,15 +1,6 @@
-# Runtime data for the Docker test environment.
-config/*
-# ...except the pre-seeded configuration (keeps the database inside ./config
-# and skips the setup wizard). Runtime changes to this file are expected.
-!config/config.yml
-data/
-metadata/
-cache/
-blobs/
-generated/
-logs/
-
 # Python caches
 __pycache__/
 *.pyc
+
+# Build output of build_site.sh (published by the GitHub workflow)
+_site/

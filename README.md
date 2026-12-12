@@ -2,8 +2,7 @@
 
 # Subscription Manager & External Launcher
 
-A production-ready [Stash](https://github.com/stashapp/stash) plugin and a
-self-contained Docker Compose test environment:
+A production-ready [Stash](https://github.com/stashapp/stash) plugin that:
 
 - **Subscription hierarchy** - group StashDB studios and parent networks
   (e.g. *Brazzers*, *Mofos*, *Reality Kings* plus their sub-studios) under
@@ -34,9 +33,8 @@ into your plugins directory and reload.
 * Stash **v0.27 or newer** (developed and verified against v0.32).
 * **Python 3 with the `requests` package**, available to the Stash process as
   `python3` - the sync runs as a Python plugin task. The official
-  `stashapp/stash` Docker image ships without Python; the bundled `Dockerfile`
-  adds it, or install `python3` + `pip install requests` on your host / in
-  your own image.
+  `stashapp/stash` Docker image ships without Python, so add `python3` +
+  `requests` to your own image, or install them on your Stash host.
 
 **Steps**
 
@@ -68,8 +66,7 @@ To update later, replace the folder and reload again.
 ## 3. Manage your subscriptions
 
 Open the Subscription Manager at `<your Stash URL>/subscriptions` (there is
-also a **Subscriptions** link in the top navigation). The bundled test
-environment uses `http://localhost:9999`.
+also a **Subscriptions** link in the top navigation).
 
 1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
 2. In the account, use **Search StashDB** and look for a network such as
@@ -103,15 +100,13 @@ Either click **Sync now** on the plugin page, or go to
 * **Dry run** logs everything it would do without writing to Stash.
 * **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
   import).
-* Task logs are available under **Settings → Tasks → Logs** (and in
-  `docker compose logs stash` for the bundled test environment).
+* Task logs are available under **Settings → Tasks → Logs**.
 
-Manual run inside the bundled test environment (same code path, CLI flags):
+Manual run (same code path, CLI flags) - for a bare-metal install:
 
 ```bash
-docker compose exec stash python3 \
-  /root/.stash/plugins/subscription_manager/subscription_manager.py \
-  --mode status          # resolves studios, prints scene counts, changes nothing
+python3 ~/.stash/plugins/subscription_manager/subscription_manager.py --mode status
+# resolves studios, prints scene counts, changes nothing
 ```
 
 After the task finishes, open **Scenes**: the newly imported metadata-only
@@ -184,10 +179,10 @@ fixed URL (e.g. an addon's browse page).
   play count, last played and play history update immediately (visible on the
   scene page, and usable in the list's sort/filter options).
 
-To also test the local-file path: drop a video into your library (in the
-bundled test environment: `./data`), run **Settings → Tasks → Scan** in
-Stash, open the scene and use *Edit → identify by URL* or assign the file;
-the plugin will detect `files.length > 0` and never hijack it.
+To also test the local-file path: drop a video into your library, run
+**Settings → Tasks → Scan** in Stash, open the scene and use *Edit →
+identify by URL* or assign the file; the plugin will detect
+`files.length > 0` and never hijack it.
 
 ### Filter integration
 
@@ -195,28 +190,6 @@ the plugin will detect `files.length > 0` and never hijack it.
   filtered by the `Subscribed` tag.
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
-
-## Optional: bundled Docker test environment
-
-Prefer to try the plugin before installing it into your main instance? This
-repo ships a fully self-contained stack - everything runs inside this folder,
-and nothing touches your main Stash setup.
-
-```bash
-docker compose up -d --build     # first build installs python3 + requests
-docker compose logs -f stash     # optional: follow the container logs
-```
-
-The custom image (`Dockerfile`) extends `stashapp/stash:latest` with a Python
-runtime and the `requests` package, so the plugin's Python task works out of
-the box.
-
-Then open **http://localhost:9999** - no setup wizard: `config/config.yml` is
-pre-seeded so the test instance is ready immediately. The database lives in
-`./config/stash-go.sqlite`, scene covers in `./blobs`, so
-`docker compose down` + `up` keeps everything. (Delete `./config` and restore
-the pre-seed file with `git checkout -- config/config.yml` for a completely
-fresh instance.)
 
 ---
 
@@ -259,108 +232,19 @@ plugins/subscription_manager/
 | Apply Subscription Tags | `reconcile` | Tags only, no StashDB import |
 | Subscription Status | `status` | Resolve studios, print counts, no changes |
 
-## Updating the plugin while the stack runs
-
-`./plugins/subscription_manager` is bind-mounted into
-`/root/.stash/plugins/subscription_manager`. Edit the files locally, then
-click **Settings → Plugins → Reload plugins** (a browser refresh is a good
-idea after JS/CSS changes).
-
-## Handy commands
-
-```bash
-docker compose down         # stop the test stack (data stays in ./config etc.)
-docker compose up -d        # start again
-docker compose logs -f scheduler   # daily refresh sidecar (runs at 20:00)
-docker compose build        # rebuild after changing the Dockerfile
-docker compose exec stash python3 \
-  /root/.stash/plugins/subscription_manager/subscription_manager.py --mode sync --dry-run --limit 5
-docker compose exec stash python3 \
-  /root/.stash/plugins/subscription_manager/subscription_manager.py --mode sync --full --dry-run
-  # ^ force a full StashDB walk instead of the incremental one
-```
-
-## Keep everything up to date on a schedule
-
-The stack ships with a small **scheduler sidecar** (the `scheduler` service
-in `docker-compose.yml`). It comes up with `docker compose up -d` and runs
-`tools/scheduled_update.py` every day at 20:00 container time - nothing has
-to be installed on the host, and the schedule travels with the stack:
-
-```bash
-docker compose logs -f scheduler   # "next run at ..." plus the chain output
-```
-
-The script chains the same refresh you would click through by hand, straight
-through the local GraphQL API:
-
-1. **Scan** (`metadataScan`) - pick up any new files dropped into `./data`.
-2. **Sync Subscriptions (StashDB)** - import/refresh scenes, performers,
-   tags and studios for every enabled subscription.
-3. **Batch update** every performer and studio still missing an image (the
-   Tagger's batch update - also pulls in details, birthdates, measurements,
-   urls, parent links, ...).
-
-* Change the run time or timezone: `--time` / `TZ` in the `scheduler`
-  service of `docker-compose.yml`.
-* Watch the work itself under **Settings → Tasks** (job queue); the chain
-  output also lands in `logs/scheduled_update.log`.
-* Run it by hand any time: `python3 tools/scheduled_update.py`.
-  Useful flags: `--dry-run` (plan only), `--no-scan`, `--full` (refresh
-  *every* performer/studio instead of only the ones missing images - handy
-  as a slower weekly job), `--max N` (limit for testing).
-* Prefer a host crontab over the sidecar? Add
-  `0 20 * * * /usr/bin/python3 /path/to/tools/scheduled_update.py >> /path/to/logs/scheduled_update.log 2>&1`
-  and drop the `scheduler` service.
-* Stash has no built-in task scheduler and plugins cannot schedule
-  themselves (plugin tasks only run when triggered), which is why the
-  schedule lives in the compose stack, not in the plugin.
-
-## Test without a StashDB account (optional)
-
-`tools/mock_stashdb.py` is a tiny GraphQL server that stands in for StashDB
-with a mock network, studio and two scenes - handy to exercise the whole
-import + tagging pipeline offline:
-
-```bash
-docker compose up -d
-docker cp tools/mock_stashdb.py stash-subscription-manager:/tmp/mock_stashdb.py
-docker exec -d stash-subscription-manager python3 /tmp/mock_stashdb.py
-```
-
-Then on the plugin page (`http://localhost:9999/subscriptions`):
-
-1. Set the StashDB overrides to `http://localhost:8999/graphql` and any
-   API key (e.g. `mock`).
-2. Search StashDB for `Mock Network`, add it as a **Network** and keep it
-   enabled.
-3. Click **Sync now** - two fileless scenes with covers appear, tagged
-   `Subscribed` and `Sub: <account>`. Their "Watch" buttons open the
-   `https://example.com/...` URLs.
-
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| Plugin missing under Settings → Plugins | Check the manifest loads: `docker compose exec stash ls /root/.stash/plugins/subscription_manager`; the folder name must equal `subscription_manager`. |
-| "python executable not in PATH" in task logs | Stash cannot find `python3` - run `docker compose up -d --build` for the bundled environment, or install Python 3 + `requests` on your Stash host (see *Install into your existing Stash*). |
+| Plugin missing under Settings → Plugins | Check the folder exists under your Stash plugins directory and is named `subscription_manager`, then click **Reload plugins**. |
+| "python executable not in PATH" in task logs | Stash cannot find `python3` - install Python 3 + `requests` on your Stash host (see *Install into your existing Stash*). |
 | "No StashDB API key configured" | Add the key under Settings → Metadata Providers, or use the override fields on the plugin page. |
 | Sync imports 0 scenes | Check the studio is enabled, the date filter is not too new, and the studio actually has scenes on StashDB. Use **Dry run** and read the task log. |
 | "Subscribed Only" button is disabled | The tag does not exist yet - run the sync task or click **Create tag now** on the plugin page. |
 | Fileless scene shows no Watch button | The scene needs at least one URL (`urls.length > 0`). Scrape/refresh the scene from StashDB first. |
-| Nothing happens at the scheduled time | Check `docker compose logs scheduler`. The `--time` value in the `scheduler` service picks the hour; `TZ` decides which clock it means. |
 
 ## Notes
 
-* This folder is a throwaway test environment - `docker compose down` stops
-  it; delete `./config`/`./data`/`./blobs`/... to start over (restore the
-  pre-seed with `git checkout -- config/config.yml`).
-* On first start Stash adds its own defaults to `config/config.yml` (secret
-  keys, scraper/plugin sources, ...) - that is expected; the file is tracked
-  so the environment always starts without the setup wizard. The tracked
-  version is sanitized for sharing (no API key, blanked secret keys); running
-  the stack makes Stash fill in real values again, so check
-  `git diff config/config.yml` before committing or pushing.
 * Target is Stash v0.27+ (plugin API, `SceneCreateInput.cover_image`,
   `BulkSceneUpdateInput.tag_ids`, `configuration.plugins` settings map).
   Verified end-to-end against Stash v0.32, including a headless-browser UI
