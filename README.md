@@ -41,7 +41,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
    `https://goodtimes2.github.io/SMASH/main/index.yml`
 3. **SMASH** appears under **Available Plugins** - click **Install**.
    Later updates show up there too (**Check for updates**).
-4. Continue with [Configure StashDB](#2-configure-stashdb) below.
+4. **Hard-refresh the page** (Shift+F5 / Ctrl+Shift+R) - then look for the
+   **Subscriptions** link at the top of the page. That means the plugin is live.
+5. Continue with [Configure StashDB](#2-configure-stashdb) below.
 
 **Option B - manually (copy the folder):**
 
@@ -52,7 +54,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
      `docker cp plugins/smash <container>:/root/.stash/plugins/`.
 2. In Stash open **Settings → Plugins** and click **Reload plugins** (or
    restart Stash). The plugin appears as *SMASH*.
-3. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
+3. **Hard-refresh the page** (Shift+F5 / Ctrl+Shift+R) - then look for the
+   **Subscriptions** link at the top of the page. That means the plugin is live.
+4. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
    the plugin to StashDB, then set up your subscriptions.
 
 To update a manual install later, replace the folder and reload again.
