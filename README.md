@@ -26,9 +26,6 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 
 ## 1. Install into your existing Stash
 
-`plugins/smash/` is a self-contained Stash plugin - copy it
-into your plugins directory and reload.
-
 **Requirements**
 
 * Stash **v0.27 or newer** (developed and verified against v0.32).
@@ -37,9 +34,18 @@ into your plugins directory and reload.
   `stashapp/stash` Docker image ships without Python, so add `python3` +
   `requests` to your own image, or install them on your Stash host.
 
-**Steps**
+**Option A - from the plugin source (easiest, and updates come free):**
 
-1. Copy the folder into your Stash plugins directory:
+1. In Stash open **Settings → Plugins** and click **Add Source**.
+2. Name it `SMASH`, paste this URL, and save:
+   `https://goodtimes2.github.io/SMASH/main/index.yml`
+3. **SMASH** appears under **Available Plugins** - click **Install**.
+   Later updates show up there too (**Check for updates**).
+4. Continue with [Configure StashDB](#2-configure-stashdb) below.
+
+**Option B - manually (copy the folder):**
+
+1. Copy `plugins/smash/` into your Stash plugins directory:
    - Bare metal: `~/.stash/plugins/smash/` (or whatever `plugins_path`
      points to in your `config.yml`).
    - Docker: the folder you mapped to `/root/.stash/plugins`, e.g.
@@ -49,7 +55,7 @@ into your plugins directory and reload.
 3. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
    the plugin to StashDB, then set up your subscriptions.
 
-To update later, replace the folder and reload again.
+To update a manual install later, replace the folder and reload again.
 
 ## 2. Configure StashDB
 
@@ -231,6 +237,7 @@ plugins/smash/
 | Sync imports 0 scenes | Check the studio is enabled, the date filter is not too new, and the studio actually has scenes on StashDB. Use **Dry run** and read the task log. |
 | "Subscribed Only" button is disabled | The tag does not exist yet - run the sync task or click **Create tag now** on the plugin page. |
 | Fileless scene shows no Watch button | The scene needs at least one URL (`urls.length > 0`). Scrape/refresh the scene from StashDB first. |
+| Subscriptions link missing from the nav (or no badges) right after install | Hard-refresh the page (Shift+F5 / Ctrl+Shift+R) so the browser reloads the plugin JS. |
 
 ## Notes
 
