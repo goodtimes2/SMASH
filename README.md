@@ -1,8 +1,7 @@
 ## SMASH &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; <img src="assets/icon-violet.svg" width="56" height="56" align="middle" alt="">
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
-[Stash](https://github.com/stashapp/stash) plugin.  
-Your paid studio subscriptions, next to your local files.
+[Stash](https://github.com/stashapp/stash) plugin. Your paid studio subscriptions, next to your local files.
 
 **✨ AI usage** - this project was enabled by AI.  
 
