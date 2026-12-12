@@ -1,5 +1,5 @@
 /*
- * Smash (Subscription Manager And Stream Handler) - UI plugin (zero build).
+ * SMASH (Subscription Manager And Stream Handler) - UI plugin (zero build).
  *
  * Everything in here runs against window.PluginApi from the stock Stash UI:
  *   - a manager page (registered at /subscriptions) where you
@@ -669,7 +669,7 @@
         disabled: !tag,
         title: tag
           ? 'Show only scenes with the "' + tag.name + '" tag (everything covered by enabled subscriptions)'
-          : 'The "' + DEFAULT_TAG_NAME + '" tag does not exist yet - run the sync task or create it on the Smash page',
+          : 'The "' + DEFAULT_TAG_NAME + '" tag does not exist yet - run the sync task or create it on the SMASH page',
         onClick: function () {
           if (targetUrl) {
             history.push(targetUrl);
@@ -1606,7 +1606,7 @@
     return h(
       "div",
       { className: "sm-page" },
-      h("h1", null, "Smash"),
+      h("h1", null, "SMASH"),
       h(
         "div",
         { className: "sm-subtitle" },

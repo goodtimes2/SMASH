@@ -1,35 +1,28 @@
 <img src="assets/icon-violet.svg" width="72" alt="">
 
-# Smash
+# SMASH
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
-production-ready [Stash](https://github.com/stashapp/stash) plugin that
-brings your paid studio subscriptions into your library, next to your
-local files.
+[Stash](https://github.com/stashapp/stash) plugin.
+Your paid studio subscriptions, next to your local files.
 
 ## Why use it
 
-- **One library: stream what you pay for, play what you own.** Group the
-  StashDB studios and networks you subscribe to (Brazzers, Mofos, Reality
-  Kings, ...) under subscription accounts and toggle each network or
-  sub-studio on/off. Their scenes appear in Stash as a browsable,
-  metadata-only collection - no files are downloaded. With **no local
-  file**, play opens the studio's official page so you can stream it with
-  your active subscription; **with a local file**, Stash's normal player
-  takes over and you just get a small "Open on `<Studio>`" chip.
-- **Filter what you pay for.** A `Subscribed` tag (plus per-account
-  `Sub: <name>` tags) is kept in sync on scenes and studios, and a
-  **Subscribed Only** button in the scenes toolbar jumps straight to your
-  subscribed content.
-- **Complete stats, even for streams.** Every Watch/Stream/Open-on click
-  records a play on the scene (play count, last played, history), so
-  sessions streamed on studio sites show up in your Stash stats and
-  sorting just like local playback.
-- **Kind to StashDB.** Syncs are incremental and paced to the rate
-  StashDB's [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336)
-  ask for (default 60 requests/min) - a steady-state run costs about one
-  page per subscription, gentle on the shared database and no risk to
-  your API access.
+- **Stream what you pay for. Play what you own.**
+  Studios and networks, browsable in Stash.
+  Metadata only - no files are downloaded.
+  No local file? Play opens the studio page.
+  Local file? Stash plays it as usual.
+- **Filter what you pay for.**
+  Tagged `Subscribed`, plus per-account tags.
+  One toolbar click shows it all.
+- **Your stats stay complete.**
+  Streams count as plays, just like local files.
+  Play count, last played, history - tracked.
+- **Kind to StashDB.**
+  Incremental syncs, paced to its [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
+  Gentle on the shared database.
+  One page per subscription, steady state.
 
 ---
 
@@ -54,7 +47,7 @@ into your plugins directory and reload.
    - Docker: the folder you mapped to `/root/.stash/plugins`, e.g.
      `docker cp plugins/smash <container>:/root/.stash/plugins/`.
 2. In Stash open **Settings → Plugins** and click **Reload plugins** (or
-   restart Stash). The plugin appears as *Smash*.
+   restart Stash). The plugin appears as *SMASH*.
 3. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
    the plugin to StashDB, then set up your subscriptions.
 
@@ -70,11 +63,11 @@ To update later, replace the folder and reload again.
    - API key: *(the key you copied)*
    - Name: `StashDB`
 3. Click **Save**. The plugin reads this configuration automatically (you can
-   also paste an override directly on the Smash page).
+   also paste an override directly on the SMASH page).
 
 ## 3. Manage your subscriptions
 
-Open the Smash page at `<your Stash URL>/subscriptions` (there is
+Open the SMASH page at `<your Stash URL>/subscriptions` (there is
 also a **Subscriptions** link in the top navigation).
 
 1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
@@ -92,7 +85,7 @@ also a **Subscriptions** link in the top navigation).
 
 ### Optional: keep the import small while testing
 
-On the same page (or **Settings → Plugins → Smash**):
+On the same page (or **Settings → Plugins → SMASH**):
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -147,7 +140,7 @@ a full retry next run).
 
 If your subscription gives you addon networks via your main site (e.g. a
 Brazzers account that includes Digital Playground and FakeHub), use **Stream
-URL rewrites** (plugin page or Settings → Plugins → Smash) so
+URL rewrites** (plugin page or Settings → Plugins → SMASH) so
 the Watch buttons open the member area instead of the tour/login side. On
 Brazzers the member area lives on `site-ma.brazzers.com/scene/<id>/<slug>`,
 while the canonical URLs StashDB stores use `www.brazzers.com/video/…` (and

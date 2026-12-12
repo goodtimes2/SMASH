@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smash (Subscription Manager And Stream Handler) - backend task script.
+"""SMASH (Subscription Manager And Stream Handler) - backend task script.
 
 This script runs as an external Stash plugin task (``interface: raw``). Stash
 spawns it with ``python3`` (Python 3 + ``requests`` on the Stash host) and,
@@ -1531,7 +1531,7 @@ def parse_state(raw: Any) -> Dict[str, Any]:
         try:
             state = json.loads(raw)
         except ValueError:
-            raise ApiError("The stored subscription state is not valid JSON. Open the Smash page and re-save it.")
+            raise ApiError("The stored subscription state is not valid JSON. Open the SMASH page and re-save it.")
     else:
         state = {}
     if not isinstance(state, dict):
@@ -2016,7 +2016,7 @@ class SyncEngine:
             raise ApiError(
                 "No StashDB endpoint/API key available. Configure StashDB under "
                 "Settings -> Metadata Providers, or set the overrides on the "
-                f"Smash page ({PLUGIN_PAGE})."
+                f"SMASH page ({PLUGIN_PAGE})."
             )
 
         key = watermark_key(self.endpoint, target["box_id"])
@@ -2657,7 +2657,7 @@ def resolve_stash_box(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="smash.py",
-        description="Smash (Subscription Manager And Stream Handler) - Stash plugin task",
+        description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
     parser.add_argument("--mode", choices=["sync", "reconcile", "status"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
@@ -2749,7 +2749,7 @@ def main(argv: Sequence[str]) -> int:
     options = SyncOptions.from_sources(cli, task_args, settings)
 
     mode = options.mode
-    log_info(f"Smash starting (mode={mode}{', dry-run' if options.dry_run else ''})")
+    log_info(f"SMASH starting (mode={mode}{', dry-run' if options.dry_run else ''})")
 
     # StashDB client is required for sync/status but not for reconcile.
     box: Optional[StashBoxClient] = None
@@ -2759,7 +2759,7 @@ def main(argv: Sequence[str]) -> int:
             log_warning(
                 "No StashDB API key configured. Set one under Settings -> Metadata "
                 "Providers -> Stash-boxes, or in the override fields on the "
-                f"Smash page ({PLUGIN_PAGE})."
+                f"SMASH page ({PLUGIN_PAGE})."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(
