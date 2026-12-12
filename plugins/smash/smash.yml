@@ -91,7 +91,7 @@ settings:
       the host), add_query (map of query parameters to add), path_replace
       (list of [from, to] path segment replacements), or target (a fixed URL
       to open instead). Use it to route addon networks through your main
-      bundle, e.g. match digitalplayground.com, set_host www.brazzers.com,
+      bundle, e.g. match addon.example.com, set_host members.example.com,
       add_query addon=142.
     type: STRING
   tag_scenes:

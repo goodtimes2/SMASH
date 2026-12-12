@@ -1,10 +1,16 @@
 <img src="assets/icon-violet.svg" width="72" alt="">
 
-# SMASH
+## SMASH
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
 [Stash](https://github.com/stashapp/stash) plugin.
 Your paid studio subscriptions, next to your local files.
+
+## ✨ AI usage
+
+This project was enabled by AI.
+Setup help? Point your AI of choice at this README.
+The [route addons](#optional-route-addon-networks-through-your-bundle) are the trickiest part.
 
 ## Features
 
@@ -68,13 +74,12 @@ Open the SMASH page at `<your Stash URL>/subscriptions` (there is
 also a **Subscriptions** link in the top navigation).
 
 1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
-2. In the account, use **Search StashDB** and look for a network such as
-   `Brazzers` or `Mofos`.
+2. In the account, use **Search StashDB** and look for a studio or network
+   you're subscribed to.
    - **Studio** adds that single studio.
-   - **Network** adds the parent studio and prefetches its sub-studios
-     (Brazzers Exxtra, Real Wife Stories, Mofos B Sides, ...). Expanding the
-     network lets you toggle individual sub-studios; while a network toggle is
-     ON all of its sub-studios are included.
+   - **Network** adds the parent studio and prefetches its sub-studios.
+     Expanding the network lets you toggle individual sub-studios; while a
+     network toggle is ON all of its sub-studios are included.
 3. Use **Local Stash studios** to add a studio you already have locally - the
    plugin reuses its existing StashDB link (no duplicates).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
@@ -135,26 +140,16 @@ a full retry next run).
 
 ### Optional: route addon networks through your bundle
 
-If your subscription gives you addon networks via your main site (e.g. a
-Brazzers account that includes Digital Playground and FakeHub), use **Stream
-URL rewrites** (plugin page or Settings → Plugins → SMASH) so
-the Watch buttons open the member area instead of the tour/login side. On
-Brazzers the member area lives on `site-ma.brazzers.com/scene/<id>/<slug>`,
-while the canonical URLs StashDB stores use `www.brazzers.com/video/…` (and
-per-addon domains like `digitalplayground.com`); the rules below map
-everything onto the member-area form:
+If your subscription includes addon networks (extra sites served from your
+main site's member area), use **Stream URL rewrites** (plugin page or
+Settings → Plugins → SMASH) so the Watch buttons open the member area
+instead of the tour/login side. Each rule maps a site's canonical URLs onto
+its member-area form:
 
 ```json
 [
-  {"match": "www.brazzers.com", "set_host": "site-ma.brazzers.com", "path_replace": [["/video/", "/scene/"]]},
-  {"match": "digitalplayground.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "fakehub.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "faketaxi.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "fakehostel.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "fakehuboriginals.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "fakedrivingschool.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "publicagent.com", "set_host": "site-ma.brazzers.com"},
-  {"match": "naughtyamerica.com", "set_host": "members.naughtyamerica.com"}
+  {"match": "www.example.com", "set_host": "members.example.com", "path_replace": [["/video/", "/scene/"]]},
+  {"match": "addon.example.com", "set_host": "members.example.com"}
 ]
 ```
 
@@ -258,11 +253,10 @@ plugins/smash/
 
 ## Feature requests
 
-No code contributions, but suggestions are welcome.
-Open an issue - describe the idea in your own words.
-AI-generated issues and pull requests will be closed without review.
+No code contributions - suggestions are welcome.
+Open an issue and describe it in your own words. Please be concise, and feel free to add images to illustrate your point.
 
-[![Open a feature request](https://img.shields.io/badge/Feature_request-Open_an_issue-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/sparks1223/smash/issues/new)
+[![Open a feature request](https://img.shields.io/badge/Feature_request-Open_an_issue-2ea44f?style=for-the-badge&logo=github&logoColor=white)](https://github.com/goodtimes2/SMASH/issues/new)
 
 ## License
 
