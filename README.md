@@ -8,19 +8,18 @@ Your paid studio subscriptions, next to your local files.
 
 ## Features
 
-- **Everything you pay for, all in Stash.**
-  Quick links to every studio and network.
+- **Remote and local content.**
+  Quick links to every subscribed studio and network.
   Metadata only - no files are downloaded.
   No local file? Play opens the studio page.
   Local file? Stash plays it as usual.
 - **Blazing-fast search, powered by Stash.**
-  One toolbar click shows everything subscribed.
+  Your normal Stash experience, upgraded with links where needed.
+  No more bs websites.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Kind to StashDB.**
-  Incremental syncs, paced to its [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
-  Gentle on the shared database.
-  One page per subscription, steady state.
+  Incremental syncs, following the [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
 
 ---
 
