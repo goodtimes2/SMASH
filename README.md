@@ -24,7 +24,7 @@ self-contained Docker Compose test environment:
 
 ---
 
-## Install into your existing Stash
+## 1. Install into your existing Stash
 
 `plugins/subscription_manager/` is a self-contained Stash plugin - copy it
 into your plugins directory and reload.
@@ -48,31 +48,10 @@ into your plugins directory and reload.
 2. In Stash open **Settings → Plugins** and click **Reload plugins** (or
    restart Stash). The plugin appears as *Subscription Manager & External
    Launcher*.
-3. Continue with [Configure StashDB](#2-configure-stashdb) below - the rest of
-   this README applies as-is; just replace `http://localhost:9999` with your
-   own Stash URL.
+3. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
+   the plugin to StashDB, then set up your subscriptions.
 
 To update later, replace the folder and reload again.
-
-## 1. Spin up the test environment
-
-Everything runs inside this folder - nothing touches your main Stash setup.
-
-```bash
-docker compose up -d --build     # first build installs python3 + requests
-docker compose logs -f stash     # optional: follow the container logs
-```
-
-The custom image (`Dockerfile`) extends `stashapp/stash:latest` with a Python
-runtime and the `requests` package, so the plugin's Python task works out of
-the box.
-
-Then open **http://localhost:9999** - no setup wizard: `config/config.yml` is
-pre-seeded so the test instance is ready immediately. The database lives in
-`./config/stash-go.sqlite`, scene covers in `./blobs`, so
-`docker compose down` + `up` keeps everything. (Delete `./config` and restore
-the pre-seed file with `git checkout -- config/config.yml` for a completely
-fresh instance.)
 
 ## 2. Configure StashDB
 
@@ -88,8 +67,9 @@ fresh instance.)
 
 ## 3. Manage your subscriptions
 
-Open **http://localhost:9999/subscriptions** (there is also a
-**Subscriptions** link in the top navigation).
+Open the Subscription Manager at `<your Stash URL>/subscriptions` (there is
+also a **Subscriptions** link in the top navigation). The bundled test
+environment uses `http://localhost:9999`.
 
 1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
 2. In the account, use **Search StashDB** and look for a network such as
@@ -123,10 +103,10 @@ Either click **Sync now** on the plugin page, or go to
 * **Dry run** logs everything it would do without writing to Stash.
 * **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
   import).
-* Task logs are available under **Settings → Tasks → Logs** and in
-  `docker compose logs stash`.
+* Task logs are available under **Settings → Tasks → Logs** (and in
+  `docker compose logs stash` for the bundled test environment).
 
-Manual run inside the container (same code path, CLI flags):
+Manual run inside the bundled test environment (same code path, CLI flags):
 
 ```bash
 docker compose exec stash python3 \
@@ -204,10 +184,10 @@ fixed URL (e.g. an addon's browse page).
   play count, last played and play history update immediately (visible on the
   scene page, and usable in the list's sort/filter options).
 
-To also test the local-file path: drop a video into `./data`, run
-**Settings → Tasks → Scan** in Stash, open the scene and use *Edit → identify
-by URL* or assign the file; the plugin will detect `files.length > 0` and
-never hijack it.
+To also test the local-file path: drop a video into your library (in the
+bundled test environment: `./data`), run **Settings → Tasks → Scan** in
+Stash, open the scene and use *Edit → identify by URL* or assign the file;
+the plugin will detect `files.length > 0` and never hijack it.
 
 ### Filter integration
 
@@ -215,6 +195,28 @@ never hijack it.
   filtered by the `Subscribed` tag.
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
+
+## Optional: bundled Docker test environment
+
+Prefer to try the plugin before installing it into your main instance? This
+repo ships a fully self-contained stack - everything runs inside this folder,
+and nothing touches your main Stash setup.
+
+```bash
+docker compose up -d --build     # first build installs python3 + requests
+docker compose logs -f stash     # optional: follow the container logs
+```
+
+The custom image (`Dockerfile`) extends `stashapp/stash:latest` with a Python
+runtime and the `requests` package, so the plugin's Python task works out of
+the box.
+
+Then open **http://localhost:9999** - no setup wizard: `config/config.yml` is
+pre-seeded so the test instance is ready immediately. The database lives in
+`./config/stash-go.sqlite`, scene covers in `./blobs`, so
+`docker compose down` + `up` keeps everything. (Delete `./config` and restore
+the pre-seed file with `git checkout -- config/config.yml` for a completely
+fresh instance.)
 
 ---
 
