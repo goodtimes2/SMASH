@@ -4,9 +4,7 @@
 [Stash](https://github.com/stashapp/stash) plugin.  
 Your paid studio subscriptions, next to your local files.
 
-## ✨ AI usage
-
-This project was enabled by AI.  
+**✨ AI usage** - this project was enabled by AI.  
 Setup help? Point your AI of choice at this README.  
 The [route addons](#optional-route-addon-networks-through-your-bundle) are the trickiest part.
 
