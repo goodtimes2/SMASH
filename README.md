@@ -6,18 +6,16 @@
 [Stash](https://github.com/stashapp/stash) plugin.
 Your paid studio subscriptions, next to your local files.
 
-## Why use it
+## Features
 
-- **Stream what you pay for. Play what you own.**
-  Studios and networks, browsable in Stash.
+- **Everything you pay for, all in Stash.**
+  Quick links to every studio and network.
   Metadata only - no files are downloaded.
   No local file? Play opens the studio page.
   Local file? Stash plays it as usual.
-- **Filter what you pay for.**
-  Tagged `Subscribed`, plus per-account tags.
-  One toolbar click shows it all.
-- **Your stats stay complete.**
-  Streams count as plays, just like local files.
+- **Blazing-fast search, powered by Stash.**
+  One toolbar click shows everything subscribed.
+- **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Kind to StashDB.**
   Incremental syncs, paced to its [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
