@@ -3,28 +3,28 @@
 ## SMASH
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
-[Stash](https://github.com/stashapp/stash) plugin.
+[Stash](https://github.com/stashapp/stash) plugin.  
 Your paid studio subscriptions, next to your local files.
 
 ## ✨ AI usage
 
-This project was enabled by AI.
-Setup help? Point your AI of choice at this README.
+This project was enabled by AI.  
+Setup help? Point your AI of choice at this README.  
 The [route addons](#optional-route-addon-networks-through-your-bundle) are the trickiest part.
 
 ## Features
 
-- **Remote and local content.**
-  Quick links to every subscribed studio and network.
-  Metadata only - no files are downloaded.
-  No local file? Play opens the studio page.
+- **Remote and local content.**  
+  Quick links to every subscribed studio and network.  
+  Metadata only - no files are downloaded.  
+  No local file? Play opens the studio page.  
   Local file? Stash plays it as usual.
-- **Blazing-fast search, powered by Stash.**
-  Your normal Stash experience, upgraded with links where needed.
+- **Blazing-fast search, powered by Stash.**  
+  Your normal Stash experience, upgraded with links where needed.  
   No more bs websites.
-- **Stats for streams, not just local plays.**
+- **Stats for streams, not just local plays.**  
   Play count, last played, history - tracked.
-- **Kind to StashDB.**
+- **Kind to StashDB.**  
   Incremental syncs, following the [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
 
 ---
