@@ -1,4 +1,4 @@
-## SMASH <img src="assets/icon-violet.svg" width="40" align="right" alt="">
+## SMASH <img src="assets/icon-violet.svg" width="56" height="56" align="middle" alt="">
 
 **S**ubscription **M**anager **A**nd **S**tream **H**andler - a
 [Stash](https://github.com/stashapp/stash) plugin.  
