@@ -1,5 +1,5 @@
 /*
- * Subscription Manager & External Launcher - UI plugin (zero build).
+ * Smash (Subscription Manager And Stream Handler) - UI plugin (zero build).
  *
  * Everything in here runs against window.PluginApi from the stock Stash UI:
  *   - a manager page (registered at /subscriptions) where you
@@ -19,7 +19,7 @@
 
   var api = window.PluginApi;
   if (!api) {
-    console.error("[subscription-manager] window.PluginApi is unavailable; plugin UI not loaded.");
+    console.error("[smash] window.PluginApi is unavailable; plugin UI not loaded.");
     return;
   }
 
@@ -48,11 +48,11 @@
 
   var gql = Apollo && Apollo.gql;
   if (!gql) {
-    console.error("[subscription-manager] Apollo Client 'gql' tag is unavailable; plugin UI not loaded.");
+    console.error("[smash] Apollo Client 'gql' tag is unavailable; plugin UI not loaded.");
     return;
   }
 
-  var PLUGIN_ID = "subscription_manager";
+  var PLUGIN_ID = "smash";
   /*
    * Canonical route for the manager page. It lives outside the /plugin/
    * prefix on purpose: Stash serves the whole /plugin/* namespace from the
@@ -63,7 +63,7 @@
    */
   var PLUGIN_ROUTE = "/subscriptions";
   /* Alias under the documented /plugin/ prefix (in-app navigation only). */
-  var PLUGIN_ROUTE_ALIAS = "/plugin/subscription_manager";
+  var PLUGIN_ROUTE_ALIAS = "/plugin/smash";
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
   var TASK_RECONCILE = "Apply Subscription Tags";
 
@@ -669,7 +669,7 @@
         disabled: !tag,
         title: tag
           ? 'Show only scenes with the "' + tag.name + '" tag (everything covered by enabled subscriptions)'
-          : 'The "' + DEFAULT_TAG_NAME + '" tag does not exist yet - run the sync task or create it on the Subscription Manager page',
+          : 'The "' + DEFAULT_TAG_NAME + '" tag does not exist yet - run the sync task or create it on the Smash page',
         onClick: function () {
           if (targetUrl) {
             history.push(targetUrl);
@@ -1606,7 +1606,7 @@
     return h(
       "div",
       { className: "sm-page" },
-      h("h1", null, "Subscription Manager & External Launcher"),
+      h("h1", null, "Smash"),
       h(
         "div",
         { className: "sm-subtitle" },
@@ -1650,5 +1650,5 @@
   api.register.route(PLUGIN_ROUTE, SubscriptionManagerPage);
   api.register.route(PLUGIN_ROUTE_ALIAS, SubscriptionManagerPage);
 
-  console.log("[subscription-manager] UI plugin loaded");
+  console.log("[smash] UI plugin loaded");
 })();

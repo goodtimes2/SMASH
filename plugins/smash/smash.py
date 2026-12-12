@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Subscription Manager & External Launcher - backend task script.
+"""Smash (Subscription Manager And Stream Handler) - backend task script.
 
 This script runs as an external Stash plugin task (``interface: raw``). Stash
-spawns it with ``python3`` (installed in the test image) and, when triggered
+spawns it with ``python3`` (Python 3 + ``requests`` on the Stash host) and,
+when triggered
 from the UI, pipes a JSON payload to stdin containing the server connection
 details and task arguments. It can also be run manually, e.g.::
 
     docker compose exec stash python3 \\
-        /root/.stash/plugins/subscription_manager/subscription_manager.py \\
+        /root/.stash/plugins/smash/smash.py \\
         --mode status
 
 Modes
@@ -41,18 +42,18 @@ try:
     import requests
 except Exception as exc:  # pragma: no cover - only hit on broken installs
     sys.stderr.write(
-        "[subscription-manager] fatal: the 'requests' module is missing "
-        f"({exc}). Rebuild the container (docker compose build) so the Docker "
-        "image installs the Python dependencies.\n"
+        "[smash] fatal: the 'requests' module is missing "
+        f"({exc}). Install it with 'pip3 install requests', or rebuild your "
+        "Stash image with Python 3 + requests.\n"
     )
     raise SystemExit(2)
 
 
-PLUGIN_ID = "subscription_manager"
+PLUGIN_ID = "smash"
 PLUGIN_PAGE = "/subscriptions"
 DEFAULT_STASH_URL = "http://localhost:9999/graphql"
 DEFAULT_STASHDB_ENDPOINT = "https://stashdb.org/graphql"
-USER_AGENT = "stash-subscription-manager/1.0"
+USER_AGENT = "stash-smash/1.0"
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SESSION_TIMEOUT = 60
@@ -1530,7 +1531,7 @@ def parse_state(raw: Any) -> Dict[str, Any]:
         try:
             state = json.loads(raw)
         except ValueError:
-            raise ApiError("The stored subscription state is not valid JSON. Open the Subscription Manager page and re-save it.")
+            raise ApiError("The stored subscription state is not valid JSON. Open the Smash page and re-save it.")
     else:
         state = {}
     if not isinstance(state, dict):
@@ -2015,7 +2016,7 @@ class SyncEngine:
             raise ApiError(
                 "No StashDB endpoint/API key available. Configure StashDB under "
                 "Settings -> Metadata Providers, or set the overrides on the "
-                f"Subscription Manager page ({PLUGIN_PAGE})."
+                f"Smash page ({PLUGIN_PAGE})."
             )
 
         key = watermark_key(self.endpoint, target["box_id"])
@@ -2655,8 +2656,8 @@ def resolve_stash_box(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="subscription_manager.py",
-        description="Subscription Manager & External Launcher - Stash plugin task",
+        prog="smash.py",
+        description="Smash (Subscription Manager And Stream Handler) - Stash plugin task",
     )
     parser.add_argument("--mode", choices=["sync", "reconcile", "status"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
@@ -2748,7 +2749,7 @@ def main(argv: Sequence[str]) -> int:
     options = SyncOptions.from_sources(cli, task_args, settings)
 
     mode = options.mode
-    log_info(f"Subscription Manager starting (mode={mode}{', dry-run' if options.dry_run else ''})")
+    log_info(f"Smash starting (mode={mode}{', dry-run' if options.dry_run else ''})")
 
     # StashDB client is required for sync/status but not for reconcile.
     box: Optional[StashBoxClient] = None
@@ -2758,7 +2759,7 @@ def main(argv: Sequence[str]) -> int:
             log_warning(
                 "No StashDB API key configured. Set one under Settings -> Metadata "
                 "Providers -> Stash-boxes, or in the override fields on the "
-                f"Subscription Manager page ({PLUGIN_PAGE})."
+                f"Smash page ({PLUGIN_PAGE})."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(

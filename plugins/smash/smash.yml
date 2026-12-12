@@ -1,4 +1,4 @@
-name: Subscription Manager & External Launcher
+name: Smash (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
 version: 1.0.0
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
@@ -7,7 +7,7 @@ interface: raw
 # stderr. Log levels/progress are encoded explicitly by the script anyway.
 exec:
   - python3
-  - "{pluginDir}/subscription_manager.py"
+  - "{pluginDir}/smash.py"
 tasks:
   - name: Sync Subscriptions (StashDB)
     description: >-
@@ -30,14 +30,14 @@ tasks:
       mode: status
 ui:
   javascript:
-    - subscription_manager.js
+    - smash.js
   css:
-    - subscription_manager.css
+    - smash.css
 settings:
   state:
     displayName: Subscription state (JSON, managed by the UI)
     description: >-
-      Written by the Subscription Manager page. Do not edit by hand unless you
+      Written by the Smash page. Do not edit by hand unless you
       know what you are doing - the page will offer to reset malformed state.
     type: STRING
   last_sync_report:

@@ -1,8 +1,9 @@
 <img src="assets/icon-violet.svg" width="72" alt="">
 
-# Subscription Manager & External Launcher
+# Smash
 
-A production-ready [Stash](https://github.com/stashapp/stash) plugin that:
+**S**ubscription **M**anager **A**nd **S**tream **H**andler - a
+production-ready [Stash](https://github.com/stashapp/stash) plugin that:
 
 - **Subscription hierarchy** - group StashDB studios and parent networks
   (e.g. *Brazzers*, *Mofos*, *Reality Kings* plus their sub-studios) under
@@ -25,7 +26,7 @@ A production-ready [Stash](https://github.com/stashapp/stash) plugin that:
 
 ## 1. Install into your existing Stash
 
-`plugins/subscription_manager/` is a self-contained Stash plugin - copy it
+`plugins/smash/` is a self-contained Stash plugin - copy it
 into your plugins directory and reload.
 
 **Requirements**
@@ -39,13 +40,12 @@ into your plugins directory and reload.
 **Steps**
 
 1. Copy the folder into your Stash plugins directory:
-   - Bare metal: `~/.stash/plugins/subscription_manager/` (or whatever
-     `plugins_path` points to in your `config.yml`).
+   - Bare metal: `~/.stash/plugins/smash/` (or whatever `plugins_path`
+     points to in your `config.yml`).
    - Docker: the folder you mapped to `/root/.stash/plugins`, e.g.
-     `docker cp plugins/subscription_manager <container>:/root/.stash/plugins/`.
+     `docker cp plugins/smash <container>:/root/.stash/plugins/`.
 2. In Stash open **Settings → Plugins** and click **Reload plugins** (or
-   restart Stash). The plugin appears as *Subscription Manager & External
-   Launcher*.
+   restart Stash). The plugin appears as *Smash*.
 3. Continue with [Configure StashDB](#2-configure-stashdb) below to connect
    the plugin to StashDB, then set up your subscriptions.
 
@@ -61,11 +61,11 @@ To update later, replace the folder and reload again.
    - API key: *(the key you copied)*
    - Name: `StashDB`
 3. Click **Save**. The plugin reads this configuration automatically (you can
-   also paste an override directly on the Subscription Manager page).
+   also paste an override directly on the Smash page).
 
 ## 3. Manage your subscriptions
 
-Open the Subscription Manager at `<your Stash URL>/subscriptions` (there is
+Open the Smash page at `<your Stash URL>/subscriptions` (there is
 also a **Subscriptions** link in the top navigation).
 
 1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
@@ -83,7 +83,7 @@ also a **Subscriptions** link in the top navigation).
 
 ### Optional: keep the import small while testing
 
-On the same page (or **Settings → Plugins → Subscription Manager**):
+On the same page (or **Settings → Plugins → Smash**):
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ Either click **Sync now** on the plugin page, or go to
 Manual run (same code path, CLI flags) - for a bare-metal install:
 
 ```bash
-python3 ~/.stash/plugins/subscription_manager/subscription_manager.py --mode status
+python3 ~/.stash/plugins/smash/smash.py --mode status
 # resolves studios, prints scene counts, changes nothing
 ```
 
@@ -138,7 +138,7 @@ a full retry next run).
 
 If your subscription gives you addon networks via your main site (e.g. a
 Brazzers account that includes Digital Playground and FakeHub), use **Stream
-URL rewrites** (plugin page or Settings → Plugins → Subscription Manager) so
+URL rewrites** (plugin page or Settings → Plugins → Smash) so
 the Watch buttons open the member area instead of the tour/login side. On
 Brazzers the member area lives on `site-ma.brazzers.com/scene/<id>/<slug>`,
 while the canonical URLs StashDB stores use `www.brazzers.com/video/…` (and
@@ -196,14 +196,14 @@ identify by URL* or assign the file; the plugin will detect
 ## How it works
 
 ```
-plugins/subscription_manager/
-├── subscription_manager.yml   # manifest: UI assets, settings, tasks (exec: python3)
-├── subscription_manager.py    # StashDB + Stash GraphQL clients, sync engine, tagging
-├── subscription_manager.js    # zero-build React UI (window.PluginApi, createElement)
-└── subscription_manager.css   # theme styling for page, badge, overlay, toolbar button
+plugins/smash/
+├── smash.yml   # manifest: UI assets, settings, tasks (exec: python3)
+├── smash.py    # StashDB + Stash GraphQL clients, sync engine, tagging
+├── smash.js    # zero-build React UI (window.PluginApi, createElement)
+└── smash.css   # theme styling for page, badge, overlay, toolbar button
 ```
 
-* `subscription_manager.py` picks up the running server connection from the
+* `smash.py` picks up the running server connection from the
   raw plugin interface (stdin JSON sent by Stash), reads plugin settings from
   `configuration.plugins`, and reads the StashDB endpoint/key from your
   stash-box configuration. Scenes are matched by `stash_id` first, then by
@@ -236,7 +236,7 @@ plugins/subscription_manager/
 
 | Symptom | Fix |
 | --- | --- |
-| Plugin missing under Settings → Plugins | Check the folder exists under your Stash plugins directory and is named `subscription_manager`, then click **Reload plugins**. |
+| Plugin missing under Settings → Plugins | Check the folder exists under your Stash plugins directory and is named `smash`, then click **Reload plugins**. |
 | "python executable not in PATH" in task logs | Stash cannot find `python3` - install Python 3 + `requests` on your Stash host (see *Install into your existing Stash*). |
 | "No StashDB API key configured" | Add the key under Settings → Metadata Providers, or use the override fields on the plugin page. |
 | Sync imports 0 scenes | Check the studio is enabled, the date filter is not too new, and the studio actually has scenes on StashDB. Use **Dry run** and read the task log. |
@@ -250,7 +250,7 @@ plugins/subscription_manager/
   Verified end-to-end against Stash v0.32, including a headless-browser UI
   pass over the badge, watch overlay, toolbar toggle and manager page.
 * The manager page lives at **`/subscriptions`** and is fully deep-linkable.
-  The alias `/plugin/subscription_manager` also works through in-app
+  The alias `/plugin/smash` also works through in-app
   navigation (the "Subscriptions" nav link), but pasting/refreshing that URL
   is a server 404: Stash reserves the whole `/plugin/*` namespace for plugin
   assets (JS/CSS/assets), which never falls back to the SPA.
