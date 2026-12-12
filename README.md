@@ -1,3 +1,5 @@
+<img src="assets/icon-violet.svg" width="72" alt="">
+
 # Subscription Manager & External Launcher
 
 A production-ready [Stash](https://github.com/stashapp/stash) plugin that:
