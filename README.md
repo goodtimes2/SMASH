@@ -259,7 +259,9 @@ coverage per account and studio and stores the summary for the page:
   `<N>_studios` instead. The TXT is one URL per line, ready for
   `yt-dlp -a smash_missing_Backroom_Casting_Couch_2026-12-13.txt`. Rows carry
   scene id, title, studio, account, access state, expiry, play count and the
-  stream URL.
+  stream URL. Metadata-site links (theporndb/data18/iafd) are left out; the
+  stream URL prefers the rewritten members link when a rule matched,
+  otherwise the site URL.
 * Set an **export directory** (Settings → Plugins → SMASH, or the page) and
   the task also writes `smash_missing.{json,csv,txt}` there on every run -
   handy for a script or downloader that polls the file. SMASH never downloads

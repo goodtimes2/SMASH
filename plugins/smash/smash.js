@@ -700,6 +700,33 @@
     return scene && Array.isArray(scene.urls) ? scene.urls.filter(Boolean) : [];
   }
 
+  /* Metadata aggregator hosts (mirrors METADATA_URL_HOSTS in smash.py). */
+  var METADATA_URL_HOSTS = ["theporndb.net", "data18.com", "iafd.com"];
+
+  function hostMatches(url, hosts) {
+    var host = "";
+    try {
+      host = new URL(String(url)).hostname.toLowerCase();
+    } catch (e) {
+      return false;
+    }
+    if (host.indexOf("www.") === 0) {
+      host = host.slice(4);
+    }
+    return hosts.some(function (candidate) {
+      var bare = candidate.indexOf("www.") === 0 ? candidate.slice(4) : candidate;
+      return host === bare || host.slice(-(bare.length + 1)) === "." + bare;
+    });
+  }
+
+  /* Site/member URLs only - metadata aggregator links are useless for
+     downloads and are left out of exports. */
+  function siteUrls(urls) {
+    return (Array.isArray(urls) ? urls : []).filter(function (url) {
+      return url && !hostMatches(url, METADATA_URL_HOSTS);
+    });
+  }
+
   /* ------------------------------------------------ subscribed tag lookup -- */
 
   function useTagByName(name) {
@@ -2193,7 +2220,7 @@
         });
       }
       var info = sceneAccessInfo(scene, shared);
-      var urls = Array.isArray(scene.urls) ? scene.urls.filter(Boolean) : [];
+      var urls = siteUrls(scene.urls);
       return {
         scene_id: String(scene.id),
         title: scene.title || "",

@@ -2742,7 +2742,16 @@ class SyncEngine:
                 key=lambda s: s["days_left"] if s["days_left"] is not None else 10**6,
             )
             soonest = expiring[0] if expiring else None
-            urls = [u for u in (scene.get("urls") or []) if isinstance(u, str) and u.strip()]
+            # Metadata aggregator URLs (theporndb/data18/iafd) are useless to
+            # a downloader; keep the ranked site/member URLs only (the
+            # rewritten members link is already first when a rule matched).
+            urls = [
+                u
+                for u in (scene.get("urls") or [])
+                if isinstance(u, str)
+                and u.strip()
+                and not _host_matches(_host_of(u), METADATA_URL_HOSTS)
+            ]
             missing_rows.append(
                 {
                     "scene_id": str(scene["id"]),
