@@ -1917,15 +1917,35 @@
       var existing = childEntriesFor(entry).find(function (candidate) {
         return String(candidate.box_id) === String(child.box_id);
       });
+      var parentEnabled = entry.enabled !== false;
       if (enabled) {
-        /* Enabled is the default for a sub-studio: drop the stored override
-           instead of keeping an enabled entry around. */
-        if (existing) {
-          onRemoveEntry(account.id, existing.box_id);
+        if (parentEnabled) {
+          /* Covered by the enabled network: drop any stored override. */
+          if (existing) {
+            onRemoveEntry(account.id, existing.box_id);
+          }
+        } else if (existing) {
+          onToggleEntry(account.id, existing.box_id, true);
+        } else {
+          /* Disabled network: a checked sub-studio needs its own entry. */
+          onAddEntry(account.id, {
+            box_id: child.box_id,
+            name: child.name,
+            kind: "child",
+            parent_box_id: entry.box_id,
+            parent_name: entry.name,
+            enabled: true,
+          });
         }
       } else if (existing) {
-        onToggleEntry(account.id, existing.box_id, false);
-      } else {
+        if (parentEnabled) {
+          /* Exclusion while the network is on. */
+          onToggleEntry(account.id, existing.box_id, false);
+        } else {
+          /* Network off: unchecked simply means "not subscribed". */
+          onRemoveEntry(account.id, existing.box_id);
+        }
+      } else if (parentEnabled) {
         onAddEntry(account.id, {
           box_id: child.box_id,
           name: child.name,
@@ -1962,7 +1982,12 @@
         var childEntry = childEntriesFor(entry).find(function (candidate) {
           return String(candidate.box_id) === String(child.box_id);
         });
-        return childEntry ? childEntry.enabled !== false : true;
+        if (childEntry) {
+          return childEntry.enabled !== false;
+        }
+        /* No stored override: checked while the network is on; with the
+           network off, only explicitly enabled sub-studios are subscribed. */
+        return entry.enabled !== false;
       }
 
       var enabledCount = children.filter(childChecked).length;
@@ -3123,8 +3148,9 @@
     }
 
     /* Bulk enable/disable for a network's sub-studios (All/None buttons).
-       "All" drops the stored overrides (enabled is the default); "None"
-       stores disabled entries. */
+       Which entries are needed depends on the network toggle: with the
+       network ON, overrides only matter for excluded (disabled) children;
+       with it OFF, checked children need their own enabled entries. */
     function setEntryChildren(accountId, parentEntry, enabled) {
       var next = JSON.parse(JSON.stringify(pluginState));
       var target = next.accounts.find(function (account) {
@@ -3138,14 +3164,20 @@
       children.forEach(function (child) {
         childBoxIds[String(child.box_id)] = true;
       });
+      var parentEnabled = parentEntry.enabled !== false;
       target.studios = target.studios || [];
-      if (enabled) {
+      var isManagedChild = function (entry) {
+        return (
+          entry.kind === "child" &&
+          String(entry.parent_box_id) === String(parentEntry.box_id) &&
+          childBoxIds[String(entry.box_id)]
+        );
+      };
+      if (enabled === parentEnabled) {
+        /* All + network on, or None + network off: the network toggle already
+           says it, so drop the stored overrides. */
         target.studios = target.studios.filter(function (entry) {
-          return !(
-            entry.kind === "child" &&
-            String(entry.parent_box_id) === String(parentEntry.box_id) &&
-            childBoxIds[String(entry.box_id)]
-          );
+          return !isManagedChild(entry);
         });
       } else {
         children.forEach(function (child) {
@@ -3157,7 +3189,7 @@
             );
           });
           if (existing) {
-            existing.enabled = false;
+            existing.enabled = enabled;
           } else {
             target.studios.push({
               box_id: child.box_id,
@@ -3165,7 +3197,7 @@
               kind: "child",
               parent_box_id: parentEntry.box_id,
               parent_name: parentEntry.name,
-              enabled: false,
+              enabled: enabled,
             });
           }
         });
