@@ -2362,7 +2362,7 @@
               )
             : null,
           h("span", { className: "sm-grow" }),
-          isNetwork
+          isNetwork && !entry.via_member
             ? h(
                 Button,
                 {
@@ -2429,7 +2429,7 @@
               )
             : null
         ),
-        isNetwork && addOpen[String(entry.box_id)]
+        isNetwork && !entry.via_member && addOpen[String(entry.box_id)]
           ? h(AddSubSitePanel, {
               entry: entry,
               boxInfo: boxInfo,
