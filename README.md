@@ -100,6 +100,9 @@ also a **Subscriptions** link in the top navigation).
      unchecked. The hidden state is remembered in your browser. While a
      network toggle is ON all of its sub-studios are included; uncheck any
      to leave it out.
+   - **+ Add sub-site** on a network row searches StashDB for that network's
+     sub-sites and adds the chosen one to the grid (enabled), for when a
+     sub-site is missing from the prefetched list.
 3. Use **Local Stash studios** to add a studio you already have locally - the
    plugin reuses its existing StashDB link (no duplicates).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
@@ -156,8 +159,10 @@ edits to old scenes, while failed targets keep their previous watermark (and
 a full retry next run).
 
 * Newly added subscriptions do a full first sync automatically.
-* `--full` forces a full walk for every target (e.g. after changing the
-  "only scenes released after" filter); watermarks still advance afterwards.
+* **Full sync** on the plugin page (or `--full` on the CLI) forces a full
+  walk for every target - use it after raising the import limit or clearing
+  the "only scenes released after" filter, since incremental runs only pick
+  up new/updated scenes. Watermarks still advance afterwards.
 * The library already imported before upgrading seeds the watermarks from
   the last sync report, so no extra full pass is needed.
 * Requests are paced at the stash-box rate limit configured in Stash

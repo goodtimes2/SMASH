@@ -1096,6 +1096,7 @@
     var saving = props.saving;
     var onOptionChange = props.onOptionChange;
     var onRun = props.onRun;
+    var onFullSync = props.onFullSync;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
@@ -1128,6 +1129,17 @@
         "div",
         { className: "sm-row mt-2" },
         h(Button, { variant: "primary", className: "sm-small", onClick: onRun }, "Sync now"),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Re-walks the whole StashDB catalog for every target - needed after changing the import limit or the release-date filter",
+            onClick: onFullSync,
+          },
+          "Full sync"
+        ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onReconcile }, "Apply subscription tags"),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onDryRun }, "Dry run"),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
@@ -1224,6 +1236,13 @@
             },
           })
         )
+      ),
+      h(
+        "div",
+        { className: "sm-small sm-muted mt-2" },
+        "Incremental syncs only pick up new/updated scenes. After raising the import limit or clearing the date filter, run ",
+        h("strong", null, "Full sync"),
+        " to backfill the rest of the catalog."
       ),
       h("hr", { className: "sm-divider" }),
       h(
@@ -1857,6 +1876,137 @@
     }
   }
 
+  /* Inline "add sub-site" search for one network entry. Searches StashDB and
+     keeps only studios whose parent is this network. */
+  function AddSubSitePanel(props) {
+    var entry = props.entry;
+    var boxInfo = props.boxInfo;
+    var existingChildIds = props.existingChildIds || {};
+    var onAdd = props.onAdd;
+
+    var termState = useState("");
+    var term = termState[0];
+    var setTerm = termState[1];
+    var resultsState = useState(null);
+    var results = resultsState[0];
+    var setResults = resultsState[1];
+    var busyState = useState(false);
+    var busy = busyState[0];
+    var setBusy = busyState[1];
+    var errorState = useState(null);
+    var error = errorState[0];
+    var setError = errorState[1];
+    var addedState = useState(null);
+    var added = addedState[0];
+    var setAdded = addedState[1];
+
+    function search() {
+      var query = term.trim();
+      if (!query) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setResults(null);
+      setAdded(null);
+      searchBoxStudiosProxied(boxInfo, query)
+        .then(function (studios) {
+          setResults(
+            studios.filter(function (studio) {
+              return String(studio.parentId || "") === String(entry.box_id);
+            })
+          );
+        })
+        .catch(function (err) {
+          setError(String(err && err.message ? err.message : err));
+        })
+        .then(function () {
+          setBusy(false);
+        });
+    }
+
+    var rows = [];
+    if (results) {
+      if (!results.length) {
+        rows.push(
+          h(
+            "div",
+            { key: "empty", className: "sm-small sm-muted" },
+            "No sub-sites of " + entry.name + " match that search."
+          )
+        );
+      }
+      results.forEach(function (studio, index) {
+        var inGrid = !!existingChildIds[String(studio.boxId)];
+        rows.push(
+          h(
+            "div",
+            { className: "sm-addsite-result", key: (studio.boxId || index) + "-" + index },
+            h(
+              "div",
+              { className: "sm-search-result-meta" },
+              h("div", { className: "sm-result-name" }, studio.name),
+              h("div", { className: "sm-small sm-muted" }, "sub-site of " + entry.name)
+            ),
+            inGrid
+              ? h("span", { className: "sm-small sm-muted" }, "In grid")
+              : h(
+                  Button,
+                  {
+                    size: "sm",
+                    variant: "primary",
+                    className: "sm-small",
+                    onClick: function () {
+                      if (onAdd) {
+                        onAdd(studio);
+                      }
+                      setAdded(studio.name);
+                    },
+                  },
+                  "Add"
+                )
+          )
+        );
+      });
+    }
+
+    return h(
+      "div",
+      { className: "sm-addsite-panel" },
+      h(
+        "div",
+        { className: "sm-row" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small sm-grow",
+          placeholder: "Search sub-sites of " + entry.name + "\u2026",
+          value: term,
+          onChange: function (event) {
+            setTerm(event.target.value);
+          },
+          onKeyDown: function (event) {
+            if (event.key === "Enter") {
+              search();
+            }
+          },
+        }),
+        h(
+          Button,
+          { variant: "secondary", size: "sm", className: "sm-small", disabled: busy, onClick: search },
+          busy ? "Searching\u2026" : "Search"
+        )
+      ),
+      error ? h(Alert, { variant: "danger", className: "sm-small mt-2 mb-2" }, error) : null,
+      added ? h("div", { className: "sm-small sm-status-ok" }, "Added " + added + " to the grid") : null,
+      rows.length ? h("div", { className: "sm-addsite-results" }, rows) : null,
+      h(
+        "div",
+        { className: "sm-small sm-muted" },
+        "Adds it to the sub-studio grid below and enables it for the sync."
+      )
+    );
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -1866,6 +2016,7 @@
     var onToggleEntry = props.onToggleEntry;
     var onAddEntry = props.onAddEntry;
     var onSetChildren = props.onSetChildren;
+    var onAddSubSite = props.onAddSubSite;
 
     var entries = account.studios || [];
     var status = accountStatus(account);
@@ -1880,6 +2031,24 @@
     var filterState = useState({});
     var filters = filterState[0];
     var setFilters = filterState[1];
+    var addOpenState = useState({});
+    var addOpen = addOpenState[0];
+    var setAddOpen = addOpenState[1];
+
+    function toggleAddOpen(boxId) {
+      var key = String(boxId);
+      var next = Object.assign({}, addOpen);
+      next[key] = !next[key];
+      setAddOpen(next);
+      if (next[key] && hiddenNetworks.indexOf(key) !== -1) {
+        /* Make sure the grid is visible so the added sub-site can be seen. */
+        var hidden = hiddenNetworks.filter(function (id) {
+          return id !== key;
+        });
+        setHiddenNetworks(hidden);
+        writeHiddenNetworks(hidden);
+      }
+    }
 
     function entryExpanded(boxId) {
       return hiddenNetworks.indexOf(String(boxId)) === -1;
@@ -1977,6 +2146,10 @@
     var rows = visibleEntries.map(function (entry) {
       var isNetwork = entry.kind === "parent";
       var children = isNetwork && Array.isArray(entry.children) ? entry.children : [];
+      var childIdMap = {};
+      children.forEach(function (child) {
+        childIdMap[String(child.box_id)] = true;
+      });
 
       function childChecked(child) {
         var childEntry = childEntriesFor(entry).find(function (candidate) {
@@ -2048,6 +2221,21 @@
               )
             : null,
           h("span", { className: "sm-grow" }),
+          isNetwork
+            ? h(
+                Button,
+                {
+                  variant: "primary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Search StashDB and add another sub-site to this network",
+                  onClick: function () {
+                    toggleAddOpen(entry.box_id);
+                  },
+                },
+                addOpen[String(entry.box_id)] ? "Close" : "+ Add sub-site"
+              )
+            : null,
           isNetwork && children.length
             ? h(
                 Button,
@@ -2076,6 +2264,18 @@
             "Remove"
           )
         ),
+        isNetwork && addOpen[String(entry.box_id)]
+          ? h(AddSubSitePanel, {
+              entry: entry,
+              boxInfo: boxInfo,
+              existingChildIds: childIdMap,
+              onAdd: function (studio) {
+                if (onAddSubSite) {
+                  onAddSubSite(account.id, entry, studio);
+                }
+              },
+            })
+          : null,
         isNetwork && children.length && (offNames.length || isOpen)
           ? h(
               "div",
@@ -3205,6 +3405,63 @@
       persistState(next);
     }
 
+    /* Add a sub-site to a network's grid: append it to the children list and
+       make sure it is enabled for the network's current state. */
+    function addSubSite(accountId, parentEntry, child) {
+      var next = JSON.parse(JSON.stringify(pluginState));
+      var target = next.accounts.find(function (account) {
+        return account.id === accountId;
+      });
+      if (!target) {
+        return;
+      }
+      var entry = (target.studios || []).find(function (candidate) {
+        return candidate.kind === "parent" && String(candidate.box_id) === String(parentEntry.box_id);
+      });
+      if (!entry) {
+        return;
+      }
+      entry.children = Array.isArray(entry.children) ? entry.children : [];
+      if (
+        !entry.children.some(function (candidate) {
+          return String(candidate.box_id) === String(child.boxId);
+        })
+      ) {
+        entry.children.push({ box_id: String(child.boxId), name: child.name });
+      }
+      var childEntry = (target.studios || []).find(function (candidate) {
+        return (
+          candidate.kind === "child" &&
+          String(candidate.parent_box_id) === String(parentEntry.box_id) &&
+          String(candidate.box_id) === String(child.boxId)
+        );
+      });
+      if (entry.enabled !== false) {
+        /* Network on: covered by default - drop any exclusion override. */
+        if (childEntry && childEntry.enabled === false) {
+          target.studios = target.studios.filter(function (candidate) {
+            return !(
+              candidate.kind === "child" &&
+              String(candidate.parent_box_id) === String(parentEntry.box_id) &&
+              String(candidate.box_id) === String(child.boxId)
+            );
+          });
+        }
+      } else if (childEntry) {
+        childEntry.enabled = true;
+      } else {
+        target.studios.push({
+          box_id: String(child.boxId),
+          name: child.name,
+          kind: "child",
+          parent_box_id: parentEntry.box_id,
+          parent_name: parentEntry.name,
+          enabled: true,
+        });
+      }
+      persistState(next);
+    }
+
     function onOptionChange(patch) {
       var next = Object.assign({}, settings, patch);
       setSettings(next);
@@ -3275,6 +3532,9 @@
           onRun: function () {
             queueTask(TASK_SYNC, {});
           },
+          onFullSync: function () {
+            queueTask(TASK_SYNC, { full: "true" });
+          },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
           },
@@ -3332,6 +3592,7 @@
               onRemoveEntry: removeEntry,
               onToggleEntry: toggleEntry,
               onSetChildren: setEntryChildren,
+              onAddSubSite: addSubSite,
             });
           }),
           h(

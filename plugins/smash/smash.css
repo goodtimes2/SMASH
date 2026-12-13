@@ -209,6 +209,36 @@
   font-weight: 600;
 }
 
+.sm-addsite-panel {
+  margin: 0.5rem 0 0.4rem 1.6rem;
+  padding: 0.6rem 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 0 8px 8px 0;
+}
+
+.sm-addsite-results {
+  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.sm-addsite-result {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.sm-addsite-result .sm-search-result-meta {
+  flex: 1 1 auto;
+}
+
 @media (max-width: 860px) {
   .sm-child-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
