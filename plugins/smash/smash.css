@@ -180,6 +180,41 @@
   border-left: 2px solid var(--sm-accent-soft);
 }
 
+.sm-child-toggle {
+  flex: none;
+}
+
+.sm-child-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.35rem 0 0.45rem;
+}
+
+.sm-child-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px 16px;
+}
+
+.sm-off-line {
+  margin-top: 0.35rem;
+  color: var(--sm-text-muted);
+  font-size: 0.78rem;
+}
+
+.sm-off-line b {
+  color: #ffc266;
+  font-weight: 600;
+}
+
+@media (max-width: 860px) {
+  .sm-child-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .sm-child-row {
   display: flex;
   align-items: center;

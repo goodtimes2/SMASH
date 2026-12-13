@@ -93,9 +93,12 @@ also a **Subscriptions** link in the top navigation).
 2. In the account, use **Search StashDB** and look for a studio or network
    you're subscribed to.
    - **Studio** adds that single studio.
-   - **Network** adds the parent studio and prefetches its sub-studios.
-     Expanding the network lets you toggle individual sub-studios; while a
-     network toggle is ON all of its sub-studios are included.
+   - **Network** adds the parent studio and prefetches its sub-studios. The
+     sub-studio list stays collapsed: the row shows `N sub-studios · X
+     enabled` and, when some are unchecked, an `Off: ...` summary. **Show
+     sub-studios** opens a compact grid with a filter and All/None. While a
+     network toggle is ON all of its sub-studios are included; uncheck any
+     to leave it out.
 3. Use **Local Stash studios** to add a studio you already have locally - the
    plugin reuses its existing StashDB link (no duplicates).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the

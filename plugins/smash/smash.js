@@ -1842,10 +1842,40 @@
     var onRemoveEntry = props.onRemoveEntry;
     var onToggleEntry = props.onToggleEntry;
     var onAddEntry = props.onAddEntry;
+    var onSetChildren = props.onSetChildren;
 
     var entries = account.studios || [];
     var status = accountStatus(account);
     var hasDate = !!status.expires_at;
+
+    /* Sub-studio lists start collapsed; the open state and filter are kept
+       while the page is open (per network entry). */
+    var expandedState = useState({});
+    var expanded = expandedState[0];
+    var setExpanded = expandedState[1];
+    var filterState = useState({});
+    var filters = filterState[0];
+    var setFilters = filterState[1];
+
+    function entryExpanded(boxId) {
+      return !!expanded[boxId];
+    }
+
+    function toggleExpanded(boxId) {
+      var next = Object.assign({}, expanded);
+      next[boxId] = !next[boxId];
+      setExpanded(next);
+    }
+
+    function entryFilter(boxId) {
+      return filters[boxId] || "";
+    }
+
+    function setEntryFilter(boxId, value) {
+      var next = Object.assign({}, filters);
+      next[boxId] = value;
+      setFilters(next);
+    }
 
     function childEntriesFor(parentEntry) {
       return entries.filter(function (entry) {
@@ -1874,11 +1904,32 @@
     var rows = entries.map(function (entry) {
       var isNetwork = entry.kind === "parent";
       var children = isNetwork && Array.isArray(entry.children) ? entry.children : [];
-      var childRows = children.map(function (child) {
+
+      function childChecked(child) {
         var childEntry = childEntriesFor(entry).find(function (candidate) {
           return String(candidate.box_id) === String(child.box_id);
         });
-        var checked = childEntry ? childEntry.enabled !== false : true;
+        return childEntry ? childEntry.enabled !== false : true;
+      }
+
+      var enabledCount = children.filter(childChecked).length;
+      var offNames = children
+        .filter(function (child) {
+          return !childChecked(child);
+        })
+        .map(function (child) {
+          return child.name || child.box_id;
+        });
+      var filter = entryFilter(entry.box_id).trim().toLowerCase();
+      var visibleChildren = filter
+        ? children.filter(function (child) {
+            return String(child.name || "").toLowerCase().indexOf(filter) !== -1;
+          })
+        : children;
+      var isOpen = entryExpanded(entry.box_id);
+
+      var childRows = visibleChildren.map(function (child) {
+        var checked = childChecked(child);
         return h(
           "div",
           { className: "sm-child-row", key: child.box_id },
@@ -1893,6 +1944,7 @@
           h("span", null, child.name)
         );
       });
+
       return h(
         "div",
         { key: entry.box_id },
@@ -1910,8 +1962,28 @@
           h("span", { className: "sm-entry-name" }, entry.name),
           h("span", { className: "sm-entry-kind" }, isNetwork ? "network" : entry.parent_name ? "sub-studio" : "studio"),
           entry.parent_name && !isNetwork ? h("span", { className: "sm-small sm-muted" }, "part of " + entry.parent_name) : null,
-          isNetwork && children.length ? h("span", { className: "sm-small sm-muted" }, children.length + " sub-studio(s)") : null,
+          isNetwork && children.length
+            ? h(
+                "span",
+                { className: "sm-small sm-muted" },
+                children.length + (children.length === 1 ? " sub-studio" : " sub-studios") + " \u00b7 " + enabledCount + " enabled"
+              )
+            : null,
           h("span", { className: "sm-grow" }),
+          isNetwork && children.length
+            ? h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small sm-child-toggle",
+                  onClick: function () {
+                    toggleExpanded(entry.box_id);
+                  },
+                },
+                isOpen ? "Hide sub-studios" : "Show sub-studios"
+              )
+            : null,
           h(
             Button,
             {
@@ -1926,7 +1998,75 @@
             "Remove"
           )
         ),
-        childRows.length ? h("div", { className: "sm-entry-children" }, childRows) : null
+        isNetwork && children.length && (offNames.length || isOpen)
+          ? h(
+              "div",
+              { className: "sm-entry-children" },
+              offNames.length
+                ? h(
+                    "div",
+                    { className: "sm-off-line" },
+                    h("b", null, "Off: "),
+                    offNames.slice(0, 4).join(", ") + (offNames.length > 4 ? " +" + (offNames.length - 4) + " more" : "")
+                  )
+                : null,
+              isOpen
+                ? h(
+                    Fragment,
+                    null,
+                    h(
+                      "div",
+                      { className: "sm-child-toolbar" },
+                      h(Form.Control, {
+                        type: "text",
+                        className: "sm-small",
+                        style: { maxWidth: "14rem" },
+                        placeholder: "Filter sub-studios\u2026",
+                        value: entryFilter(entry.box_id),
+                        onChange: function (event) {
+                          setEntryFilter(entry.box_id, event.target.value);
+                        },
+                      }),
+                      h(
+                        Button,
+                        {
+                          variant: "secondary",
+                          size: "sm",
+                          className: "sm-small",
+                          disabled: !onSetChildren,
+                          onClick: function () {
+                            if (onSetChildren) {
+                              onSetChildren(account.id, entry, true);
+                            }
+                          },
+                        },
+                        "All"
+                      ),
+                      h(
+                        Button,
+                        {
+                          variant: "secondary",
+                          size: "sm",
+                          className: "sm-small",
+                          disabled: !onSetChildren,
+                          onClick: function () {
+                            if (onSetChildren) {
+                              onSetChildren(account.id, entry, false);
+                            }
+                          },
+                        },
+                        "None"
+                      )
+                    ),
+                    h(
+                      "div",
+                      { className: "sm-child-grid" },
+                      childRows.length ? childRows : h("div", { className: "sm-small sm-muted" }, "No matches")
+                    )
+                  )
+                : null
+            )
+          : null
       );
     });
 
@@ -2929,6 +3069,41 @@
       persistState(next);
     }
 
+    /* Bulk enable/disable for a network's sub-studios (All/None buttons). */
+    function setEntryChildren(accountId, parentEntry, enabled) {
+      var next = JSON.parse(JSON.stringify(pluginState));
+      var target = next.accounts.find(function (account) {
+        return account.id === accountId;
+      });
+      if (!target) {
+        return;
+      }
+      var children = Array.isArray(parentEntry.children) ? parentEntry.children : [];
+      target.studios = target.studios || [];
+      children.forEach(function (child) {
+        var existing = target.studios.find(function (entry) {
+          return (
+            entry.kind === "child" &&
+            String(entry.parent_box_id) === String(parentEntry.box_id) &&
+            String(entry.box_id) === String(child.box_id)
+          );
+        });
+        if (existing) {
+          existing.enabled = enabled;
+        } else {
+          target.studios.push({
+            box_id: child.box_id,
+            name: child.name,
+            kind: "child",
+            parent_box_id: parentEntry.box_id,
+            parent_name: parentEntry.name,
+            enabled: enabled,
+          });
+        }
+      });
+      persistState(next);
+    }
+
     function onOptionChange(patch) {
       var next = Object.assign({}, settings, patch);
       setSettings(next);
@@ -3055,6 +3230,7 @@
               onAddEntry: addEntry,
               onRemoveEntry: removeEntry,
               onToggleEntry: toggleEntry,
+              onSetChildren: setEntryChildren,
             });
           }),
           h(
