@@ -1248,7 +1248,7 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "Export directory (server-side) - the export task writes smash-missing.json/.csv/.txt there for external downloaders. Leave empty to disable:"
+        "Export directory (server-side) - the export task writes smash_missing.json/.csv/.txt there for external downloaders. Leave empty to disable:"
       ),
       h(
         "div",
@@ -2139,6 +2139,17 @@
     }, 1000);
   }
 
+  /* Filename-safe slug: anything non-alphanumeric becomes an underscore. */
+  function fileSlug(text) {
+    var slug = String(text || "")
+      .replace(/[^A-Za-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (slug.length > 60) {
+      slug = slug.slice(0, 60).replace(/_+$/g, "");
+    }
+    return slug || "export";
+  }
+
   /* Page through the Subscribed tag and keep the scenes without files. */
   function collectMissingScenes(tagId, onProgress) {
     var rows = [];
@@ -2286,6 +2297,19 @@
         .then(function (collected) {
           var rows = buildMissingExportRows(collected.rows, shared);
           var stamp = new Date().toISOString().slice(0, 10);
+          var studioNames = [];
+          rows.forEach(function (row) {
+            if (row.studio && studioNames.indexOf(row.studio) === -1) {
+              studioNames.push(row.studio);
+            }
+          });
+          var label =
+            studioNames.length === 1
+              ? studioNames[0]
+              : studioNames.length
+              ? studioNames.length + "_studios"
+              : "all";
+          var base = "smash_missing_" + fileSlug(label) + "_" + stamp;
           if (format === "json") {
             var payload = {
               generated_at: new Date().toISOString(),
@@ -2296,24 +2320,16 @@
               },
               missing: rows,
             };
-            downloadTextFile(
-              "smash-missing-" + stamp + ".json",
-              JSON.stringify(payload, null, 2) + "\n",
-              "application/json"
-            );
+            downloadTextFile(base + ".json", JSON.stringify(payload, null, 2) + "\n", "application/json");
           } else if (format === "csv") {
-            downloadTextFile("smash-missing-" + stamp + ".csv", missingRowsToCsv(rows), "text/csv");
+            downloadTextFile(base + ".csv", missingRowsToCsv(rows), "text/csv");
           } else {
             var urls = rows
               .map(function (row) {
                 return row.stream_url;
               })
               .filter(Boolean);
-            downloadTextFile(
-              "smash-missing-" + stamp + ".txt",
-              urls.join("\n") + (urls.length ? "\n" : ""),
-              "text/plain"
-            );
+            downloadTextFile(base + ".txt", urls.join("\n") + (urls.length ? "\n" : ""), "text/plain");
           }
           Toast.success("Exported " + rows.length + " missing scene(s)");
           setExportStatus(null);
@@ -2496,7 +2512,7 @@
         "div",
         { className: "sm-small sm-muted" },
         settings.export_path
-          ? "Server files: the export task writes smash-missing.json/.csv/.txt to " + settings.export_path
+          ? "Server files: the export task writes smash_missing.json/.csv/.txt to " + settings.export_path
           : "Tip: set an export directory under Setup & sync to have the task write files for a downloader to poll."
       )
     );

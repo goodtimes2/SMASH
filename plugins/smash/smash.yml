@@ -30,7 +30,7 @@ tasks:
       Compute downloaded-vs-subscribed coverage for every enabled account
       (including each target's catalog size on StashDB) and write the missing
       (stream-only) scene list to the export directory as
-      smash-missing.json / .csv / .txt. Also refreshes the coverage summary
+      smash_missing.json / .csv / .txt. Also refreshes the coverage summary
       shown on the SMASH page. Makes no changes to your library.
     defaultArgs:
       mode: export
@@ -87,7 +87,7 @@ settings:
     displayName: Export directory (server-side)
     description: >-
       Optional directory on the Stash host where the export task writes
-      smash-missing.json / .csv / .txt for external downloaders. Leave empty
+      smash_missing.json / .csv / .txt for external downloaders. Leave empty
       to disable server-side exports (the SMASH page can still download the
       list from the browser).
     type: STRING

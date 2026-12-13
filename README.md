@@ -133,7 +133,7 @@ python3 ~/.stash/plugins/smash/smash.py --mode status
 # resolves studios, prints scene counts and account expiry, changes nothing
 
 python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-exports
-# writes smash-missing.{json,csv,txt}; changes nothing in your library
+# writes smash_missing.{json,csv,txt}; changes nothing in your library
 ```
 
 After the task finishes, open **Scenes**: the newly imported metadata-only
@@ -254,11 +254,14 @@ coverage per account and studio and stores the summary for the page:
   and a link that jumps to the import settings on the same page.
   Catalog sizes cost one count query per subscription target.
 * **Export JSON / CSV / TXT** downloads the missing (stream-only) scene list
-  straight from the browser. The TXT is one URL per line, ready for
-  `yt-dlp -a smash-missing.txt`. Rows carry scene id, title, studio, account,
-  access state, expiry, play count and the stream URL.
+  straight from the browser as `smash_missing_<studio>_<date>.<ext>` - the
+  studio name is sanitized with underscores, and multi-studio exports use
+  `<N>_studios` instead. The TXT is one URL per line, ready for
+  `yt-dlp -a smash_missing_Backroom_Casting_Couch_2026-12-13.txt`. Rows carry
+  scene id, title, studio, account, access state, expiry, play count and the
+  stream URL.
 * Set an **export directory** (Settings → Plugins → SMASH, or the page) and
-  the task also writes `smash-missing.{json,csv,txt}` there on every run -
+  the task also writes `smash_missing.{json,csv,txt}` there on every run -
   handy for a script or downloader that polls the file. SMASH never downloads
   anything itself and stores no credentials; bring your own cookies for tools
   like yt-dlp.
@@ -311,7 +314,7 @@ plugins/smash/
   (`studio_map` setting) is stored so the UI can derive expired treatments
   live.
 * The export mode computes coverage entirely locally (no StashDB calls) and
-  writes `smash-missing.{json,csv,txt}` when `export_path` is set; the
+  writes `smash_missing.{json,csv,txt}` when `export_path` is set; the
   summary lands in the `coverage_report` setting for the page.
 * External watch links record a play via `sceneAddPlay` before opening the
   studio page, so play count / history include streaming sessions.

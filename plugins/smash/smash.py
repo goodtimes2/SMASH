@@ -22,7 +22,7 @@ reconcile Only reconcile the subscription tags (no StashDB import): the
 export    Compute downloaded-vs-subscribed coverage per account/studio
           (plus each target's StashDB catalog size) and write the
           missing-scene list to the configured export directory
-          (smash-missing.json / .csv / .txt). No library changes.
+          (smash_missing.json / .csv / .txt). No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
 
@@ -2606,7 +2606,7 @@ class SyncEngine:
 
         The summary (totals, per-account and per-studio coverage) is stored in
         the ``coverage_report`` plugin setting; the full missing-scene list is
-        written to the configured ``export_path`` as smash-missing.json /
+        written to the configured ``export_path`` as smash_missing.json /
         .csv / .txt. Nothing in the Stash library is modified.
         """
         index = self.stash.ensure_studio_index()
@@ -2853,7 +2853,7 @@ class SyncEngine:
         summary: Dict[str, Any],
         missing_rows: List[Dict[str, Any]],
     ) -> List[str]:
-        """Write smash-missing.{json,csv,txt} to the export directory."""
+        """Write smash_missing.{json,csv,txt} to the export directory."""
         written: List[str] = []
         try:
             os.makedirs(export_path, exist_ok=True)
@@ -2900,9 +2900,9 @@ class SyncEngine:
 
         txt_lines = [row["stream_url"] for row in missing_rows if row.get("stream_url")]
         files = {
-            "smash-missing.json": json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-            "smash-missing.csv": buffer.getvalue(),
-            "smash-missing.txt": ("\n".join(txt_lines) + "\n") if txt_lines else "",
+            "smash_missing.json": json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            "smash_missing.csv": buffer.getvalue(),
+            "smash_missing.txt": ("\n".join(txt_lines) + "\n") if txt_lines else "",
         }
         for filename, content in files.items():
             path = os.path.join(export_path, filename)
@@ -3233,7 +3233,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--locked-tag-name", dest="locked_tag_name", default=None,
                         help="Name of the 'Locked' (expired subscription) tag. Defaults to the plugin setting.")
     parser.add_argument("--export-path", dest="export_path", default=None,
-                        help="Directory for smash-missing.{json,csv,txt}. Defaults to the plugin setting.")
+                        help="Directory for smash_missing.{json,csv,txt}. Defaults to the plugin setting.")
     parser.add_argument("--stash-url", dest="stash_url", default=None,
                         help="Stash GraphQL URL. Defaults to the server connection from stdin, "
                              f"otherwise {DEFAULT_STASH_URL}.")
