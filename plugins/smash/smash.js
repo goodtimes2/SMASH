@@ -1052,7 +1052,7 @@
   function Panel(props) {
     return h(
       "div",
-      { className: "sm-section" },
+      { className: "sm-section", id: props.id || undefined },
       h(
         "h2",
         null,
@@ -1077,7 +1077,7 @@
 
     return h(
       Panel,
-      { title: "Setup & sync", badge: saving ? "Saving\u2026" : null },
+      { title: "Setup & sync", id: "sm-setup", badge: saving ? "Saving\u2026" : null },
       h(
         "div",
         { className: "sm-row" },
@@ -2087,6 +2087,14 @@
     return Math.round((100 * local) / subscribed) + "%";
   }
 
+  /* Scrolls the manager page to the Setup & sync panel (same page). */
+  function scrollToSetup() {
+    var element = document.getElementById("sm-setup");
+    if (element && element.scrollIntoView) {
+      element.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   /* Explains why imported scenes can be fewer than the StashDB catalog. */
   function importSyncHint(studio, settings) {
     var reasons = [];
@@ -2103,7 +2111,7 @@
       formatCount(studio.subscribed) + " imported.";
     if (behind) {
       hint += reasons.length
-        ? " Not all imported yet - likely " + reasons.join(" or ") + ". Adjust and re-run the sync."
+        ? " Not all imported yet - likely " + reasons.join(" or ") + ". Adjust it in \"Setup & sync\" and re-run the sync."
         : " Not all imported yet - re-run the sync to catch up.";
     }
     return hint;
@@ -2377,10 +2385,15 @@
               ),
               studio.box_scene_count != null
                 ? h(
-                    "span",
+                    "a",
                     {
+                      href: "#sm-setup",
                       className: "sm-small sm-box-count" + (behind ? " sm-box-count-behind" : ""),
-                      title: importSyncHint(studio, settings),
+                      title: importSyncHint(studio, settings) + " Click to jump to Setup & sync.",
+                      onClick: function (event) {
+                        event.preventDefault();
+                        scrollToSetup();
+                      },
                     },
                     formatCount(studio.subscribed) + " of " + formatCount(studio.box_scene_count) + " imported"
                   )
@@ -2397,8 +2410,20 @@
             h(
               "div",
               { key: "import-hint", className: "sm-small sm-muted mt-2" },
-              "Some studios show fewer imported scenes than their StashDB catalog - raise " +
-                "\"Max scenes per studio per sync\" (0 = no limit) or clear \"Only scenes released after\", then re-run the sync."
+              "Some studios show fewer imported scenes than their StashDB catalog - raise the import limit or clear the release-date filter in ",
+              h(
+                "a",
+                {
+                  href: "#sm-setup",
+                  className: "sm-link",
+                  onClick: function (event) {
+                    event.preventDefault();
+                    scrollToSetup();
+                  },
+                },
+                "Setup & sync"
+              ),
+              ", then re-run the sync."
             )
           );
         }

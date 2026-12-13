@@ -250,7 +250,8 @@ coverage per account and studio and stores the summary for the page:
   coverage. **Recompute** re-runs the task.
 * Per studio, the StashDB catalog size sits next to the coverage
   ("25 of 983 imported") with a hint when the import is behind - typically
-  the "Max scenes per studio per sync" limit or the release-date filter.
+  the "Max scenes per studio per sync" limit or the release-date filter -
+  and a link that jumps to the import settings on the same page.
   Catalog sizes cost one count query per subscription target.
 * **Export JSON / CSV / TXT** downloads the missing (stream-only) scene list
   straight from the browser. The TXT is one URL per line, ready for

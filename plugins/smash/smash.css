@@ -593,10 +593,31 @@
 
 .sm-box-count {
   color: var(--sm-text-muted);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.sm-box-count:hover {
+  color: var(--sm-text);
+  text-decoration: underline;
 }
 
 .sm-box-count-behind {
   color: #ffc266;
+}
+
+.sm-box-count-behind:hover {
+  color: #ffd9a0;
+}
+
+.sm-link {
+  color: #9ec5ff;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.sm-link:hover {
+  color: #c4dbff;
 }
 
 .sm-prospect {
