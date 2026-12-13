@@ -1967,7 +1967,7 @@
                       if (onAdd) {
                         onAdd(studio);
                       }
-                      setAdded(studio.name);
+                      setAdded(studio.name + " to the grid");
                     },
                   },
                   "Add"
@@ -2066,7 +2066,7 @@
         )
       ),
       error ? h(Alert, { variant: "danger", className: "sm-small mt-2 mb-2" }, error) : null,
-      added ? h("div", { className: "sm-small sm-status-ok" }, "Added " + added + " to the grid") : null,
+      added ? h("div", { className: "sm-small sm-status-ok" }, "Added " + added) : null,
       rows.length ? h("div", { className: "sm-addsite-results" }, rows) : null,
       h(
         "div",
@@ -2230,12 +2230,22 @@
         enabled: true,
         via_member: true,
       };
+      function revealEntry() {
+        window.setTimeout(function () {
+          var element = document.getElementById("sm-entry-" + account.id + "-" + String(studio.boxId));
+          if (element && element.scrollIntoView) {
+            element.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }, 400);
+      }
       if (!asNetwork) {
         onAddEntry(account.id, base);
+        revealEntry();
         return;
       }
       fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, studio.boxId).then(function (children) {
         onAddEntry(account.id, Object.assign({}, base, { children: children }));
+        revealEntry();
       });
     }
 
@@ -2315,6 +2325,8 @@
                 { className: "sm-small sm-muted" },
                 children.length + (children.length === 1 ? " sub-studio" : " sub-studios") + " \u00b7 " + enabledCount + " enabled"
               )
+            : isNetwork
+            ? h("span", { className: "sm-small sm-muted" }, "sub-studios load on the next sync")
             : null,
           account.member_host
             ? h(

@@ -244,7 +244,11 @@
 }
 
 .sm-addsite-other {
-  opacity: 0.75;
+  opacity: 1;
+}
+
+.sm-addsite-other .sm-search-result-meta {
+  opacity: 0.85;
 }
 
 .sm-addsite-actions {
