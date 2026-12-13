@@ -19,6 +19,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   No more bs websites.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
+- **Link repair handling.**
+  Now finds broken links and fast-tracks the repair in your database, plus
+  easy submit to StashDB (requires human verification).
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
@@ -116,9 +119,9 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
-Two more tag names (`Missing download tag`, `Locked tag`) and the server-side
-`Export directory` live in the same settings list - see
-[Expiry, coverage & prospects](#6-expiry-coverage--prospects).
+Four more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
+`No link tag`) and the server-side `Export directory` live in the same
+settings list - see [Expiry, coverage & prospects](#6-expiry-coverage--prospects).
 
 ## 4. Run the sync
 
@@ -194,9 +197,12 @@ onto its member-area form:
 
 Rules apply at the next sync (new and existing scenes both get re-ordered);
 the rewritten URL is placed first and the original URLs are kept below it as
-alternate links. Beyond `set_host` you can use `add_query` (extra query
-parameters), `path_replace` (as above) or `target` to send a match to one
-fixed URL (e.g. an addon's browse page).
+alternate links. The leading `www.` in `match` is optional on both sides -
+`"match": "www.example.com"` also matches `example.com` URLs (and a rule
+written as `example.com` matches `www.example.com`), so no rule editing is
+needed when StashDB mixes the two forms. Beyond `set_host` you can use
+`add_query` (extra query parameters), `path_replace` (as above) or `target`
+to send a match to one fixed URL (e.g. an addon's browse page).
 
 ## 5. Test the smart launcher
 
@@ -225,6 +231,9 @@ identify by URL* or assign the file; the plugin will detect
   (the `Missing` tag).
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
+* Use the `Off-site link` and `No link` tags to find scenes whose watch
+  link leaves the studio's own sites (or has no usable link) - see
+  [Expiry, coverage & prospects](#6-expiry-coverage--prospects).
 
 ---
 
@@ -292,6 +301,70 @@ coverage per account and studio and stores the summary for the page:
 * The scenes toolbar has a **Missing downloads** toggle backed by the
   `Missing` tag, which the tag task reconciles.
 
+### Broken or missing links
+
+Some StashDB scenes only carry a link that doesn't open the studio's own
+site - typically a `web.archive.org` snapshot of a dead studio page, or a
+legacy/network domain that is not in the studio's URL list. SMASH judges
+every subscribed scene against the studio's own domains (studio plus parent
+network, from the local studio URLs) and the hosts your rewrites/member area
+route to:
+
+* **Scene cards** - an off-site link shows an amber **"⚠ Archived link"** or
+  **"⚠ External link"** badge instead of "Stream on `<Studio>`", with the
+  actual target host in the tooltip.
+* **Scene page** - the watch overlay explains where the link really goes
+  and the button reads **"Open archived copy"** / **"Open external link"**
+  (the same treatment appears on the "Open on `<Studio>`" chip for scenes
+  with a local file).
+* **Tags** - `Off-site link` marks those scenes and `No link` marks
+  subscribed scenes with nothing the watch button can open (no URLs, or
+  metadata sites such as theporndb/data18/iafd only). Both names are
+  configurable.
+* **Report** - a **Broken or missing links** panel (its own section, next to
+  the coverage report) shows a totals line with percentages of the whole
+  subscribed catalog (the header badge carries the overall share) plus
+  **Off-site links** and **No link** groups, with an **Expand all / Collapse
+  all** control on the totals line. Inside, studios nest under their network
+  exactly like the coverage report (network rollup, host chips, **Show/Hide
+  sub-studios**), and expanding a studio lists its scenes (fetched live via
+  the tag) with the target host per scene - the scene title and the **Open**
+  link both open the scene in Stash.
+* **Repair** - each listed scene has a **Repair** action: the suggested URL
+  is the archive snapshot unwrapped and run through your
+  `stream_url_rewrites` rules (so it becomes the member-area link when a
+  rule matches). When no rule names the host (a legacy/network domain, say),
+  the suggestion falls back to the studio's own member route - learned from
+  the rule that covers the studio's domains - provided the URL has the path
+  shape that rule translates. "use the original" stays available as an
+  alternative. Saving writes the URL back to the scene as its first URL
+  (old links stay as alternates), removes the `Off-site link` tag and drops
+  the scene from the list.
+* **Cleanup** - a fileless scene can be **deleted** straight from the list
+  (with a confirmation). A future full sync can re-import it while it still
+  exists on StashDB, so treat it as tidying rather than permanent removal.
+* **StashDB update** - tick **"Also submit the public URL to StashDB"** in
+  the repair box to submit right away; leave it unticked and the repair is
+  recorded as a **pending submission** instead, shown at the bottom of the
+  panel with an **Open to check** link and a **verified** box. Only entries
+  you marked verified are sent by **Submit verified** - that is the gate.
+  Submissions run server-side via the **Submit StashDB Updates** task (the
+  browser cannot reach StashDB - Stash's CSP blocks external connections).
+  The member link never goes there: the public form is derived by inverting
+  the rewrite rule (e.g. `site-ma.../scene/...` back to `www.../video/...`),
+  archive snapshots are replaced by it, and the edit goes through StashDB's
+  usual review (the edit comment links back to the project). Failed queue
+  entries are retried on the next run; the panel shows the last result.
+  Requires an API key with edit permission.
+* The missing-list exports (`smash_missing.json/.csv`) carry a
+  `link_state` column (`ok` / `archived` / `external` / `no_link`), so
+  downloaders can skip or prioritise them.
+
+The check needs the studio URLs to be known: the sync stores them on the
+local studios (additively - existing URLs are never changed) and keeps a
+`studio_hosts` map in the plugin settings for the UI. Studios without known
+URLs are left unjudged rather than flagged.
+
 ### "Worth it?" stats
 
 Before subscribing (or renewing), the **Prospects** panel and the
@@ -337,6 +410,12 @@ plugins/smash/
   follows the account expiry state, and a local-studio → account map
   (`studio_map` setting) is stored so the UI can derive expired treatments
   live.
+* The link check compares each scene's URLs against the studio's own domains
+  (local studio URLs plus parent studios) and the configured rewrite/member
+  hosts. `Off-site link` and `No link` follow the same reconcile lifecycle
+  as `Missing`, the coverage summary carries per-studio counts and the host
+  breakdown, and the report's **Repair** action writes the suggested URL
+  back to the scene with `sceneUpdate` (the old links stay as alternates).
 * The export mode computes coverage entirely locally (no StashDB calls) and
   writes `smash_missing.{json,csv,txt}` when `export_path` is set; the
   summary lands in the `coverage_report` setting for the page.
@@ -351,8 +430,9 @@ plugins/smash/
 | Task | Mode | Description |
 | --- | --- | --- |
 | Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags |
-| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`), no StashDB import |
+| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list files, no library changes |
+| Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
 ## Troubleshooting
@@ -368,6 +448,7 @@ plugins/smash/
 | Locked badges / `Locked` tag stay after renewing | Run **Apply Subscription Tags** - the `Locked` tag only changes on task runs (the visual treatment already flips immediately). |
 | Prospects / "Worth it?" shows a StashDB connection error | The browser could not reach your stash-box directly (filters, split DNS, no internet on the browser side). The sync task can still import the studio. |
 | Coverage report says "No coverage report yet" | Run **Recompute** (or the **Export Coverage & Missing List** task). |
+| Off-site links report says the tag does not exist | Run the sync or **Apply Subscription Tags** task - it creates the `Off-site link` / `No link` tags and tags the scenes. |
 | Fileless scene shows no Watch button | The scene needs at least one URL (`urls.length > 0`). Scrape/refresh the scene from StashDB first. |
 | Subscriptions link missing from the nav (or no badges) right after install | Hard-refresh the page (Shift+F5 / Ctrl+Shift+R) so the browser reloads the plugin JS. |
 

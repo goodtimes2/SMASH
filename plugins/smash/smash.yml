@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 1.1.1
+version: 1.1.2
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -22,7 +22,9 @@ tasks:
       Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across
       scenes and studios without importing anything from StashDB. Also
       refreshes the Missing download tag (subscribed scenes without a local
-      file) and the Locked tag (stream-only scenes of expired accounts).
+      file), the Locked tag (stream-only scenes of expired accounts), the
+      Off-site link tag (watch link not on the studio's own sites) and the
+      No link tag (scenes with no usable stream link).
     defaultArgs:
       mode: reconcile
   - name: Export Coverage & Missing List
@@ -34,6 +36,14 @@ tasks:
       shown on the SMASH page. Makes no changes to your library.
     defaultArgs:
       mode: export
+  - name: Submit StashDB Updates
+    description: >-
+      Processes the StashDB submission queue: for each link repair queued from
+      the "Broken or missing links" panel, submits the public URL to StashDB
+      as a MODIFY edit (never the member link). Failed entries stay queued and
+      are retried on the next run. Requires an API key with edit permission.
+    defaultArgs:
+      mode: submit
   - name: Subscription Status
     description: >-
       Resolve every enabled subscription against the local database and print
@@ -83,6 +93,23 @@ settings:
       Removed again when the subscription is renewed, or when the scene gets
       a local file. Defaults to "Locked".
     type: STRING
+  offsite_tag_name:
+    displayName: Off-site link tag name
+    description: >-
+      Tag applied to subscribed scenes whose watch link does not sit on the
+      studio's own sites (studio or parent network, per StashDB) or on a
+      configured member/rewrite host - archive snapshots and unrelated
+      domains land here. Powers the "Broken or missing links" section on the
+      SMASH page. Defaults to "Off-site link".
+    type: STRING
+  nolink_tag_name:
+    displayName: No link tag name
+    description: >-
+      Tag applied to subscribed scenes with no usable stream link at all (no
+      URLs, or metadata sites such as theporndb/data18/iafd only). Powers the
+      "No link" group in the "Broken or missing links" section on the SMASH
+      page. Defaults to "No link".
+    type: STRING
   export_path:
     displayName: Export directory (server-side)
     description: >-
@@ -96,6 +123,30 @@ settings:
     description: >-
       Written by the export task: downloaded-vs-subscribed coverage per
       account and studio. Rendered on the SMASH page.
+    type: STRING
+  stashdb_queue:
+    displayName: StashDB submission queue (JSON, managed by the UI)
+    description: >-
+      Link repairs waiting to be submitted to StashDB, queued from the
+      "Broken or missing links" panel. Processed by the "Submit StashDB
+      Updates" task; failed entries stay queued for a retry. For a one-off
+      submission you can also add an entry by hand, e.g.
+      [{"scene_id": "588", "url": "https://www.example.com/scene/1"}],
+      then run the "Submit StashDB Updates" task.
+    type: STRING
+  stashdb_pending:
+    displayName: Pending StashDB submissions (JSON, managed by the UI)
+    description: >-
+      Repairs saved from the "Broken or missing links" panel without
+      submitting to StashDB yet (the scene + the public URL to submit). The
+      panel shows them with a "Submit all" action that moves them into the
+      submission queue. Managed by the UI.
+    type: STRING
+  stashdb_submissions:
+    displayName: StashDB submissions report (JSON, managed by the task)
+    description: >-
+      Result of the last "Submit StashDB Updates" run: per-scene status for
+      each queued URL edit. Shown on the SMASH page.
     type: STRING
   studio_map:
     displayName: Studio map (JSON, managed by the tag task)
@@ -134,7 +185,9 @@ settings:
       Optional JSON list of URL rewrite rules applied to imported scene URLs.
       The first matching rule wins, and the rewritten URL is placed first -
       that is what the "Stream on ..." badge and the scene-page watch button
-      open. Rule fields: match (host substring, required), set_host (replace
+      open. Rule fields: match (host substring, required; a leading "www."
+      is optional on both sides, so "www.example.com" also matches
+      "example.com"), set_host (replace
       the host), add_query (map of query parameters to add), path_replace
       (list of [from, to] path segment replacements), or target (a fixed URL
       to open instead). Use it to route addon networks through your main

@@ -237,10 +237,11 @@
   margin-top: 0.5rem;
   cursor: pointer;
   text-decoration: underline;
+  color: #9ec5ff;
 }
 
 .sm-studios-toggle:hover {
-  color: var(--sm-text);
+  color: #c4dbff;
 }
 
 .sm-addsite-panel {
@@ -642,6 +643,35 @@
   border-color: #ffb3b3;
 }
 
+/* Off-site link badge: the watch link does not open the studio's own site
+   (archive snapshot or an unrelated host) - amber, names the target. */
+.sm-stream-badge.sm-badge-offsite {
+  background: rgba(122, 84, 24, 0.9);
+  border-color: rgba(255, 194, 102, 0.7);
+  color: #ffe4bd;
+}
+
+.sm-stream-badge.sm-badge-offsite:hover {
+  background: rgba(150, 102, 28, 0.95);
+  border-color: #ffd9a0;
+}
+
+.sm-offsite-note {
+  font-size: 0.8rem;
+  color: #ffd9a0;
+  max-width: 26rem;
+}
+
+.sm-watch-button.sm-offsite-button {
+  background: #c78a1f;
+  border-color: #c78a1f;
+}
+
+.sm-watch-button.sm-offsite-button:hover {
+  background: #a8741a;
+  border-color: #a8741a;
+}
+
 .sm-watch-panel-expired .sm-watch-button {
   background: #a33737;
   border-color: #a33737;
@@ -770,6 +800,258 @@ a.sm-coverage-link:hover {
 .sm-prospect {
   display: flex;
   flex-direction: column;
+}
+
+/* ------------------------------------------------------- link check -- */
+
+.sm-linkcheck {
+  margin-top: 0.75rem;
+}
+
+.sm-linkcheck-totals {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.sm-stashdb-status {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+}
+
+.sm-stashdb-status .sm-studios-toggle:disabled {
+  color: var(--sm-text-muted);
+  cursor: default;
+  text-decoration: none;
+}
+
+.sm-stashdb-pending {
+  margin-top: 0.35rem;
+}
+
+.sm-stashdb-pending-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.25rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  margin-bottom: 0.2rem;
+  font-size: 0.82rem;
+  flex-wrap: wrap;
+}
+
+.sm-stashdb-pending-row .t {
+  flex: 1 1 auto;
+  min-width: 12rem;
+}
+
+.sm-linkcheck-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  background: rgba(255, 194, 102, 0.1);
+  border: 1px solid rgba(255, 194, 102, 0.45);
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.88rem;
+  margin-bottom: 0.4rem;
+}
+
+.sm-linkcheck-head + .sm-linkcheck-head {
+  margin-top: 0.6rem;
+}
+
+.sm-linkcheck-head .name {
+  font-weight: 600;
+}
+
+.sm-linkcheck-head .num {
+  color: #ffc266;
+  font-weight: 700;
+}
+
+.sm-host-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sm-border);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.72rem;
+  color: var(--sm-text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+}
+
+.sm-host-chip.warn {
+  border-color: rgba(255, 194, 102, 0.45);
+  color: #ffd9a0;
+  background: rgba(255, 194, 102, 0.1);
+}
+
+.sm-linkcheck-scene {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.28rem 0.5rem 0.28rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  margin: 0 0 0.2rem 2.8rem;
+  font-size: 0.82rem;
+  flex-wrap: wrap;
+}
+
+.sm-linkcheck-scene .t {
+  flex: 1 1 auto;
+  min-width: 14rem;
+}
+
+.sm-linkcheck-title-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.sm-linkcheck-title-link:hover {
+  color: #9ec5ff;
+  text-decoration: underline;
+}
+
+.sm-delete-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 118, 118, 0.45);
+  color: #ff9a9a;
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.sm-delete-btn:hover {
+  background: rgba(255, 118, 118, 0.12);
+  border-color: #ff7676;
+}
+
+.sm-repair-btn {
+  background: transparent;
+  border: 1px solid rgba(158, 197, 255, 0.45);
+  color: #9ec5ff;
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.sm-repair-btn:hover {
+  background: rgba(158, 197, 255, 0.12);
+  border-color: #9ec5ff;
+}
+
+.sm-linkcheck-open {
+  color: #9ec5ff;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sm-linkcheck-open:hover {
+  text-decoration: underline;
+  color: #c4dbff;
+}
+
+.sm-repair-box {
+  margin: 0.3rem 0 0.5rem 2.8rem;
+  background: rgba(158, 197, 255, 0.06);
+  border: 1px solid rgba(158, 197, 255, 0.25);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.sm-repair-title {
+  font-weight: 600;
+}
+
+.sm-repair-old {
+  color: var(--sm-text-muted);
+  font-size: 0.74rem;
+  word-break: break-all;
+}
+
+.sm-repair-old code,
+.sm-repair-alt code {
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  padding: 0.03rem 0.3rem;
+}
+
+.sm-repair-label {
+  font-size: 0.78rem;
+  color: #9ec5ff;
+}
+
+.sm-repair-input-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.sm-repair-input {
+  flex: 1 1 24rem;
+  background: #151519;
+  border: 1px solid var(--sm-border);
+  border-radius: 6px;
+  color: var(--sm-text);
+  padding: 0.35rem 0.5rem;
+  font-size: 0.76rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.sm-repair-input:focus {
+  outline: none;
+  border-color: rgba(158, 197, 255, 0.55);
+}
+
+.sm-repair-alt {
+  font-size: 0.74rem;
+  color: var(--sm-text-muted);
+  word-break: break-all;
+}
+
+.sm-repair-alt a {
+  color: #9ec5ff;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.sm-repair-alt a:hover {
+  text-decoration: underline;
+}
+
+.sm-repair-keep {
+  font-size: 0.74rem;
+  color: var(--sm-text-muted);
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.sm-repair-hint {
+  font-size: 0.72rem;
+  color: var(--sm-text-muted);
+  border-top: 1px dashed var(--sm-border);
+  padding-top: 0.4rem;
 }
 
 .sm-prospect-stats {

@@ -147,6 +147,24 @@ def _host_matches(host: str, candidates: Iterable[str]) -> bool:
     return False
 
 
+def _rewrite_rule_matches(host: str, match: str) -> bool:
+    """Does a stream_url_rewrites rule match a URL host?
+
+    ``match`` is a host substring; the leading ``www.`` is optional on both
+    sides, so a rule written as ``www.example.com`` also matches
+    ``example.com`` (and vice versa) without editing the rule.
+    """
+    if not match:
+        return False
+    if match in host:
+        return True
+    if match.startswith("www."):
+        return match[4:] in host
+    if host.startswith("www."):
+        return match in host[4:]
+    return False
+
+
 def apply_url_rewrites(url: str, rules: Sequence[Dict[str, Any]]) -> Optional[str]:
     """Return the rewritten URL for the first matching rule, otherwise None."""
     host = _host_of(url)
@@ -154,7 +172,7 @@ def apply_url_rewrites(url: str, rules: Sequence[Dict[str, Any]]) -> Optional[st
         return None
     for rule in rules:
         match = str(rule.get("match") or "").strip().lower()
-        if not match or match not in host:
+        if not _rewrite_rule_matches(host, match):
             continue
         target = rule.get("target")
         if isinstance(target, str) and target.strip():
@@ -251,6 +269,87 @@ def rank_scene_urls(
         remember(url, score)
 
     return sorted(order, key=lambda item: -scores[item])
+
+
+# --------------------------------------------------------------------------
+# Scene link states (off-site / archived / no link) and link repair
+# --------------------------------------------------------------------------
+
+ARCHIVE_URL_HOSTS = ("web.archive.org",)
+
+LINK_STATE_OK = "ok"
+LINK_STATE_ARCHIVED = "archived"
+LINK_STATE_EXTERNAL = "external"
+LINK_STATE_NO_LINK = "no_link"
+LINK_STATE_UNKNOWN = "unknown"
+
+
+def scene_link_state(
+    urls: Sequence[str],
+    studio_hosts: Sequence[str],
+    ok_hosts: Sequence[str],
+) -> Tuple[str, Optional[str]]:
+    """Classify a scene's watch links against the studio's known sites.
+
+    Returns ``(state, host)``:
+
+    * ``ok``       - at least one link is on the studio's own domains (or a
+      configured member/rewrite route); nothing to flag.
+    * ``archived`` - the first link is a web.archive.org snapshot.
+    * ``external`` - the first link is on some other host.
+    * ``no_link``  - no usable link at all (none, or metadata sites only).
+    * ``unknown``  - no studio hosts are known yet, so the scene cannot be
+      judged (never flagged).
+
+    ``host`` is the host of the URL the watch button would open.
+    """
+    site_urls = [
+        u.strip()
+        for u in urls or []
+        if isinstance(u, str)
+        and u.strip()
+        and not _host_matches(_host_of(u), METADATA_URL_HOSTS)
+    ]
+    if not site_urls:
+        return LINK_STATE_NO_LINK, None
+    if not studio_hosts:
+        return LINK_STATE_UNKNOWN, None
+    for url in site_urls:
+        host = _host_of(url)
+        if _host_matches(host, studio_hosts) or _host_matches(host, ok_hosts):
+            return LINK_STATE_OK, None
+    host = _host_of(site_urls[0])
+    if host.startswith("www."):
+        # www and bare domains are the same site - report them as one host.
+        host = host[4:]
+    if host in ARCHIVE_URL_HOSTS:
+        return LINK_STATE_ARCHIVED, host
+    return LINK_STATE_EXTERNAL, host
+
+
+def unwrap_archive_url(url: str) -> Optional[str]:
+    """Return the original URL inside a web.archive.org snapshot URL.
+
+    ``https://web.archive.org/web/2019.../https://www.site.com/page`` becomes
+    ``https://www.site.com/page`` (default ports stripped). Returns None for
+    URLs that are not archive snapshots.
+    """
+    parsed = urlparse(str(url or "").strip())
+    if parsed.netloc.lower() not in ARCHIVE_URL_HOSTS:
+        return None
+    match = re.match(r"^/web/[0-9]+[a-z_]*/(.+)$", parsed.path, re.IGNORECASE)
+    if not match:
+        return None
+    original = match.group(1)
+    if not original.lower().startswith(("http://", "https://")):
+        original = "http://" + original
+    original_parsed = urlparse(original)
+    netloc = original_parsed.netloc
+    if netloc.endswith(":80"):
+        netloc = netloc[:-3]
+    if netloc.endswith(":443"):
+        netloc = netloc[:-4]
+    return urlunparse(original_parsed._replace(netloc=netloc))
 
 
 # --------------------------------------------------------------------------
@@ -366,6 +465,7 @@ query SM_AllStudios {
     studios {
       id
       name
+      urls
       parent_studio {
         id
         name
@@ -835,6 +935,56 @@ query SM_BoxSubStudios($id: ID!) {
 }
 """
 
+# StashDB URL edits (queued from the Broken or missing links panel and
+# processed by the "Submit StashDB Updates" task).
+
+Q_BOX_SCENE_URLS = """
+query SM_BoxSceneUrls($id: ID!) {
+  findScene(id: $id) {
+    id
+    urls {
+      url
+      site {
+        id
+        name
+      }
+    }
+  }
+}
+"""
+
+Q_BOX_SCENE_URLS_STRINGS = """
+query SM_BoxSceneUrlsStrings($id: ID!) {
+  findScene(id: $id) {
+    id
+    urls
+  }
+}
+"""
+
+Q_BOX_SITES = """
+query SM_BoxSites {
+  querySites {
+    count
+    sites {
+      id
+      name
+      regex
+    }
+  }
+}
+"""
+
+M_BOX_SCENE_EDIT = """
+mutation SM_BoxSceneEdit($input: SceneEditInput!) {
+  sceneEdit(input: $input) {
+    id
+    status
+    applied
+  }
+}
+"""
+
 
 # --------------------------------------------------------------------------
 # Local data caches
@@ -886,6 +1036,29 @@ class StudioIndex:
                 if child_id not in result:
                     result.add(child_id)
                     stack.append(child_id)
+        return result
+
+    def hosts_for(self, studio_id: Optional[str]) -> Set[str]:
+        """Site hosts of a studio and its ancestors ("its own sites")."""
+        hosts: Set[str] = set()
+        seen: Set[str] = set()
+        node = self.by_id.get(str(studio_id or ""))
+        while node is not None and str(node.get("id")) not in seen:
+            seen.add(str(node["id"]))
+            for url in node.get("urls") or []:
+                host = _host_of(url)
+                if host:
+                    hosts.add(host)
+            node = self.by_id.get(str((node.get("parent_studio") or {}).get("id") or ""))
+        return hosts
+
+    def hosts_map(self) -> Dict[str, List[str]]:
+        """Effective host set per studio id (own + ancestors), for the UI."""
+        result: Dict[str, List[str]] = {}
+        for studio_id in self.by_id:
+            hosts = self.hosts_for(studio_id)
+            if hosts:
+                result[str(studio_id)] = sorted(hosts)
         return result
 
     def find_by_name(self, name: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1038,6 +1211,21 @@ class StashClient(GraphQLClient):
         if updated:
             studio.update(updated)
             self.ensure_studio_index().add(studio)
+
+    def update_studio_urls(self, studio: Dict[str, Any], urls: Sequence[str]) -> None:
+        """Add site URLs to a studio that has none (never overwrites)."""
+        clean = [str(u).strip() for u in urls if str(u).strip()]
+        if not clean:
+            return
+        result = self.gql(
+            M_STUDIO_UPDATE,
+            {"input": {"id": str(studio["id"]), "urls": clean}},
+        )
+        updated = result.get("studioUpdate") or {}
+        if updated:
+            studio.update(updated)
+        studio["urls"] = clean
+        self.ensure_studio_index().add(studio)
 
     def create_studio(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         result = self.gql(M_STUDIO_CREATE, {"input": payload})
@@ -1349,6 +1537,59 @@ class StashBoxClient(GraphQLClient):
                 return self.get_sub_studios(studio_id)
             raise
 
+    # ----------------------------------------------------------- url edits --
+
+    def query_scene_urls(self, scene_id: str) -> List[Dict[str, Any]]:
+        """URLs of a stash-box scene as [{url, site_id, site_name}]."""
+        try:
+            data = self.gql(Q_BOX_SCENE_URLS, {"id": scene_id})
+            found = data.get("findScene") or {}
+            result: List[Dict[str, Any]] = []
+            for entry in found.get("urls") or []:
+                if isinstance(entry, dict) and entry.get("url"):
+                    site = entry.get("site") or {}
+                    result.append(
+                        {
+                            "url": str(entry["url"]),
+                            "site_id": str(site.get("id") or "") or None,
+                            "site_name": site.get("name"),
+                        }
+                    )
+                elif isinstance(entry, str) and entry.strip():
+                    result.append({"url": entry.strip(), "site_id": None, "site_name": None})
+            return result
+        except GraphQLResponseError as exc:
+            if "urls" not in str(exc):
+                raise
+            log_debug("StashDB schema returns urls as plain strings; adapting")
+            data = self.gql(Q_BOX_SCENE_URLS_STRINGS, {"id": scene_id})
+            found = data.get("findScene") or {}
+            return [
+                {"url": str(entry), "site_id": None, "site_name": None}
+                for entry in found.get("urls") or []
+                if isinstance(entry, str) and entry.strip()
+            ]
+
+    def query_sites(self) -> List[Dict[str, Any]]:
+        """The stash-box site registry (for URLInput site ids)."""
+        data = self.gql(Q_BOX_SITES)
+        return ((data.get("querySites") or {}).get("sites")) or []
+
+    def submit_scene_edit(
+        self, scene_id: str, urls: List[Dict[str, str]], comment: str
+    ) -> Dict[str, Any]:
+        """Submit a MODIFY edit replacing the scene's URL list."""
+        data = self.gql(
+            M_BOX_SCENE_EDIT,
+            {
+                "input": {
+                    "edit": {"id": scene_id, "operation": "MODIFY", "comment": comment},
+                    "details": {"urls": urls},
+                },
+            },
+        )
+        return data.get("sceneEdit") or {}
+
 
 def normalize_box_scene(raw: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a raw StashDB scene dict to the shape the importer uses."""
@@ -1420,6 +1661,21 @@ def normalize_box_scene(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def box_studio_urls(box_studio: Optional[Dict[str, Any]]) -> List[str]:
+    """Site URLs of a StashDB studio dict (handles string and object forms)."""
+    if not isinstance(box_studio, dict):
+        return []
+    urls: List[str] = []
+    for candidate in box_studio.get("urls") or []:
+        if isinstance(candidate, dict):
+            candidate = candidate.get("url")
+        if isinstance(candidate, str) and candidate.strip():
+            clean = candidate.strip()
+            if clean not in urls:
+                urls.append(clean)
+    return urls
+
+
 # --------------------------------------------------------------------------
 # Options & state
 # --------------------------------------------------------------------------
@@ -1428,6 +1684,13 @@ WATERMARK_SETTING = "sync_watermarks"
 # Scenes edited on StashDB between the start of one run and the next are
 # covered by overlapping the new watermark with the previous run start.
 WATERMARK_OVERLAP = timedelta(minutes=15)
+
+# StashDB submission queue (queued from the Broken or missing links panel and
+# processed by the "Submit StashDB Updates" task). The browser cannot reach
+# StashDB directly (Stash's CSP blocks it), so the task does the submission.
+STASHDB_QUEUE_SETTING = "stashdb_queue"
+STASHDB_SUBMISSIONS_SETTING = "stashdb_submissions"
+STASHDB_MAX_ATTEMPTS = 5
 
 
 def parse_timestamp(value: Any) -> Optional[datetime]:
@@ -1496,11 +1759,16 @@ class SyncOptions:
     subscribed_tag_name: str = "Subscribed"
     missing_tag_name: str = "Missing"
     locked_tag_name: str = "Locked"
+    offsite_tag_name: str = "Off-site link"
+    nolink_tag_name: str = "No link"
     export_path: str = ""
     tag_enabled: bool = True
     max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
     box_page_size: int = 100  # stash-box max page size
     url_rewrites: List[Dict[str, Any]] = field(default_factory=list)
+    # One-shot submission args (task_args scene_id/url) - unused for other modes.
+    submit_scene_id: Optional[str] = None
+    submit_url: Optional[str] = None
 
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
@@ -1554,12 +1822,33 @@ class SyncOptions:
         )
         options.locked_tag_name = str(locked_name).strip() or "Locked"
 
+        offsite_name = (
+            cli.offsite_tag_name
+            or task_args.get("offsite_tag_name")
+            or settings.get("offsite_tag_name")
+            or "Off-site link"
+        )
+        options.offsite_tag_name = str(offsite_name).strip() or "Off-site link"
+
+        nolink_name = (
+            cli.nolink_tag_name
+            or task_args.get("nolink_tag_name")
+            or settings.get("nolink_tag_name")
+            or "No link"
+        )
+        options.nolink_tag_name = str(nolink_name).strip() or "No link"
+
         options.export_path = str(cli.export_path or settings.get("export_path") or "").strip()
 
         options.tag_enabled = cls._as_bool(settings.get("tag_scenes"), True)
         options.url_rewrites = parse_url_rewrites(settings.get("stream_url_rewrites"))
         if cls._as_bool(task_args.get("no_tags"), False):
             options.tag_enabled = False
+
+        scene_arg = task_args.get("scene_id")
+        options.submit_scene_id = str(scene_arg).strip() if scene_arg else None
+        url_arg = task_args.get("url")
+        options.submit_url = str(url_arg).strip() if url_arg else None
 
         if cli.max_pages:
             options.max_pages = int(cli.max_pages)
@@ -1594,6 +1883,53 @@ def parse_state(raw: Any) -> Dict[str, Any]:
     if not isinstance(accounts, list):
         state["accounts"] = []
     return state
+
+
+def parse_stashdb_queue(raw: Any) -> List[Dict[str, Any]]:
+    """Parse the `stashdb_queue` plugin setting (JSON string or list)."""
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            log_warning("stashdb_queue is not valid JSON; ignoring it")
+            return []
+    if not isinstance(raw, list):
+        return []
+    entries: List[Dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        scene_id = str(entry.get("scene_id") or "").strip()
+        url = str(entry.get("url") or "").strip()
+        if not scene_id or not url:
+            continue
+        try:
+            attempts = int(entry.get("attempts") or 0)
+        except (TypeError, ValueError):
+            attempts = 0
+        entries.append(
+            {
+                "scene_id": scene_id,
+                "url": url,
+                "queued_at": entry.get("queued_at"),
+                "attempts": attempts,
+            }
+        )
+    return entries
+
+
+def _site_id_for_url(url: str, sites: Sequence[Dict[str, Any]]) -> str:
+    """First stash-box site whose regex matches the URL, or ''."""
+    for site in sites:
+        regex = str(site.get("regex") or "").strip()
+        if not regex:
+            continue
+        try:
+            if re.search(regex, url):
+                return str(site.get("id") or "")
+        except re.error:
+            continue
+    return ""
 
 
 def parse_account_date(value: Any) -> Optional[date]:
@@ -1730,6 +2066,26 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     return targets
 
 
+def collect_ok_hosts(state: Dict[str, Any], settings: Optional[Dict[str, Any]]) -> Set[str]:
+    """Hosts a watch link may legitimately open besides the studio's own.
+
+    Covers the user's stream_url_rewrites targets and the member-area hosts of
+    entries flagged "via member" - URLs already routed through those are fine.
+    """
+    hosts: Set[str] = set()
+    for rule in parse_url_rewrites((settings or {}).get("stream_url_rewrites")):
+        set_host = str(rule.get("set_host") or "").strip().lower()
+        if set_host:
+            hosts.add(set_host)
+        target_host = _host_of(str(rule.get("target") or ""))
+        if target_host:
+            hosts.add(target_host)
+    for target in collect_targets(state):
+        if target.get("via_member") and target.get("member_host"):
+            hosts.add(str(target["member_host"]).strip().lower())
+    return hosts
+
+
 # --------------------------------------------------------------------------
 # Sync engine
 # --------------------------------------------------------------------------
@@ -1815,6 +2171,9 @@ class SyncEngine:
                 parent_id = self.resolve_studio(parent, depth + 1)
                 if parent_id:
                     payload["parent_id"] = parent_id
+            box_urls = box_studio_urls(box_studio)
+            if box_urls:
+                payload["urls"] = box_urls
             payload["stash_ids"] = [{"endpoint": self.endpoint, "stash_id": box_id}]
             try:
                 created = self.stash.create_studio(payload)
@@ -1839,6 +2198,14 @@ class SyncEngine:
                         f"Linking studio '{local.get('name')}' under parent {desired_parent_id} (StashDB hierarchy)"
                     )
                     self.stash.update_studio_parent(local, desired_parent_id)
+
+            # Enrich studios that have no site URLs yet: the link check needs
+            # the studio's own domains to tell official links from off-site
+            # ones. Existing URLs are never touched.
+            if not (local.get("urls") or []):
+                box_urls = box_studio_urls(box_studio)
+                if box_urls:
+                    self.stash.update_studio_urls(local, box_urls)
 
         local_id = str(local["id"])
         self._studio_id_cache[cache_key] = local_id
@@ -2405,6 +2772,10 @@ class SyncEngine:
             "missing_untagged": 0,
             "locked_tagged": 0,
             "locked_untagged": 0,
+            "offsite_tagged": 0,
+            "offsite_untagged": 0,
+            "nolink_tagged": 0,
+            "nolink_untagged": 0,
         }
 
         subscribed_tag = self.stash.ensure_tag(self.options.subscribed_tag_name)
@@ -2443,6 +2814,8 @@ class SyncEngine:
                 expired_allowed |= allowed
 
         self._save_studio_map(studio_map)
+        ok_hosts = collect_ok_hosts(self.state, self.stash.get_plugin_settings())
+        self._save_studio_hosts(index)
 
         if not allowed_all:
             log_warning("Tag reconcile: no enabled subscriptions resolved to local studios; nothing to do")
@@ -2470,12 +2843,32 @@ class SyncEngine:
             if missing_tag_id is None:
                 log_warning(f"Could not create/find the '{self.options.missing_tag_name}' tag; skipping it")
 
+        # The Off-site link tag marks scenes whose watch link is not on the
+        # studio's own sites (or a configured member/rewrite route); the No
+        # link tag marks scenes with no usable stream link at all. Both are
+        # collected in the same pass as the tags above.
+        offsite_tag_id: Optional[str] = None
+        nolink_tag_id: Optional[str] = None
+        if self.options.tag_enabled:
+            offsite_tag = self.stash.ensure_tag(self.options.offsite_tag_name)
+            offsite_tag_id = str(offsite_tag["id"]) if offsite_tag else None
+            if offsite_tag_id is None:
+                log_warning(f"Could not create/find the '{self.options.offsite_tag_name}' tag; skipping it")
+            nolink_tag = self.stash.ensure_tag(self.options.nolink_tag_name)
+            nolink_tag_id = str(nolink_tag["id"]) if nolink_tag else None
+            if nolink_tag_id is None:
+                log_warning(f"Could not create/find the '{self.options.nolink_tag_name}' tag; skipping it")
+
         # 1) Add the Subscribed tag to scenes of active subscriptions; collect
-        #    the Missing-tag changes in the same pass.
+        #    the Missing / Off-site link / No link changes in the same pass.
         filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
         to_add: List[str] = []
         missing_add: Set[str] = set()
         missing_remove: Set[str] = set()
+        offsite_add: Set[str] = set()
+        offsite_remove: Set[str] = set()
+        nolink_add: Set[str] = set()
+        nolink_remove: Set[str] = set()
         for scene in pages(filter_add):
             scene_id = str(scene["id"])
             tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
@@ -2488,6 +2881,27 @@ class SyncEngine:
                     missing_add.add(scene_id)
                 elif has_files and has_tag:
                     missing_remove.add(scene_id)
+            if offsite_tag_id or nolink_tag_id:
+                studio_id = str((scene.get("studio") or {}).get("id") or "")
+                state, _host = scene_link_state(
+                    scene.get("urls") or [],
+                    sorted(index.hosts_for(studio_id)),
+                    ok_hosts,
+                )
+                if state != LINK_STATE_UNKNOWN:
+                    is_offsite = state in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL)
+                    if offsite_tag_id:
+                        has_tag = offsite_tag_id in tag_ids
+                        if is_offsite and not has_tag:
+                            offsite_add.add(scene_id)
+                        elif not is_offsite and has_tag:
+                            offsite_remove.add(scene_id)
+                    if nolink_tag_id:
+                        has_tag = nolink_tag_id in tag_ids
+                        if state == LINK_STATE_NO_LINK and not has_tag:
+                            nolink_add.add(scene_id)
+                        elif state != LINK_STATE_NO_LINK and has_tag:
+                            nolink_remove.add(scene_id)
         if to_add and not self.options.dry_run:
             report["tagged_scenes"] += self.stash.bulk_scene_tags(to_add, subscribed_tag_id, "ADD")
         elif to_add:
@@ -2530,6 +2944,73 @@ class SyncEngine:
             log_info(
                 f"'{self.options.missing_tag_name}' tag: "
                 f"+{report['missing_tagged']}/-{report['missing_untagged']} scene(s)"
+            )
+
+        # 2c) Off-site link tag: subscribed scenes whose watch link is not on
+        #     the studio's own sites (or a configured member/rewrite route).
+        #     Scenes outside the subscription scope - or whose links now
+        #     resolve on-site - lose it here.
+        if offsite_tag_id:
+            for scene in pages({"tags": {"value": [offsite_tag_id], "modifier": "INCLUDES", "depth": 0}}):
+                scene_id = str(scene["id"])
+                if scene_id in offsite_add:
+                    continue
+                studio_id = str((scene.get("studio") or {}).get("id") or "")
+                if studio_id not in allowed_all:
+                    offsite_remove.add(scene_id)
+                    continue
+                state, _host = scene_link_state(
+                    scene.get("urls") or [],
+                    sorted(index.hosts_for(studio_id)),
+                    ok_hosts,
+                )
+                if state != LINK_STATE_UNKNOWN and state not in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL):
+                    offsite_remove.add(scene_id)
+            offsite_remove -= offsite_add
+            if offsite_add:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(offsite_add), offsite_tag_id, "ADD")
+                report["offsite_tagged"] = len(offsite_add)
+            if offsite_remove:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(offsite_remove), offsite_tag_id, "REMOVE")
+                report["offsite_untagged"] = len(offsite_remove)
+            log_info(
+                f"'{self.options.offsite_tag_name}' tag: "
+                f"+{report['offsite_tagged']}/-{report['offsite_untagged']} scene(s)"
+            )
+
+        # 2d) No link tag: subscribed scenes with no usable stream link at all
+        #     (no URLs, or metadata sites only - the watch button has nothing
+        #     to open for them).
+        if nolink_tag_id:
+            for scene in pages({"tags": {"value": [nolink_tag_id], "modifier": "INCLUDES", "depth": 0}}):
+                scene_id = str(scene["id"])
+                if scene_id in nolink_add:
+                    continue
+                studio_id = str((scene.get("studio") or {}).get("id") or "")
+                if studio_id not in allowed_all:
+                    nolink_remove.add(scene_id)
+                    continue
+                state, _host = scene_link_state(
+                    scene.get("urls") or [],
+                    sorted(index.hosts_for(studio_id)),
+                    ok_hosts,
+                )
+                if state != LINK_STATE_NO_LINK:
+                    nolink_remove.add(scene_id)
+            nolink_remove -= nolink_add
+            if nolink_add:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(nolink_add), nolink_tag_id, "ADD")
+                report["nolink_tagged"] = len(nolink_add)
+            if nolink_remove:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(nolink_remove), nolink_tag_id, "REMOVE")
+                report["nolink_untagged"] = len(nolink_remove)
+            log_info(
+                f"'{self.options.nolink_tag_name}' tag: "
+                f"+{report['nolink_tagged']}/-{report['nolink_untagged']} scene(s)"
             )
 
         # 3) Per-account tags on scenes.
@@ -2661,6 +3142,16 @@ class SyncEngine:
 
         return report
 
+    def _save_studio_hosts(self, index: StudioIndex) -> None:
+        """Store the effective site-host set per local studio for the UI."""
+        if self.options.dry_run:
+            log_debug("DRY RUN - not storing the studio hosts")
+            return
+        try:
+            self.stash.save_plugin_setting("studio_hosts", json.dumps(index.hosts_map()))
+        except ApiError as exc:
+            log_warning(f"Could not store the studio hosts: {exc}")
+
     def run_export(self) -> Dict[str, Any]:
         """Compute downloaded-vs-subscribed coverage and the missing list.
 
@@ -2670,6 +3161,8 @@ class SyncEngine:
         .csv / .txt. Nothing in the Stash library is modified.
         """
         index = self.stash.ensure_studio_index()
+        ok_hosts = collect_ok_hosts(self.state, self.stash.get_plugin_settings())
+        self._save_studio_hosts(index)
         today = date.today()
 
         accounts_info: Dict[str, Dict[str, Any]] = {}
@@ -2715,7 +3208,15 @@ class SyncEngine:
             summary: Dict[str, Any] = {
                 "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "dry_run": self.options.dry_run,
-                "totals": {"subscribed": 0, "local": 0, "missing": 0},
+                "totals": {
+                    "subscribed": 0,
+                    "local": 0,
+                    "missing": 0,
+                    "offsite": 0,
+                    "offsite_archived": 0,
+                    "offsite_external": 0,
+                    "no_link": 0,
+                },
                 "accounts": [],
                 "studios": [],
             }
@@ -2759,7 +3260,15 @@ class SyncEngine:
                     return
                 page += 1
 
-        totals = {"subscribed": 0, "local": 0, "missing": 0}
+        totals = {
+            "subscribed": 0,
+            "local": 0,
+            "missing": 0,
+            "offsite": 0,
+            "offsite_archived": 0,
+            "offsite_external": 0,
+            "no_link": 0,
+        }
         per_account_counts: Dict[str, Dict[str, int]] = {
             account_id: {"subscribed": 0, "local": 0, "missing": 0} for account_id in accounts_info
         }
@@ -2784,12 +3293,40 @@ class SyncEngine:
                     "subscribed": 0,
                     "local": 0,
                     "missing": 0,
+                    "offsite": 0,
+                    "offsite_archived": 0,
+                    "offsite_external": 0,
+                    "no_link": 0,
+                    "offsite_hosts": {},
                     "accounts": [],
                     "box_scene_count": None,
                 },
             )
             row["subscribed"] += 1
             row[bucket] += 1
+
+            # Link check: is the watch link on the studio's own sites (or a
+            # configured member/rewrite route), an archive snapshot, some
+            # other host, or missing entirely?
+            link_state, link_host = scene_link_state(
+                scene.get("urls") or [],
+                sorted(index.hosts_for(studio_id)),
+                ok_hosts,
+            )
+            if link_state == LINK_STATE_NO_LINK:
+                totals["no_link"] += 1
+                row["no_link"] += 1
+            elif link_state in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL):
+                totals["offsite"] += 1
+                row["offsite"] += 1
+                if link_state == LINK_STATE_ARCHIVED:
+                    totals["offsite_archived"] += 1
+                    row["offsite_archived"] += 1
+                else:
+                    totals["offsite_external"] += 1
+                    row["offsite_external"] += 1
+                if link_host:
+                    row["offsite_hosts"][link_host] = row["offsite_hosts"].get(link_host, 0) + 1
 
             scene_account_ids = [
                 account_id
@@ -2832,6 +3369,8 @@ class SyncEngine:
                     "studio_id": studio_id or None,
                     "accounts": [accounts_info[account_id]["name"] for account_id in scene_account_ids],
                     "access": access,
+                    "link_state": link_state,
+                    "link_host": link_host,
                     "expires_at": soonest["expires_at"] if soonest else None,
                     "days_left": soonest["days_left"] if soonest else None,
                     "date": scene.get("date") or None,
@@ -2910,17 +3449,27 @@ class SyncEngine:
         for target, local_id, allowed in resolved_targets:
             row = per_studio.get(local_id)
             if row is not None:
-                rollup = {"subscribed": 0, "local": 0, "missing": 0}
+                rollup = {
+                    "subscribed": 0,
+                    "local": 0,
+                    "missing": 0,
+                    "offsite": 0,
+                    "offsite_archived": 0,
+                    "offsite_external": 0,
+                    "no_link": 0,
+                }
+                rollup_hosts: Dict[str, int] = {}
                 for studio_id in allowed:
                     child = per_studio.get(studio_id)
                     if child is None:
                         continue
-                    rollup["subscribed"] += child["subscribed"]
-                    rollup["local"] += child["local"]
-                    rollup["missing"] += child["missing"]
-                row["subscribed"] = rollup["subscribed"]
-                row["local"] = rollup["local"]
-                row["missing"] = rollup["missing"]
+                    for key in rollup:
+                        rollup[key] += child.get(key) or 0
+                    for host, count in (child.get("offsite_hosts") or {}).items():
+                        rollup_hosts[host] = rollup_hosts.get(host, 0) + count
+                for key in rollup:
+                    row[key] = rollup[key]
+                row["offsite_hosts"] = rollup_hosts
                 row["group_id"] = None
                 row["entry_status"] = entry_status(target.get("entry") or {}, target["account"], today)
                 studio_rows.append(row)
@@ -3007,6 +3556,7 @@ class SyncEngine:
                 "studio",
                 "account",
                 "access",
+                "link_state",
                 "expires_at",
                 "days_left",
                 "release_date",
@@ -3023,6 +3573,7 @@ class SyncEngine:
                     row["studio"],
                     "; ".join(row["accounts"]),
                     row["access"],
+                    row.get("link_state") or "",
                     row["expires_at"] or "",
                     row["days_left"] if row["days_left"] is not None else "",
                     row["date"] or "",
@@ -3170,6 +3721,148 @@ class SyncEngine:
 
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
+
+    # -------------------------------------------------- stashdb submissions --
+
+    def run_submit(self) -> Dict[str, Any]:
+        """Process the StashDB submission queue.
+
+        The Broken or missing links panel queues the public (non-member) form
+        of a validated link; this task submits it to StashDB as a MODIFY edit.
+        The browser cannot call StashDB directly (Stash's CSP blocks it), so
+        the submission runs here. Nothing in the local library changes.
+        """
+        settings = self.stash.get_plugin_settings()
+        queue = parse_stashdb_queue(settings.get(STASHDB_QUEUE_SETTING))
+        results: List[Dict[str, Any]] = []
+        remaining: List[Dict[str, Any]] = []
+        if not queue:
+            log_info("StashDB submission queue is empty; nothing to do")
+        elif self.box is None:
+            log_warning("No stash-box client available; leaving the queue untouched")
+            remaining = queue
+        else:
+            sites: List[Dict[str, Any]] = []
+            try:
+                sites = self.box.query_sites()
+            except ApiError as exc:
+                log_warning(f"Could not load the stash-box site registry: {exc}")
+            studio_site_id = ""
+            for site in sites:
+                if str(site.get("name") or "").strip().lower() == "studio":
+                    studio_site_id = str(site.get("id") or "")
+                    break
+            for index, entry in enumerate(queue, start=1):
+                log_info(f"[{index}/{len(queue)}] StashDB update for scene {entry['scene_id']} ...")
+                result = self._submit_stashdb_entry(entry, sites, studio_site_id)
+                results.append(result)
+                if result.get("status") == "error":
+                    entry["attempts"] = entry.get("attempts", 0) + 1
+                    if entry["attempts"] < STASHDB_MAX_ATTEMPTS:
+                        remaining.append(entry)
+                    else:
+                        log_warning(
+                            f"Giving up on scene {entry['scene_id']} after {entry['attempts']} attempts"
+                        )
+                else:
+                    log_info(
+                        f"Scene {entry['scene_id']}: {result.get('detail') or result.get('status')}"
+                    )
+        if not self.options.dry_run:
+            payload = {
+                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "results": results,
+            }
+            try:
+                self.stash.save_plugin_setting(STASHDB_QUEUE_SETTING, json.dumps(remaining))
+                self.stash.save_plugin_setting(STASHDB_SUBMISSIONS_SETTING, json.dumps(payload))
+            except ApiError as exc:
+                log_warning(f"Could not store the StashDB submission state: {exc}")
+        return {"results": results, "remaining": remaining}
+
+    def _submit_stashdb_entry(
+        self,
+        entry: Dict[str, Any],
+        sites: Sequence[Dict[str, Any]],
+        studio_site_id: str,
+    ) -> Dict[str, Any]:
+        """Submit one queued repair as a StashDB URL edit."""
+        scene_id = entry["scene_id"]
+        public_url = entry["url"]
+        result: Dict[str, Any] = {
+            "scene_id": scene_id,
+            "url": public_url,
+            "status": "error",
+            "error": None,
+            "applied": False,
+        }
+        if self.box is None:
+            result["error"] = "no stash-box client"
+            return result
+        local = self.stash.get_scene(scene_id)
+        if not local:
+            result["error"] = "local scene not found"
+            return result
+        box_id = ""
+        for ref in local.get("stash_ids") or []:
+            if str(ref.get("endpoint") or "").strip().lower() == self.endpoint.strip().lower():
+                box_id = str(ref.get("stash_id") or "")
+                break
+        if not box_id:
+            result["error"] = "no stash-box id for this scene"
+            return result
+        try:
+            existing = self.box.query_scene_urls(box_id)
+        except ApiError as exc:
+            result["error"] = f"could not read the StashDB URLs: {exc}"
+            return result
+        existing_urls = [item["url"] for item in existing]
+        lines = [public_url] + [
+            url
+            for url in existing_urls
+            if url != public_url and not _host_matches(_host_of(url), ARCHIVE_URL_HOSTS)
+        ]
+        if lines == existing_urls:
+            result["status"] = "skipped"
+            result["detail"] = "already on StashDB"
+            return result
+        by_url = {item["url"]: item for item in existing}
+        url_inputs: List[Dict[str, str]] = []
+        for url in lines:
+            site_id = (
+                (by_url.get(url) or {}).get("site_id")
+                or _site_id_for_url(url, sites)
+                or studio_site_id
+            )
+            if not site_id:
+                result["error"] = f"no stash-box site for {url}"
+                return result
+            url_inputs.append({"url": url, "site_id": site_id})
+        if self.options.dry_run:
+            result["status"] = "would_submit"
+            result["detail"] = "DRY RUN - would submit: " + ", ".join(
+                f"{item['url']} [{item['site_id']}]" for item in url_inputs
+            )
+            return result
+        try:
+            edit = self.box.submit_scene_edit(
+                box_id,
+                url_inputs,
+                "URL updated via [SMASH](https://github.com/goodtimes2/SMASH) (user-validated link repair)",
+            )
+        except ApiError as exc:
+            result["error"] = str(exc)
+            return result
+        result["status"] = "submitted"
+        result["applied"] = bool(edit.get("applied"))
+        result["edit_status"] = edit.get("status")
+        if result["applied"]:
+            result["detail"] = "submitted and applied"
+        elif result.get("edit_status"):
+            result["detail"] = f"submitted ({result['edit_status']})"
+        else:
+            result["detail"] = "submitted"
+        return result
 
     def run_reconcile(self) -> Dict[str, Any]:
         if not self.options.tag_enabled:
@@ -3359,7 +4052,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "reconcile", "export", "status"], default=None,
+    parser.add_argument("--mode", choices=["sync", "reconcile", "export", "status", "submit"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -3374,6 +4067,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Name of the 'Missing' (no local file) tag. Defaults to the plugin setting.")
     parser.add_argument("--locked-tag-name", dest="locked_tag_name", default=None,
                         help="Name of the 'Locked' (expired subscription) tag. Defaults to the plugin setting.")
+    parser.add_argument("--offsite-tag-name", dest="offsite_tag_name", default=None,
+                        help="Name of the 'Off-site link' (watch link not on the studio's site) tag. "
+                             "Defaults to the plugin setting.")
+    parser.add_argument("--nolink-tag-name", dest="nolink_tag_name", default=None,
+                        help="Name of the 'No link' (no usable stream link) tag. Defaults to the plugin setting.")
     parser.add_argument("--export-path", dest="export_path", default=None,
                         help="Directory for smash_missing.{json,csv,txt}. Defaults to the plugin setting.")
     parser.add_argument("--stash-url", dest="stash_url", default=None,
@@ -3424,6 +4122,11 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             f"{prefix}Coverage: {totals.get('subscribed', 0)} subscribed, "
             f"{totals.get('local', 0)} local, {totals.get('missing', 0)} missing"
         )
+        lines.append(
+            f"{prefix}Link check: {totals.get('offsite', 0)} off-site watch link(s) "
+            f"({totals.get('offsite_archived', 0)} archived, {totals.get('offsite_external', 0)} external), "
+            f"{totals.get('no_link', 0)} scene(s) without a usable link"
+        )
         for account in summary.get("accounts") or []:
             subscribed = account.get("subscribed") or 0
             local = account.get("local") or 0
@@ -3459,6 +4162,21 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 lines.append("Files: nothing written - check the task log")
         else:
             lines.append("Files: export_path is not set (server-side files skipped)")
+        return "\n".join(lines)
+
+    if mode == "submit":
+        results = result.get("results") or []
+        if not results:
+            lines.append(f"{prefix}StashDB submissions: nothing queued")
+        else:
+            for entry in results:
+                detail = entry.get("detail") or entry.get("error") or entry.get("status")
+                lines.append(f"  - scene {entry['scene_id']}: {entry.get('status')} - {detail}")
+        remaining = result.get("remaining") or []
+        if remaining:
+            lines.append(
+                f"  {len(remaining)} entr{'y' if len(remaining) == 1 else 'ies'} left in the queue (will retry)"
+            )
         return "\n".join(lines)
 
     if engine is not None:
@@ -3512,10 +4230,10 @@ def main(argv: Sequence[str]) -> int:
     mode = options.mode
     log_info(f"SMASH starting (mode={mode}{', dry-run' if options.dry_run else ''})")
 
-    # StashDB client is required for sync/status/export (catalog sizes) but
-    # not for reconcile.
+    # StashDB client is required for sync/status/export (catalog sizes) and
+    # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "status", "export"):
+    if mode in ("sync", "status", "export", "submit"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -3527,6 +4245,10 @@ def main(argv: Sequence[str]) -> int:
             log_warning(
                 "No StashDB API key configured; catalog sizes will be skipped in the "
                 "coverage report."
+            )
+        elif not api_key and mode == "submit":
+            log_warning(
+                "No StashDB API key configured; URL edits cannot be submitted."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(
@@ -3562,6 +4284,9 @@ def main(argv: Sequence[str]) -> int:
             summary = format_summary(mode, options, engine, result)
         elif mode == "export":
             result = engine.run_export()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "submit":
+            result = engine.run_submit()
             summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
