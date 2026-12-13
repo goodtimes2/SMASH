@@ -1917,8 +1917,14 @@
       var existing = childEntriesFor(entry).find(function (candidate) {
         return String(candidate.box_id) === String(child.box_id);
       });
-      if (existing) {
-        onToggleEntry(account.id, existing.box_id, enabled);
+      if (enabled) {
+        /* Enabled is the default for a sub-studio: drop the stored override
+           instead of keeping an enabled entry around. */
+        if (existing) {
+          onRemoveEntry(account.id, existing.box_id);
+        }
+      } else if (existing) {
+        onToggleEntry(account.id, existing.box_id, false);
       } else {
         onAddEntry(account.id, {
           box_id: child.box_id,
@@ -1926,12 +1932,29 @@
           kind: "child",
           parent_box_id: entry.box_id,
           parent_name: entry.name,
-          enabled: enabled,
+          enabled: false,
         });
       }
     }
 
-    var rows = entries.map(function (entry) {
+    /* Sub-studios managed by a network's grid are shown as checkboxes inside
+       it; their stored entries must not render as separate rows too. Only
+       standalone sub-studios (no parent entry in this account) get a row. */
+    var parentBoxIds = {};
+    entries.forEach(function (entry) {
+      if (entry.kind === "parent" && entry.box_id) {
+        parentBoxIds[String(entry.box_id)] = true;
+      }
+    });
+    var visibleEntries = entries.filter(function (entry) {
+      if (entry.kind !== "child") {
+        return true;
+      }
+      var parentId = String(entry.parent_box_id || "");
+      return !parentId || !parentBoxIds[parentId];
+    });
+
+    var rows = visibleEntries.map(function (entry) {
       var isNetwork = entry.kind === "parent";
       var children = isNetwork && Array.isArray(entry.children) ? entry.children : [];
 
@@ -3099,7 +3122,9 @@
       persistState(next);
     }
 
-    /* Bulk enable/disable for a network's sub-studios (All/None buttons). */
+    /* Bulk enable/disable for a network's sub-studios (All/None buttons).
+       "All" drops the stored overrides (enabled is the default); "None"
+       stores disabled entries. */
     function setEntryChildren(accountId, parentEntry, enabled) {
       var next = JSON.parse(JSON.stringify(pluginState));
       var target = next.accounts.find(function (account) {
@@ -3109,28 +3134,42 @@
         return;
       }
       var children = Array.isArray(parentEntry.children) ? parentEntry.children : [];
-      target.studios = target.studios || [];
+      var childBoxIds = {};
       children.forEach(function (child) {
-        var existing = target.studios.find(function (entry) {
-          return (
+        childBoxIds[String(child.box_id)] = true;
+      });
+      target.studios = target.studios || [];
+      if (enabled) {
+        target.studios = target.studios.filter(function (entry) {
+          return !(
             entry.kind === "child" &&
             String(entry.parent_box_id) === String(parentEntry.box_id) &&
-            String(entry.box_id) === String(child.box_id)
+            childBoxIds[String(entry.box_id)]
           );
         });
-        if (existing) {
-          existing.enabled = enabled;
-        } else {
-          target.studios.push({
-            box_id: child.box_id,
-            name: child.name,
-            kind: "child",
-            parent_box_id: parentEntry.box_id,
-            parent_name: parentEntry.name,
-            enabled: enabled,
+      } else {
+        children.forEach(function (child) {
+          var existing = target.studios.find(function (entry) {
+            return (
+              entry.kind === "child" &&
+              String(entry.parent_box_id) === String(parentEntry.box_id) &&
+              String(entry.box_id) === String(child.box_id)
+            );
           });
-        }
-      });
+          if (existing) {
+            existing.enabled = false;
+          } else {
+            target.studios.push({
+              box_id: child.box_id,
+              name: child.name,
+              kind: "child",
+              parent_box_id: parentEntry.box_id,
+              parent_name: parentEntry.name,
+              enabled: false,
+            });
+          }
+        });
+      }
       persistState(next);
     }
 
