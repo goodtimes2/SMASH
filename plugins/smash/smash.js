@@ -1834,6 +1834,29 @@
     );
   }
 
+  /* -------------------------------------------------------- account card -- */
+
+  /* Networks whose sub-studio list the user hid (UI preference, per browser). */
+  var HIDDEN_NETWORKS_KEY = "smash.hiddenNetworks";
+
+  function readHiddenNetworks() {
+    try {
+      var raw = window.localStorage.getItem(HIDDEN_NETWORKS_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function writeHiddenNetworks(list) {
+    try {
+      window.localStorage.setItem(HIDDEN_NETWORKS_KEY, JSON.stringify(list));
+    } catch (e) {
+      /* ignore - UI preference only */
+    }
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -1848,23 +1871,30 @@
     var status = accountStatus(account);
     var hasDate = !!status.expires_at;
 
-    /* Sub-studio lists start collapsed; the open state and filter are kept
+    /* Sub-studio lists start shown; hiding one is remembered in the browser
+       (localStorage) so it stays hidden across visits. The filter is kept
        while the page is open (per network entry). */
-    var expandedState = useState({});
-    var expanded = expandedState[0];
-    var setExpanded = expandedState[1];
+    var hiddenState = useState(readHiddenNetworks());
+    var hiddenNetworks = hiddenState[0];
+    var setHiddenNetworks = hiddenState[1];
     var filterState = useState({});
     var filters = filterState[0];
     var setFilters = filterState[1];
 
     function entryExpanded(boxId) {
-      return !!expanded[boxId];
+      return hiddenNetworks.indexOf(String(boxId)) === -1;
     }
 
     function toggleExpanded(boxId) {
-      var next = Object.assign({}, expanded);
-      next[boxId] = !next[boxId];
-      setExpanded(next);
+      var key = String(boxId);
+      var next = hiddenNetworks.filter(function (id) {
+        return id !== key;
+      });
+      if (next.length === hiddenNetworks.length) {
+        next.push(key);
+      }
+      setHiddenNetworks(next);
+      writeHiddenNetworks(next);
     }
 
     function entryFilter(boxId) {

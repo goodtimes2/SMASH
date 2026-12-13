@@ -93,10 +93,11 @@ also a **Subscriptions** link in the top navigation).
 2. In the account, use **Search StashDB** and look for a studio or network
    you're subscribed to.
    - **Studio** adds that single studio.
-   - **Network** adds the parent studio and prefetches its sub-studios. The
-     sub-studio list stays collapsed: the row shows `N sub-studios · X
-     enabled` and, when some are unchecked, an `Off: ...` summary. **Show
-     sub-studios** opens a compact grid with a filter and All/None. While a
+   - **Network** adds the parent studio and prefetches its sub-studios.
+     Sub-studios are listed by default in a compact grid (with a filter and
+     All/None); **Hide sub-studios** collapses the list - the row then shows
+     `N sub-studios · X enabled` and an `Off: ...` summary of anything
+     unchecked. The hidden state is remembered in your browser. While a
      network toggle is ON all of its sub-studios are included; uncheck any
      to leave it out.
 3. Use **Local Stash studios** to add a studio you already have locally - the
