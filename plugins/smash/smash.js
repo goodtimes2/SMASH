@@ -2017,21 +2017,23 @@
                   },
                   "Add as studio"
                 ),
-                h(
-                  Button,
-                  {
-                    size: "sm",
-                    variant: "secondary",
-                    className: "sm-small",
-                    onClick: function () {
-                      if (onAddSite) {
-                        onAddSite(studio, true);
-                      }
-                      setAdded(studio.name + " to this account");
-                    },
-                  },
-                  "Add as network"
-                )
+                studio.parentId
+                  ? null
+                  : h(
+                      Button,
+                      {
+                        size: "sm",
+                        variant: "secondary",
+                        className: "sm-small",
+                        onClick: function () {
+                          if (onAddSite) {
+                            onAddSite(studio, true);
+                          }
+                          setAdded(studio.name + " to this account");
+                        },
+                      },
+                      "Add as network"
+                    )
               )
             )
           );
@@ -2106,6 +2108,18 @@
     var addOpenState = useState({});
     var addOpen = addOpenState[0];
     var setAddOpen = addOpenState[1];
+    var confirmRemoveState = useState({});
+    var confirmRemove = confirmRemoveState[0];
+    var setConfirmRemove = confirmRemoveState[1];
+    var confirmDeleteState = useState(false);
+    var confirmDelete = confirmDeleteState[0];
+    var setConfirmDelete = confirmDeleteState[1];
+
+    function setEntryConfirm(boxId, value) {
+      var next = Object.assign({}, confirmRemove);
+      next[String(boxId)] = value;
+      setConfirmRemove(next);
+    }
 
     function toggleAddOpen(boxId) {
       var key = String(boxId);
@@ -2379,17 +2393,41 @@
             : null,
           h(
             Button,
-            {
-              variant: "link",
-              size: "sm",
-              className: "sm-small text-danger p-0",
-              title: "Remove from this account",
-              onClick: function () {
-                onRemoveEntry(account.id, entry.box_id);
-              },
-            },
-            "Remove"
-          )
+            confirmRemove[String(entry.box_id)]
+              ? {
+                  variant: "danger",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Really remove " + (entry.name || "this entry") + " from this account",
+                  onClick: function () {
+                    onRemoveEntry(account.id, entry.box_id);
+                  },
+                }
+              : {
+                  variant: "link",
+                  size: "sm",
+                  className: "sm-small text-danger p-0",
+                  title: "Remove from this account (asks to confirm)",
+                  onClick: function () {
+                    setEntryConfirm(entry.box_id, true);
+                  },
+                },
+            confirmRemove[String(entry.box_id)] ? "Confirm remove" : "Remove"
+          ),
+          confirmRemove[String(entry.box_id)]
+            ? h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  onClick: function () {
+                    setEntryConfirm(entry.box_id, false);
+                  },
+                },
+                "Cancel"
+              )
+            : null
         ),
         isNetwork && addOpen[String(entry.box_id)]
           ? h(AddSubSitePanel, {
@@ -2503,18 +2541,47 @@
           },
         }),
         h("span", { className: "sm-grow" }),
-        h(
-          Button,
-          {
-            variant: "secondary",
-            size: "sm",
-            title: "Remove this account",
-            onClick: function () {
-              onRemove(account.id);
-            },
-          },
-          "Delete account"
-        )
+        confirmDelete
+          ? h(
+              Fragment,
+              null,
+              h(
+                Button,
+                {
+                  variant: "danger",
+                  size: "sm",
+                  title: "Really delete this account and everything in it",
+                  onClick: function () {
+                    onRemove(account.id);
+                  },
+                },
+                "Confirm delete"
+              ),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "ml-2",
+                  onClick: function () {
+                    setConfirmDelete(false);
+                  },
+                },
+                "Cancel"
+              )
+            )
+          : h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                title: "Remove this account (asks to confirm)",
+                onClick: function () {
+                  setConfirmDelete(true);
+                },
+              },
+              "Delete account"
+            )
       ),
       h(
         "div",
