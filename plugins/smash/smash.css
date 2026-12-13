@@ -678,6 +678,15 @@
   min-width: 12rem;
 }
 
+.sm-coverage-network .sm-coverage-name {
+  font-weight: 600;
+}
+
+.sm-coverage-child {
+  margin-left: 1.4rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
 .sm-account-studios {
   max-width: 42rem;
   overflow: hidden;

@@ -3106,7 +3106,12 @@
           body.push(
             h(
               "div",
-              { key: "studio-" + (studio.id || studio.name), className: "sm-coverage-row sm-coverage-studio" },
+              {
+                key: "studio-" + (studio.id || studio.name),
+                className:
+                  "sm-coverage-row sm-coverage-studio" +
+                  (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
+              },
               studio.id
                 ? h(
                     "a",

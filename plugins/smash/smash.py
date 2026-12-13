@@ -2862,10 +2862,50 @@ class SyncEngine:
                 }
             )
 
-        studio_rows = sorted(
-            per_studio.values(),
-            key=lambda r: (-(r["missing"]), (r["name"] or "").lower()),
-        )
+        # Group the studio rows under their target: network row first (with
+        # rollup totals across the whole set), then its sub-studios.
+        studio_rows: List[Dict[str, Any]] = []
+        claimed: Set[str] = set()
+        for target, local_id, allowed in resolved_targets:
+            row = per_studio.get(local_id)
+            if row is not None:
+                rollup = {"subscribed": 0, "local": 0, "missing": 0}
+                for studio_id in allowed:
+                    child = per_studio.get(studio_id)
+                    if child is None:
+                        continue
+                    rollup["subscribed"] += child["subscribed"]
+                    rollup["local"] += child["local"]
+                    rollup["missing"] += child["missing"]
+                row["subscribed"] = rollup["subscribed"]
+                row["local"] = rollup["local"]
+                row["missing"] = rollup["missing"]
+                row["group_id"] = None
+                studio_rows.append(row)
+                claimed.add(local_id)
+            child_rows: List[Dict[str, Any]] = []
+            for studio_id in allowed:
+                if studio_id == local_id or studio_id in claimed:
+                    continue
+                child = per_studio.get(studio_id)
+                if child is None:
+                    continue
+                child["group_id"] = local_id
+                child_rows.append(child)
+            child_rows.sort(key=lambda r: (-(r["missing"]), (r["name"] or "").lower()))
+            for child in child_rows:
+                claimed.add(str(child.get("id") or ""))
+            studio_rows.extend(child_rows)
+        # Anything not covered by a target (should not happen) keeps a row.
+        leftovers = [
+            row
+            for studio_id, row in per_studio.items()
+            if studio_id not in claimed and row not in studio_rows
+        ]
+        leftovers.sort(key=lambda r: (-(r["missing"]), (r["name"] or "").lower()))
+        for row in leftovers:
+            row["group_id"] = None
+        studio_rows.extend(leftovers)
 
         summary: Dict[str, Any] = {
             "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
