@@ -1,0 +1,44 @@
+name: Create a release on version change
+
+# Creates the v<version> tag and a GitHub release whenever the version in
+# plugins/smash/smash.yml has no tag yet (e.g. v1.1.2). Pushes that don't
+# change the version are a no-op.
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+    - name: Read the plugin version
+      id: version
+      run: |
+        version=$(grep -m1 '^version:' plugins/smash/smash.yml | sed 's/^version:[[:space:]]*//' | tr -d '\r')
+        if [ -z "$version" ]; then
+          echo "No version found in plugins/smash/smash.yml"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "tag=v$version" >> "$GITHUB_OUTPUT"
+        echo "Plugin version: $version"
+    - name: Create the tag and release if missing
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tag="${{ steps.version.outputs.tag }}"
+        if git ls-remote --tags origin "refs/tags/$tag" | grep -q "refs/tags/$tag"; then
+          echo "Tag $tag already exists - nothing to do"
+          exit 0
+        fi
+        git tag "$tag"
+        git push origin "$tag"
+        gh release create "$tag" --title "SMASH $tag" --generate-notes
+        echo "Released $tag"
