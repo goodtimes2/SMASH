@@ -1911,11 +1911,16 @@
       setAdded(null);
       searchBoxStudiosProxied(boxInfo, query)
         .then(function (studios) {
-          setResults(
-            studios.filter(function (studio) {
-              return String(studio.parentId || "") === String(entry.box_id);
-            })
-          );
+          var matches = [];
+          var others = [];
+          studios.forEach(function (studio) {
+            if (String(studio.parentId || "") === String(entry.box_id)) {
+              matches.push(studio);
+            } else {
+              others.push(studio);
+            }
+          });
+          setResults({ matches: matches, others: others, term: query });
         })
         .catch(function (err) {
           setError(String(err && err.message ? err.message : err));
@@ -1927,16 +1932,16 @@
 
     var rows = [];
     if (results) {
-      if (!results.length) {
+      if (!results.matches.length && !results.others.length) {
         rows.push(
           h(
             "div",
             { key: "empty", className: "sm-small sm-muted" },
-            "No sub-sites of " + entry.name + " match that search."
+            "Nothing on StashDB matches \"" + results.term + "\"."
           )
         );
       }
-      results.forEach(function (studio, index) {
+      results.matches.forEach(function (studio, index) {
         var inGrid = !!existingChildIds[String(studio.boxId)];
         rows.push(
           h(
@@ -1968,6 +1973,35 @@
           )
         );
       });
+      if (results.others.length) {
+        rows.push(
+          h(
+            "div",
+            { key: "others-label", className: "sm-small sm-muted sm-addsite-others-label" },
+            "Found on StashDB, but not sub-sites of " + entry.name + ":"
+          )
+        );
+        results.others.forEach(function (studio, index) {
+          var meta = studio.parentName
+            ? "part of " + studio.parentName + " \u00b7 not a sub-site of " + entry.name
+            : studio.subStudioCount > 0
+            ? "network \u00b7 not a sub-site of " + entry.name
+            : "not a sub-site of " + entry.name;
+          rows.push(
+            h(
+              "div",
+              { className: "sm-addsite-result sm-addsite-other", key: "other-" + index },
+              h(
+                "div",
+                { className: "sm-search-result-meta" },
+                h("div", { className: "sm-result-name" }, studio.name),
+                h("div", { className: "sm-small sm-muted" }, meta)
+              ),
+              h("span", { className: "sm-small sm-muted" }, "Use Search StashDB below")
+            )
+          );
+        });
+      }
     }
 
     return h(
@@ -2002,7 +2036,7 @@
       h(
         "div",
         { className: "sm-small sm-muted" },
-        "Adds it to the sub-studio grid below and enables it for the sync."
+        "This box adds sub-sites of " + entry.name + " to the grid below. To add a different studio or a whole network, use \"Search StashDB\" at the bottom of this account."
       )
     );
   }

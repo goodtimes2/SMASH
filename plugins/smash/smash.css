@@ -239,6 +239,14 @@
   flex: 1 1 auto;
 }
 
+.sm-addsite-others-label {
+  margin-top: 0.5rem;
+}
+
+.sm-addsite-other {
+  opacity: 0.75;
+}
+
 @media (max-width: 860px) {
   .sm-child-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
