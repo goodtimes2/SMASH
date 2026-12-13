@@ -15,7 +15,13 @@ Modes
 -----
 sync      Import/update metadata-only scenes from StashDB for every enabled
           subscription and keep the subscription tags in sync.
-reconcile Only reconcile the subscription tags (no StashDB import).
+reconcile Only reconcile the subscription tags (no StashDB import): the
+          Subscribed tag, per-account "Sub: <name>" tags, the Missing tag
+          (subscribed scenes without a local file) and the Locked tag
+          (stream-only scenes of expired accounts).
+export    Compute downloaded-vs-subscribed coverage per account/studio and
+          write the missing-scene list to the configured export directory
+          (smash-missing.json / .csv / .txt). No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
 
@@ -29,12 +35,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
+import io
 import json
+import os
 import re
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -57,6 +66,8 @@ USER_AGENT = "stash-smash/1.0"
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SESSION_TIMEOUT = 60
+
+DEFAULT_REMIND_DAYS = 14
 
 # Hosts that serve scene *metadata* rather than the scene itself. When a
 # scene has several URLs, these are pushed to the end so the watch button
@@ -610,11 +621,20 @@ query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!
     count
     scenes {
       id
+      title
+      date
+      duration
+      play_count
+      urls
+      files {
+        id
+      }
       tags {
         id
       }
       studio {
         id
+        name
       }
     }
   }
@@ -1461,6 +1481,9 @@ class SyncOptions:
     limit: int = 25
     only_after: Optional[str] = None
     subscribed_tag_name: str = "Subscribed"
+    missing_tag_name: str = "Missing"
+    locked_tag_name: str = "Locked"
+    export_path: str = ""
     tag_enabled: bool = True
     max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
     box_page_size: int = 100  # stash-box max page size
@@ -1502,6 +1525,24 @@ class SyncOptions:
         tag_name = cli.tag_name or task_args.get("tag_name") or settings.get("subscribed_tag_name") or "Subscribed"
         options.subscribed_tag_name = str(tag_name).strip() or "Subscribed"
 
+        missing_name = (
+            cli.missing_tag_name
+            or task_args.get("missing_tag_name")
+            or settings.get("missing_tag_name")
+            or "Missing"
+        )
+        options.missing_tag_name = str(missing_name).strip() or "Missing"
+
+        locked_name = (
+            cli.locked_tag_name
+            or task_args.get("locked_tag_name")
+            or settings.get("locked_tag_name")
+            or "Locked"
+        )
+        options.locked_tag_name = str(locked_name).strip() or "Locked"
+
+        options.export_path = str(cli.export_path or settings.get("export_path") or "").strip()
+
         options.tag_enabled = cls._as_bool(settings.get("tag_scenes"), True)
         options.url_rewrites = parse_url_rewrites(settings.get("stream_url_rewrites"))
         if cls._as_bool(task_args.get("no_tags"), False):
@@ -1540,6 +1581,60 @@ def parse_state(raw: Any) -> Dict[str, Any]:
     if not isinstance(accounts, list):
         state["accounts"] = []
     return state
+
+
+def parse_account_date(value: Any) -> Optional[date]:
+    """Parse a YYYY-MM-DD account expiry date; None when absent or invalid."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not DATE_RE.match(text):
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def account_status(account: Dict[str, Any], now: Optional[date] = None) -> Dict[str, Any]:
+    """Derive an account's subscription status from its expiry date.
+
+    ``status`` is one of:
+
+    * ``lifetime`` - no (or invalid) expiry date; the subscription never ends.
+    * ``active``   - more than ``remind_days`` left.
+    * ``expiring`` - expires within ``remind_days`` (inclusive of today).
+    * ``expired``  - the expiry date has passed.
+
+    A subscription is still valid on its expiry day (end-of-day semantics).
+    """
+    today = now or date.today()
+    expires = parse_account_date(account.get("expires_at"))
+    try:
+        remind_days = int(account.get("remind_days"))
+    except (TypeError, ValueError):
+        remind_days = DEFAULT_REMIND_DAYS
+    if remind_days < 0:
+        remind_days = DEFAULT_REMIND_DAYS
+    renew_url = str(account.get("renew_url") or "").strip() or None
+
+    status: Dict[str, Any] = {
+        "expires_at": expires.isoformat() if expires else None,
+        "renew_url": renew_url,
+        "remind_days": remind_days,
+        "days_left": None,
+        "status": "lifetime",
+    }
+    if expires is not None:
+        days_left = (expires - today).days
+        status["days_left"] = days_left
+        if days_left < 0:
+            status["status"] = "expired"
+        elif days_left <= remind_days:
+            status["status"] = "expiring"
+        else:
+            status["status"] = "active"
+    return status
 
 
 def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1581,6 +1676,7 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "name": (entry.get("name") or "").strip() or str(entry["box_id"]),
                     "account_name": account_name,
                     "account_id": str(account.get("id") or account_name),
+                    "account": account,
                     "parent_box_id": str(entry.get("parent_box_id") or "") or None,
                     "parent_name": (entry.get("parent_name") or "").strip() or None,
                     "excluded_box_ids": excluded,
@@ -2206,10 +2302,51 @@ class SyncEngine:
     def _all_scene_ids(self) -> Set[str]:
         return set(self.stash.ensure_studio_index().by_id.keys())
 
+    def _target_local_set(self, target: Dict[str, Any], index: StudioIndex) -> Tuple[Optional[str], Set[str]]:
+        """Resolve a target to (local studio id, allowed local studio id set).
+
+        The allowed set contains the resolved studio and its local
+        descendants, minus any explicitly excluded sub-studios.
+        """
+        cache_key = (self.endpoint, target["box_id"])
+        local_id = self._studio_id_cache.get(cache_key)
+        if local_id is None:
+            local = index.find_by_stash_id(self.endpoint, target["box_id"]) or index.find_by_name(target["name"])
+            local_id = str(local["id"]) if local else None
+        if local_id is None:
+            return None, set()
+        allowed = {local_id} | index.descendants_of(local_id)
+        for excluded_box_id in target.get("excluded_box_ids") or []:
+            excluded_local = index.find_by_stash_id(self.endpoint, excluded_box_id)
+            if excluded_local is None:
+                continue
+            excluded_id = str(excluded_local["id"])
+            allowed -= {excluded_id} | index.descendants_of(excluded_id)
+        return local_id, allowed
+
+    def _save_studio_map(self, studio_map: Dict[str, List[str]]) -> None:
+        """Store the local-studio -> account-id map used by the UI."""
+        if self.options.dry_run:
+            log_debug("DRY RUN - not storing the studio map")
+            return
+        try:
+            self.stash.save_plugin_setting("studio_map", json.dumps(studio_map))
+        except ApiError as exc:
+            log_warning(f"Could not store the studio map: {exc}")
+
     def reconcile_tags(self) -> Dict[str, int]:
         """Bring the subscription tags in line with the enabled subscriptions."""
         index = self.stash.ensure_studio_index()
-        report = {"tagged_scenes": 0, "untagged_scenes": 0, "tagged_studios": 0, "untagged_studios": 0}
+        report = {
+            "tagged_scenes": 0,
+            "untagged_scenes": 0,
+            "tagged_studios": 0,
+            "untagged_studios": 0,
+            "missing_tagged": 0,
+            "missing_untagged": 0,
+            "locked_tagged": 0,
+            "locked_untagged": 0,
+        }
 
         subscribed_tag = self.stash.ensure_tag(self.options.subscribed_tag_name)
         if not subscribed_tag:
@@ -2218,23 +2355,14 @@ class SyncEngine:
 
         # Resolve the local studio id sets.
         allowed_all: Set[str] = set()
+        expired_allowed: Set[str] = set()
+        studio_map: Dict[str, List[str]] = {}
         per_account: Dict[str, Dict[str, Any]] = {}
         for target in collect_targets(self.state):
-            cache_key = (self.endpoint, target["box_id"])
-            local_id = self._studio_id_cache.get(cache_key)
-            if local_id is None:
-                local = index.find_by_stash_id(self.endpoint, target["box_id"]) or index.find_by_name(target["name"])
-                local_id = str(local["id"]) if local else None
+            local_id, allowed = self._target_local_set(target, index)
             if local_id is None:
                 log_debug(f"Tag reconcile: no local studio for '{target['name']}' yet; skipped")
                 continue
-            allowed = {local_id} | index.descendants_of(local_id)
-            for excluded_box_id in target.get("excluded_box_ids") or []:
-                excluded_local = index.find_by_stash_id(self.endpoint, excluded_box_id)
-                if excluded_local is None:
-                    continue
-                excluded_id = str(excluded_local["id"])
-                allowed -= {excluded_id} | index.descendants_of(excluded_id)
             allowed_all |= allowed
             account = per_account.setdefault(
                 target["account_name"],
@@ -2244,6 +2372,17 @@ class SyncEngine:
                 account_tag = self.stash.ensure_tag(f"Sub: {target['account_name']}")
                 account["tag_id"] = str(account_tag["id"]) if account_tag else None
             account["allowed"] |= allowed
+
+            account_id = str(target.get("account_id") or target["account_name"])
+            for studio_id in allowed:
+                mapped = studio_map.setdefault(studio_id, [])
+                if account_id not in mapped:
+                    mapped.append(account_id)
+
+            if account_status(target["account"]).get("status") == "expired":
+                expired_allowed |= allowed
+
+        self._save_studio_map(studio_map)
 
         if not allowed_all:
             log_warning("Tag reconcile: no enabled subscriptions resolved to local studios; nothing to do")
@@ -2261,13 +2400,34 @@ class SyncEngine:
                     return
                 page += 1
 
-        # 1) Add the Subscribed tag to scenes of active subscriptions.
+        # The Missing tag marks subscribed scenes without a local file
+        # ("stream only"). Resolved up front so pass 1 can collect its
+        # changes in the same walk as the Subscribed tag.
+        missing_tag_id: Optional[str] = None
+        if self.options.tag_enabled:
+            missing_tag = self.stash.ensure_tag(self.options.missing_tag_name)
+            missing_tag_id = str(missing_tag["id"]) if missing_tag else None
+            if missing_tag_id is None:
+                log_warning(f"Could not create/find the '{self.options.missing_tag_name}' tag; skipping it")
+
+        # 1) Add the Subscribed tag to scenes of active subscriptions; collect
+        #    the Missing-tag changes in the same pass.
         filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
         to_add: List[str] = []
+        missing_add: Set[str] = set()
+        missing_remove: Set[str] = set()
         for scene in pages(filter_add):
+            scene_id = str(scene["id"])
             tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
             if subscribed_tag_id not in tag_ids:
-                to_add.append(str(scene["id"]))
+                to_add.append(scene_id)
+            if missing_tag_id:
+                has_files = bool(scene.get("files"))
+                has_tag = missing_tag_id in tag_ids
+                if not has_files and not has_tag:
+                    missing_add.add(scene_id)
+                elif has_files and has_tag:
+                    missing_remove.add(scene_id)
         if to_add and not self.options.dry_run:
             report["tagged_scenes"] += self.stash.bulk_scene_tags(to_add, subscribed_tag_id, "ADD")
         elif to_add:
@@ -2289,6 +2449,28 @@ class SyncEngine:
             report["untagged_scenes"] += len(to_remove)
         self.stats["scenes_untagged"] += report["untagged_scenes"]
         log_info(f"Subscribed tag: -{report['untagged_scenes']} scene(s)")
+
+        # 2b) Missing tag: finish the reconcile. Fileless scenes inside the
+        #     subscription scope were collected in pass 1; scenes carrying the
+        #     tag outside the scope (or with a new local file) lose it here.
+        if missing_tag_id:
+            for scene in pages({"tags": {"value": [missing_tag_id], "modifier": "INCLUDES", "depth": 0}}):
+                studio_id = str((scene.get("studio") or {}).get("id") or "")
+                if studio_id not in allowed_all:
+                    missing_remove.add(str(scene["id"]))
+            missing_remove -= missing_add
+            if missing_add:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(missing_add), missing_tag_id, "ADD")
+                report["missing_tagged"] = len(missing_add)
+            if missing_remove:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(missing_remove), missing_tag_id, "REMOVE")
+                report["missing_untagged"] = len(missing_remove)
+            log_info(
+                f"'{self.options.missing_tag_name}' tag: "
+                f"+{report['missing_tagged']}/-{report['missing_untagged']} scene(s)"
+            )
 
         # 3) Per-account tags on scenes.
         if self.options.tag_enabled:
@@ -2372,7 +2554,317 @@ class SyncEngine:
         elif to_untag_studios:
             report["untagged_studios"] += len(to_untag_studios)
 
+        # 5) Locked tag: stream-only scenes whose subscription has expired.
+        #    Scenes with a local file always lose the tag (downloaded is
+        #    yours), and renewing an account strips it on the next run.
+        if self.options.tag_enabled:
+            locked_tag = self.stash.find_tag_by_name(self.options.locked_tag_name)
+            locked_tag_id = str(locked_tag["id"]) if locked_tag else None
+            if expired_allowed and locked_tag_id is None:
+                created = self.stash.ensure_tag(self.options.locked_tag_name)
+                locked_tag_id = str(created["id"]) if created else None
+                if locked_tag_id is None:
+                    log_warning(f"Could not create/find the '{self.options.locked_tag_name}' tag; skipping it")
+            locked_add: Set[str] = set()
+            locked_remove: Set[str] = set()
+            if locked_tag_id and expired_allowed:
+                for scene in pages(
+                    {"studios": {"value": sorted(expired_allowed), "modifier": "INCLUDES", "depth": -1}}
+                ):
+                    scene_id = str(scene["id"])
+                    tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
+                    has_files = bool(scene.get("files"))
+                    has_tag = locked_tag_id in tag_ids
+                    if not has_files and not has_tag:
+                        locked_add.add(scene_id)
+                    elif has_files and has_tag:
+                        locked_remove.add(scene_id)
+            if locked_tag_id:
+                for scene in pages({"tags": {"value": [locked_tag_id], "modifier": "INCLUDES", "depth": 0}}):
+                    studio_id = str((scene.get("studio") or {}).get("id") or "")
+                    if studio_id not in expired_allowed:
+                        locked_remove.add(str(scene["id"]))
+            locked_remove -= locked_add
+            if locked_add:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(locked_add), locked_tag_id, "ADD")
+                report["locked_tagged"] = len(locked_add)
+            if locked_remove:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(sorted(locked_remove), locked_tag_id, "REMOVE")
+                report["locked_untagged"] = len(locked_remove)
+            if locked_tag_id:
+                log_info(
+                    f"'{self.options.locked_tag_name}' tag: "
+                    f"+{report['locked_tagged']}/-{report['locked_untagged']} scene(s)"
+                )
+
         return report
+
+    def run_export(self) -> Dict[str, Any]:
+        """Compute downloaded-vs-subscribed coverage and the missing list.
+
+        The summary (totals, per-account and per-studio coverage) is stored in
+        the ``coverage_report`` plugin setting; the full missing-scene list is
+        written to the configured ``export_path`` as smash-missing.json /
+        .csv / .txt. Nothing in the Stash library is modified.
+        """
+        index = self.stash.ensure_studio_index()
+        today = date.today()
+
+        accounts_info: Dict[str, Dict[str, Any]] = {}
+        allowed_all: Set[str] = set()
+        for target in collect_targets(self.state):
+            local_id, allowed = self._target_local_set(target, index)
+            if local_id is None:
+                log_debug(f"Coverage: no local studio for '{target['name']}' yet; skipped")
+                continue
+            allowed_all |= allowed
+            account_id = str(target.get("account_id") or target["account_name"])
+            info = accounts_info.setdefault(
+                account_id,
+                {
+                    "id": account_id,
+                    "name": target["account_name"],
+                    "status": account_status(target["account"], today),
+                    "allowed": set(),
+                    "studios": [],
+                },
+            )
+            info["allowed"] |= allowed
+            info["studios"].append(
+                {"name": target["name"], "kind": target["kind"], "local_id": local_id}
+            )
+
+        if not allowed_all:
+            log_warning("Coverage export: no enabled subscriptions resolved to local studios")
+            return {
+                "summary": {
+                    "totals": {"subscribed": 0, "local": 0, "missing": 0},
+                    "accounts": [],
+                    "studios": [],
+                },
+                "missing": [],
+                "written": [],
+            }
+
+        def pages(scene_filter: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
+            page = 1
+            while page <= 200:
+                block = self.stash.scenes_page(scene_filter, page, 500)
+                scenes = block.get("scenes") or []
+                if not scenes:
+                    return
+                yield from scenes
+                if page * 500 >= (block.get("count") or 0):
+                    return
+                page += 1
+
+        totals = {"subscribed": 0, "local": 0, "missing": 0}
+        per_account_counts: Dict[str, Dict[str, int]] = {
+            account_id: {"subscribed": 0, "local": 0, "missing": 0} for account_id in accounts_info
+        }
+        per_studio: Dict[str, Dict[str, Any]] = {}
+        missing_rows: List[Dict[str, Any]] = []
+
+        for scene in pages(
+            {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+        ):
+            studio = scene.get("studio") or {}
+            studio_id = str(studio.get("id") or "")
+            has_files = bool(scene.get("files"))
+            bucket = "local" if has_files else "missing"
+            totals["subscribed"] += 1
+            totals[bucket] += 1
+
+            row = per_studio.setdefault(
+                studio_id or "?",
+                {
+                    "id": studio_id or None,
+                    "name": studio.get("name") or studio_id or "Unknown studio",
+                    "subscribed": 0,
+                    "local": 0,
+                    "missing": 0,
+                    "accounts": [],
+                },
+            )
+            row["subscribed"] += 1
+            row[bucket] += 1
+
+            scene_account_ids = [
+                account_id
+                for account_id, info in accounts_info.items()
+                if studio_id in info["allowed"]
+            ]
+            for account_id in scene_account_ids:
+                counts = per_account_counts[account_id]
+                counts["subscribed"] += 1
+                counts[bucket] += 1
+                account_name = accounts_info[account_id]["name"]
+                if account_name not in row["accounts"]:
+                    row["accounts"].append(account_name)
+
+            if has_files:
+                continue
+
+            statuses = [accounts_info[account_id]["status"] for account_id in scene_account_ids]
+            access = "expired" if statuses and all(s["status"] == "expired" for s in statuses) else "active"
+            expiring = sorted(
+                statuses,
+                key=lambda s: s["days_left"] if s["days_left"] is not None else 10**6,
+            )
+            soonest = expiring[0] if expiring else None
+            urls = [u for u in (scene.get("urls") or []) if isinstance(u, str) and u.strip()]
+            missing_rows.append(
+                {
+                    "scene_id": str(scene["id"]),
+                    "title": scene.get("title") or "",
+                    "studio": studio.get("name") or "",
+                    "studio_id": studio_id or None,
+                    "accounts": [accounts_info[account_id]["name"] for account_id in scene_account_ids],
+                    "access": access,
+                    "expires_at": soonest["expires_at"] if soonest else None,
+                    "days_left": soonest["days_left"] if soonest else None,
+                    "date": scene.get("date") or None,
+                    "duration": scene.get("duration") or None,
+                    "play_count": scene.get("play_count") or 0,
+                    "urls": urls,
+                    "stream_url": urls[0] if urls else None,
+                }
+            )
+
+        missing_rows.sort(
+            key=lambda r: (
+                0 if r["access"] == "expired" else 1,
+                -(r["days_left"] or 0) if r["access"] == "expired" else (r["days_left"] if r["days_left"] is not None else 10**6),
+                -(r["play_count"] or 0),
+                (r["title"] or "").lower(),
+            )
+        )
+
+        account_rows = []
+        for account_id, info in accounts_info.items():
+            counts = per_account_counts[account_id]
+            account_rows.append(
+                {
+                    "id": account_id,
+                    "name": info["name"],
+                    "status": info["status"]["status"],
+                    "expires_at": info["status"]["expires_at"],
+                    "days_left": info["status"]["days_left"],
+                    "renew_url": info["status"]["renew_url"],
+                    "studios": info["studios"],
+                    "subscribed": counts["subscribed"],
+                    "local": counts["local"],
+                    "missing": counts["missing"],
+                }
+            )
+
+        studio_rows = sorted(
+            per_studio.values(),
+            key=lambda r: (-(r["missing"]), (r["name"] or "").lower()),
+        )
+
+        summary: Dict[str, Any] = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "dry_run": self.options.dry_run,
+            "totals": totals,
+            "accounts": account_rows,
+            "studios": studio_rows,
+        }
+
+        written: List[str] = []
+        if self.options.export_path:
+            if self.options.dry_run:
+                log_info(f"DRY RUN - would write the export files to {self.options.export_path}")
+            else:
+                written = self._write_export_files(self.options.export_path, summary, missing_rows)
+        else:
+            log_info("export_path is not set; skipping the server-side export files")
+
+        if not self.options.dry_run:
+            try:
+                self.stash.save_plugin_setting("coverage_report", json.dumps(summary))
+            except ApiError as exc:
+                log_warning(f"Could not store the coverage report: {exc}")
+
+        log_info(
+            f"Coverage: {totals['subscribed']} subscribed, {totals['local']} local, "
+            f"{totals['missing']} missing"
+        )
+        return {"summary": summary, "missing": missing_rows, "written": written}
+
+    def _write_export_files(
+        self,
+        export_path: str,
+        summary: Dict[str, Any],
+        missing_rows: List[Dict[str, Any]],
+    ) -> List[str]:
+        """Write smash-missing.{json,csv,txt} to the export directory."""
+        written: List[str] = []
+        try:
+            os.makedirs(export_path, exist_ok=True)
+        except OSError as exc:
+            log_error(f"Could not create the export directory '{export_path}': {exc}")
+            return written
+
+        payload = dict(summary)
+        payload["missing"] = missing_rows
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(
+            [
+                "scene_id",
+                "title",
+                "studio",
+                "account",
+                "access",
+                "expires_at",
+                "days_left",
+                "release_date",
+                "duration_seconds",
+                "play_count",
+                "stream_url",
+                "urls",
+            ]
+        )
+        for row in missing_rows:
+            writer.writerow(
+                [
+                    row["scene_id"],
+                    row["title"],
+                    row["studio"],
+                    "; ".join(row["accounts"]),
+                    row["access"],
+                    row["expires_at"] or "",
+                    row["days_left"] if row["days_left"] is not None else "",
+                    row["date"] or "",
+                    row["duration"] or "",
+                    row["play_count"],
+                    row["stream_url"] or "",
+                    " ".join(row["urls"]),
+                ]
+            )
+
+        txt_lines = [row["stream_url"] for row in missing_rows if row.get("stream_url")]
+        files = {
+            "smash-missing.json": json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            "smash-missing.csv": buffer.getvalue(),
+            "smash-missing.txt": ("\n".join(txt_lines) + "\n") if txt_lines else "",
+        }
+        for filename, content in files.items():
+            path = os.path.join(export_path, filename)
+            try:
+                temp_path = path + ".tmp"
+                with open(temp_path, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                os.replace(temp_path, path)
+                written.append(path)
+                log_info(f"Wrote {path} ({len(missing_rows)} row(s))")
+            except OSError as exc:
+                log_error(f"Could not write '{path}': {exc}")
+        return written
 
     # -------------------------------------------------------------- engine --
 
@@ -2512,6 +3004,21 @@ class SyncEngine:
         index = self.stash.ensure_studio_index()
         targets = collect_targets(self.state)
         report: List[Dict[str, Any]] = []
+
+        accounts_out: List[Dict[str, Any]] = []
+        for account in self.state.get("accounts") or []:
+            if not isinstance(account, dict) or account.get("enabled") is False:
+                continue
+            status = account_status(account)
+            accounts_out.append(
+                {
+                    "name": (account.get("name") or "").strip() or "Subscription",
+                    "status": status["status"],
+                    "expires_at": status["expires_at"],
+                    "days_left": status["days_left"],
+                }
+            )
+
         for target in targets:
             local = index.find_by_stash_id(self.endpoint, target["box_id"]) or index.find_by_name(target["name"])
             local_id = str(local["id"]) if local else None
@@ -2561,7 +3068,7 @@ class SyncEngine:
                 f"{local_scene_count} local scene(s)"
                 + (f", {box_scene_count} on StashDB" if box_scene_count is not None else "")
             )
-        return {"targets": report}
+        return {"targets": report, "accounts": accounts_out}
 
 
 # --------------------------------------------------------------------------
@@ -2659,7 +3166,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "reconcile", "status"], default=None,
+    parser.add_argument("--mode", choices=["sync", "reconcile", "export", "status"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -2670,6 +3177,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--after", default=None, help="Only scenes released after YYYY-MM-DD.")
     parser.add_argument("--tag-name", dest="tag_name", default=None,
                         help="Name of the 'Subscribed' tag. Defaults to the plugin setting.")
+    parser.add_argument("--missing-tag-name", dest="missing_tag_name", default=None,
+                        help="Name of the 'Missing' (no local file) tag. Defaults to the plugin setting.")
+    parser.add_argument("--locked-tag-name", dest="locked_tag_name", default=None,
+                        help="Name of the 'Locked' (expired subscription) tag. Defaults to the plugin setting.")
+    parser.add_argument("--export-path", dest="export_path", default=None,
+                        help="Directory for smash-missing.{json,csv,txt}. Defaults to the plugin setting.")
     parser.add_argument("--stash-url", dest="stash_url", default=None,
                         help="Stash GraphQL URL. Defaults to the server connection from stdin, "
                              f"otherwise {DEFAULT_STASH_URL}.")
@@ -2688,6 +3201,17 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
     prefix = "DRY RUN - " if options.dry_run else ""
     if mode == "status":
         lines.append(f"{prefix}Subscription status:")
+        for account in result.get("accounts") or []:
+            detail = ""
+            if account.get("status") == "expired":
+                detail = f" (expired {account.get('expires_at')})"
+            elif account.get("status") == "expiring":
+                detail = f" (expires {account.get('expires_at')}, {account.get('days_left')} day(s) left)"
+            elif account.get("status") == "active":
+                detail = f" (expires {account.get('expires_at')})"
+            else:
+                detail = " (lifetime)"
+            lines.append(f"  - account '{account['name']}': {account.get('status')}{detail}")
         for target in result.get("targets") or []:
             lines.append(
                 f"  - {target['name']} [{target['kind']}] account='{target['account']}': "
@@ -2698,6 +3222,40 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         if not result.get("targets"):
             lines.append("  (no enabled subscriptions configured)")
+        return "\n".join(lines)
+
+    if mode == "export":
+        summary = result.get("summary") or {}
+        totals = summary.get("totals") or {}
+        lines.append(
+            f"{prefix}Coverage: {totals.get('subscribed', 0)} subscribed, "
+            f"{totals.get('local', 0)} local, {totals.get('missing', 0)} missing"
+        )
+        for account in summary.get("accounts") or []:
+            subscribed = account.get("subscribed") or 0
+            local = account.get("local") or 0
+            percent = f"{round(100 * local / subscribed)}%" if subscribed else "n/a"
+            expiry = ""
+            if account.get("status") == "expired":
+                expiry = f", expired {account.get('expires_at')}"
+            elif account.get("status") == "expiring":
+                expiry = f", expires in {account.get('days_left')} day(s)"
+            lines.append(
+                f"  - {account['name']} [{account.get('status')}]: {local}/{subscribed} local "
+                f"({percent}), {account.get('missing', 0)} missing{expiry}"
+            )
+        if not summary.get("accounts"):
+            lines.append("  (no enabled subscriptions resolved to local studios)")
+        written = result.get("written") or []
+        if written:
+            lines.append("Files: " + ", ".join(written))
+        elif options.export_path:
+            if options.dry_run:
+                lines.append(f"Files: dry run - would write to {options.export_path}")
+            else:
+                lines.append("Files: nothing written - check the task log")
+        else:
+            lines.append("Files: export_path is not set (server-side files skipped)")
         return "\n".join(lines)
 
     if engine is not None:
@@ -2793,6 +3351,9 @@ def main(argv: Sequence[str]) -> int:
         elif mode == "reconcile":
             result = engine.run_reconcile()
             summary = format_summary(mode, options, engine, result)
+        elif mode == "export":
+            result = engine.run_export()
+            summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
             summary = format_summary(mode, options, None, result)
@@ -2806,6 +3367,7 @@ def main(argv: Sequence[str]) -> int:
         }
         if mode == "status":
             report["status"] = result.get("targets")
+            report["status_accounts"] = result.get("accounts")
         if not options.dry_run:
             try:
                 stash.save_plugin_setting("last_sync_report", json.dumps(report))

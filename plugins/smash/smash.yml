@@ -20,9 +20,19 @@ tasks:
   - name: Apply Subscription Tags
     description: >-
       Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across
-      scenes and studios without importing anything from StashDB.
+      scenes and studios without importing anything from StashDB. Also
+      refreshes the Missing download tag (subscribed scenes without a local
+      file) and the Locked tag (stream-only scenes of expired accounts).
     defaultArgs:
       mode: reconcile
+  - name: Export Coverage & Missing List
+    description: >-
+      Compute downloaded-vs-subscribed coverage for every enabled account and
+      write the missing (stream-only) scene list to the export directory as
+      smash-missing.json / .csv / .txt. Also refreshes the coverage summary
+      shown on the SMASH page. Makes no changes to your library.
+    defaultArgs:
+      mode: export
   - name: Subscription Status
     description: >-
       Resolve every enabled subscription against the local database and print
@@ -57,6 +67,40 @@ settings:
     description: >-
       Tag that is applied to every scene and studio covered by an enabled
       subscription. Defaults to "Subscribed".
+    type: STRING
+  missing_tag_name:
+    displayName: Missing download tag name
+    description: >-
+      Tag applied to subscribed scenes that have no local file (stream-only
+      content). Powers the "Missing downloads" filter in the scenes toolbar.
+      Defaults to "Missing".
+    type: STRING
+  locked_tag_name:
+    displayName: Locked tag name
+    description: >-
+      Tag applied to stream-only scenes whose subscription has expired.
+      Removed again when the subscription is renewed, or when the scene gets
+      a local file. Defaults to "Locked".
+    type: STRING
+  export_path:
+    displayName: Export directory (server-side)
+    description: >-
+      Optional directory on the Stash host where the export task writes
+      smash-missing.json / .csv / .txt for external downloaders. Leave empty
+      to disable server-side exports (the SMASH page can still download the
+      list from the browser).
+    type: STRING
+  coverage_report:
+    displayName: Coverage report (JSON, managed by the export task)
+    description: >-
+      Written by the export task: downloaded-vs-subscribed coverage per
+      account and studio. Rendered on the SMASH page.
+    type: STRING
+  studio_map:
+    displayName: Studio map (JSON, managed by the tag task)
+    description: >-
+      Resolved mapping of local studio ids to subscription account ids. Lets
+      the UI show expired/locked treatments live. Do not edit by hand.
     type: STRING
   max_scenes_per_studio:
     displayName: Max scenes per studio per sync
