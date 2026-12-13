@@ -3209,6 +3209,33 @@
         )
       );
       (report.accounts || []).forEach(function (account) {
+        var entries = account.entries || [];
+        if (entries.length === 1) {
+          /* Single-entry account: one row is the whole subscription. */
+          var only = entries[0];
+          var onlyStat = only.status || { status: account.status || "lifetime" };
+          body.push(
+            h(
+              "div",
+              { key: "acc-" + (account.id || account.name), className: "sm-coverage-row" },
+              h("span", { className: statusChipClass(onlyStat.status) }, statusLabel(onlyStat)),
+              h("span", { className: "sm-coverage-name" }, only.name),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                only.kind === "network" ? (only.child_count || 0) + " sub-studios" : "studio"
+              ),
+              h("span", { className: "sm-grow" }),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                formatCount(only.local) + "/" + formatCount(only.subscribed) + " local (" + formatPercent(only.local, only.subscribed) + ")"
+              ),
+              h("span", { className: "sm-small" }, formatCount(only.missing) + " missing")
+            )
+          );
+          return;
+        }
         body.push(
           h(
             "div",
