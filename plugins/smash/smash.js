@@ -3104,9 +3104,15 @@
     var exportStudioState = useState("");
     var exportStudio = exportStudioState[0];
     var setExportStudio = exportStudioState[1];
-    var studiosOpenState = useState(false);
-    var studiosOpen = studiosOpenState[0];
-    var setStudiosOpen = studiosOpenState[1];
+    var collapsedGroupsState = useState({});
+    var collapsedGroups = collapsedGroupsState[0];
+    var setCollapsedGroups = collapsedGroupsState[1];
+
+    function toggleGroup(groupId) {
+      var next = Object.assign({}, collapsedGroups);
+      next[String(groupId)] = !next[String(groupId)];
+      setCollapsedGroups(next);
+    }
     var history = Router.useHistory();
 
     var report = parseCoverageReport(settings.coverage_report);
@@ -3236,160 +3242,104 @@
           " missing"
         )
       );
-      (report.accounts || []).forEach(function (account) {
-        var entries = account.entries || [];
-        if (entries.length === 1) {
-          /* Single-entry account: one row is the whole subscription. */
-          var only = entries[0];
-          var onlyStat = only.status || { status: account.status || "lifetime" };
-          body.push(
-            h(
-              "div",
-              { key: "acc-" + (account.id || account.name), className: "sm-coverage-row" },
-              h("span", { className: statusChipClass(onlyStat.status) }, statusLabel(onlyStat)),
-              h("span", { className: "sm-coverage-name" }, only.name),
-              h(
-                "span",
-                { className: "sm-small sm-muted" },
-                only.kind === "network" ? (only.child_count || 0) + " sub-studios" : "studio"
-              ),
-              importedLink(only),
-              h("span", { className: "sm-grow" }),
-              h(
-                "span",
-                { className: "sm-small sm-muted" },
-                formatCount(only.local) + "/" + formatCount(only.subscribed) + " local (" + formatPercent(only.local, only.subscribed) + ")"
-              ),
-              h("span", { className: "sm-small" }, formatCount(only.missing) + " missing")
-            )
-          );
+      var studioRows = report.studios || [];
+      var groupsWithChildren = {};
+      studioRows.forEach(function (row) {
+        if (row.group_id) {
+          groupsWithChildren[String(row.group_id)] = true;
+        }
+      });
+      studioRows.forEach(function (studio) {
+        if (studio.group_id && collapsedGroups[String(studio.group_id)]) {
           return;
         }
+        var isNetwork = !studio.group_id;
+        var entryStat = studio.entry_status || null;
+        var hasKids = isNetwork && groupsWithChildren[String(studio.id)];
         body.push(
           h(
             "div",
-            { key: "acc-" + (account.id || account.name), className: "sm-coverage-row" },
+            {
+              key: "studio-" + (studio.id || studio.name),
+              className:
+                "sm-coverage-row sm-coverage-studio" +
+                (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
+            },
+            isNetwork && entryStat
+              ? h("span", { className: statusChipClass(entryStat.status) }, statusLabel(entryStat))
+              : null,
+            studio.id
+              ? h(
+                  "a",
+                  {
+                    href: studioScenesUrl(studio),
+                    className: "sm-coverage-name sm-coverage-link",
+                    title: "Open this studio's scenes in Stash",
+                    onClick: function (event) {
+                      event.preventDefault();
+                      history.push(studioScenesUrl(studio));
+                    },
+                  },
+                  studio.name
+                )
+              : h("span", { className: "sm-coverage-name" }, studio.name),
+            hasKids
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-small sm-muted sm-studios-toggle",
+                    onClick: function () {
+                      toggleGroup(studio.id);
+                    },
+                  },
+                  collapsedGroups[String(studio.id)] ? "Show sub-studios" : "Hide sub-studios"
+                )
+              : null,
             h(
               "span",
-              { className: statusChipClass(account.status || "lifetime") },
-              statusLabel({ status: account.status || "lifetime", days_left: account.days_left })
+              { className: "sm-small sm-muted sm-grow" },
+              (studio.accounts || [])
+                .filter(function (name) {
+                  return name !== studio.name;
+                })
+                .join(", ")
             ),
-            h("span", { className: "sm-coverage-name" }, account.name),
-            h("span", { className: "sm-grow" }),
             h(
               "span",
               { className: "sm-small sm-muted" },
-              formatCount(account.local) + "/" + formatCount(account.subscribed) + " local (" + formatPercent(account.local, account.subscribed) + ")"
+              formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
             ),
-            h("span", { className: "sm-small" }, formatCount(account.missing) + " missing")
+            importedLink(studio),
+            h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
           )
         );
-        (account.entries || []).forEach(function (entry) {
-          var entryStat = entry.status || { status: "lifetime" };
-          body.push(
-            h(
-              "div",
-              { key: "entry-" + (entry.box_id || entry.name), className: "sm-coverage-row sm-coverage-entry" },
-              h("span", { className: statusChipClass(entryStat.status) }, statusLabel(entryStat)),
-              h("span", { className: "sm-coverage-name" }, entry.name),
-              h(
-                "span",
-                { className: "sm-small sm-muted" },
-                entry.kind === "network"
-                  ? (entry.child_count || 0) + " sub-studios"
-                  : "studio"
-              ),
-              importedLink(entry),
-              h("span", { className: "sm-grow" }),
-              h(
-                "span",
-                { className: "sm-small sm-muted" },
-                formatCount(entry.local) + "/" + formatCount(entry.subscribed) + " local (" + formatPercent(entry.local, entry.subscribed) + ")"
-              ),
-              h("span", { className: "sm-small" }, formatCount(entry.missing) + " missing")
-            )
-          );
-        });
       });
-      if ((report.studios || []).length) {
+      var behindRows = (report.studios || []).filter(function (studio) {
+        var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+        return studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
+      });
+      if (behindRows.length) {
         body.push(
           h(
-            "button",
-            {
-              key: "studio-toggle",
-              type: "button",
-              className: "sm-small sm-muted sm-studios-toggle",
-              onClick: function () {
-                setStudiosOpen(!studiosOpen);
+            "div",
+            { key: "import-hint", className: "sm-small sm-muted mt-2" },
+            "Some studios show fewer imported scenes than their StashDB catalog - raise the import limit or clear the release-date filter in ",
+            h(
+              "a",
+              {
+                href: "#sm-setup",
+                className: "sm-link",
+                onClick: function (event) {
+                  event.preventDefault();
+                  scrollToSetup();
+                },
               },
-            },
-            (studiosOpen ? "Hide" : "Show") + " per-studio breakdown (" + (report.studios || []).length + ")"
+              "Setup & sync"
+            ),
+            ", then re-run the sync."
           )
         );
-        if (studiosOpen) {
-          (report.studios || []).forEach(function (studio) {
-            body.push(
-              h(
-                "div",
-                {
-                  key: "studio-" + (studio.id || studio.name),
-                  className:
-                    "sm-coverage-row sm-coverage-studio" +
-                    (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
-                },
-                studio.id
-                  ? h(
-                      "a",
-                      {
-                        href: studioScenesUrl(studio),
-                        className: "sm-coverage-name sm-coverage-link",
-                        title: "Open this studio's scenes in Stash",
-                        onClick: function (event) {
-                          event.preventDefault();
-                          history.push(studioScenesUrl(studio));
-                        },
-                      },
-                      studio.name
-                    )
-                  : h("span", { className: "sm-coverage-name" }, studio.name),
-                h("span", { className: "sm-small sm-muted sm-grow" }, (studio.accounts || []).join(", ")),
-                h(
-                  "span",
-                  { className: "sm-small sm-muted" },
-                  formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
-                ),
-                importedLink(studio),
-                h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
-              )
-            );
-          });
-          var behindRows = (report.studios || []).filter(function (studio) {
-            var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
-            return studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
-          });
-          if (behindRows.length) {
-            body.push(
-              h(
-                "div",
-                { key: "import-hint", className: "sm-small sm-muted mt-2" },
-                "Some studios show fewer imported scenes than their StashDB catalog - raise the import limit or clear the release-date filter in ",
-                h(
-                  "a",
-                  {
-                    href: "#sm-setup",
-                    className: "sm-link",
-                    onClick: function (event) {
-                      event.preventDefault();
-                      scrollToSetup();
-                    },
-                  },
-                  "Setup & sync"
-                ),
-                ", then re-run the sync."
-              )
-            );
-          }
-        }
       }
       body.push(
         h(

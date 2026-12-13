@@ -2922,6 +2922,7 @@ class SyncEngine:
                 row["local"] = rollup["local"]
                 row["missing"] = rollup["missing"]
                 row["group_id"] = None
+                row["entry_status"] = entry_status(target.get("entry") or {}, target["account"], today)
                 studio_rows.append(row)
                 claimed.add(local_id)
                 entry_row = entry_refs.get(local_id)
