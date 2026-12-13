@@ -237,8 +237,11 @@ identify by URL* or assign the file; the plugin will detect
 ### Lifetime and dated subscriptions
 
 Every account is either **Lifetime** (the default - never expires) or
-**Until date** (with +1m / +3m / +1y presets or a date picker). The manager
-page shows a status chip per account:
+**Until date** (with +1m / +3m / +1y presets or a date picker). Any entry
+can override that: click its status chip and pick **Follow account**,
+**Lifetime** or **Until date** - so an addon like Mofos can expire on its
+own date while the account stays lifetime. The manager page shows a status
+chip per account and per entry:
 
 | Status | Meaning |
 | --- | --- |

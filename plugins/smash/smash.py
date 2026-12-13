@@ -1650,6 +1650,34 @@ def account_status(account: Dict[str, Any], now: Optional[date] = None) -> Dict[
     return status
 
 
+def entry_status(entry: Dict[str, Any], account: Dict[str, Any], now: Optional[date] = None) -> Dict[str, Any]:
+    """Effective subscription status for one entry inside an account.
+
+    An entry can override the account's expiry:
+
+    * ``expires_at`` absent/empty - follow the account's expiry.
+    * ``expires_at: "lifetime"``  - never expires, whatever the account says.
+    * ``expires_at: YYYY-MM-DD``  - expires on that date.
+
+    ``remind_days`` and ``renew_url`` fall back to the account's when the
+    entry does not set them.
+    """
+    raw = entry.get("expires_at")
+    text = str(raw).strip() if raw is not None else ""
+    if not text:
+        return account_status(account, now)
+    if text.lower() == "lifetime":
+        return account_status({}, now)
+    merged: Dict[str, Any] = {"expires_at": text}
+    merged["remind_days"] = entry.get("remind_days")
+    if merged["remind_days"] is None:
+        merged["remind_days"] = account.get("remind_days")
+    renew = str(entry.get("renew_url") or "").strip() or str(account.get("renew_url") or "").strip()
+    if renew:
+        merged["renew_url"] = renew
+    return account_status(merged, now)
+
+
 def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Flatten accounts/studios state into enabled sync targets."""
     targets: List[Dict[str, Any]] = []
@@ -1690,6 +1718,7 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "account_name": account_name,
                     "account_id": str(account.get("id") or account_name),
                     "account": account,
+                    "entry": entry,
                     "parent_box_id": str(entry.get("parent_box_id") or "") or None,
                     "parent_name": (entry.get("parent_name") or "").strip() or None,
                     "excluded_box_ids": excluded,
@@ -2354,7 +2383,7 @@ class SyncEngine:
             allowed -= {excluded_id} | index.descendants_of(excluded_id)
         return local_id, allowed
 
-    def _save_studio_map(self, studio_map: Dict[str, List[str]]) -> None:
+    def _save_studio_map(self, studio_map: Dict[str, List[Dict[str, str]]]) -> None:
         """Store the local-studio -> account-id map used by the UI."""
         if self.options.dry_run:
             log_debug("DRY RUN - not storing the studio map")
@@ -2386,7 +2415,7 @@ class SyncEngine:
         # Resolve the local studio id sets.
         allowed_all: Set[str] = set()
         expired_allowed: Set[str] = set()
-        studio_map: Dict[str, List[str]] = {}
+        studio_map: Dict[str, List[Dict[str, str]]] = {}
         per_account: Dict[str, Dict[str, Any]] = {}
         for target in collect_targets(self.state):
             local_id, allowed = self._target_local_set(target, index)
@@ -2404,12 +2433,13 @@ class SyncEngine:
             account["allowed"] |= allowed
 
             account_id = str(target.get("account_id") or target["account_name"])
+            ref = {"account": account_id, "box": str(target["box_id"])}
             for studio_id in allowed:
                 mapped = studio_map.setdefault(studio_id, [])
-                if account_id not in mapped:
-                    mapped.append(account_id)
+                if ref not in mapped:
+                    mapped.append(ref)
 
-            if account_status(target["account"]).get("status") == "expired":
+            if entry_status(target.get("entry") or {}, target["account"]).get("status") == "expired":
                 expired_allowed |= allowed
 
         self._save_studio_map(studio_map)
@@ -2645,6 +2675,7 @@ class SyncEngine:
         accounts_info: Dict[str, Dict[str, Any]] = {}
         allowed_all: Set[str] = set()
         resolved_targets: List[Tuple[Dict[str, Any], str, Set[str]]] = []
+        entry_refs: Dict[str, Dict[str, Any]] = {}
         for target in collect_targets(self.state):
             local_id, allowed = self._target_local_set(target, index)
             if local_id is None:
@@ -2666,12 +2697,18 @@ class SyncEngine:
             info["allowed"] |= allowed
             info["studios"].append(
                 {
+                    "box_id": str(target["box_id"]),
                     "name": target["name"],
                     "kind": target["kind"],
                     "local_id": local_id,
                     "child_count": target.get("child_count") or 0,
+                    "status": entry_status(target.get("entry") or {}, target["account"], today),
+                    "subscribed": 0,
+                    "local": 0,
+                    "missing": 0,
                 }
             )
+            entry_refs[local_id] = info["studios"][-1]
 
         if not allowed_all:
             log_warning("Coverage export: no enabled subscriptions resolved to local studios")
@@ -2855,7 +2892,7 @@ class SyncEngine:
                     "expires_at": info["status"]["expires_at"],
                     "days_left": info["status"]["days_left"],
                     "renew_url": info["status"]["renew_url"],
-                    "studios": info["studios"],
+                    "entries": info["studios"],
                     "subscribed": counts["subscribed"],
                     "local": counts["local"],
                     "missing": counts["missing"],
@@ -2883,6 +2920,9 @@ class SyncEngine:
                 row["group_id"] = None
                 studio_rows.append(row)
                 claimed.add(local_id)
+                entry_row = entry_refs.get(local_id)
+                if entry_row is not None:
+                    entry_row.update(rollup)
             child_rows: List[Dict[str, Any]] = []
             for studio_id in allowed:
                 if studio_id == local_id or studio_id in claimed:

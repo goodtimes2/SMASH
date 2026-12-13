@@ -310,6 +310,28 @@
     return status;
   }
 
+  /* Mirrors entry_status() in smash.py: an entry can override the account's
+     expiry (absent -> follow account, "lifetime" -> never, date -> then). */
+  function entryStatus(entry, account) {
+    entry = entry || {};
+    var raw = entry.expires_at;
+    var text = raw == null ? "" : String(raw).trim();
+    if (!text) {
+      return accountStatus(account);
+    }
+    if (text.toLowerCase() === "lifetime") {
+      return accountStatus({});
+    }
+    var merged = Object.assign({}, account, { expires_at: text });
+    if (entry.remind_days != null) {
+      merged.remind_days = entry.remind_days;
+    }
+    if (entry.renew_url) {
+      merged.renew_url = entry.renew_url;
+    }
+    return accountStatus(merged);
+  }
+
   function daysWord(count) {
     return count + (count === 1 ? " day" : " days");
   }
@@ -350,9 +372,10 @@
     return target.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (d < 10 ? "0" : "") + d;
   }
 
-  /* First match wins: which subscription covers a scene's studio, and is it
-     still active? Derived live from the studio map + account state so badge
-     treatments update without a task run. */
+  /* Which subscription covers a scene's studio (and its effective status).
+     Studio map values are {account, box} refs to the covering entry; older
+     maps may hold plain account ids. Derived live from state so expiry
+     edits update without a task run. */
   function sceneAccessInfo(scene, shared) {
     if (!scene || !shared || !shared.studioMap) {
       return null;
@@ -361,27 +384,37 @@
     if (studio.id == null) {
       return null;
     }
-    var accountIds = shared.studioMap[String(studio.id)];
-    if (!accountIds || !accountIds.length) {
-      return null;
-    }
-    var accounts = [];
-    accountIds.forEach(function (id) {
-      var account = (shared.state.accounts || []).find(function (candidate) {
-        return candidate.id === id;
-      });
-      if (account && account.enabled !== false) {
-        accounts.push(account);
-      }
-    });
-    if (!accounts.length) {
+    var refs = shared.studioMap[String(studio.id)];
+    if (!refs || !refs.length) {
       return null;
     }
     var best = null;
-    accounts.forEach(function (account) {
-      var status = accountStatus(account);
+    refs.forEach(function (ref) {
+      var account = null;
+      var entry = null;
+      if (ref && typeof ref === "object") {
+        account = (shared.state.accounts || []).find(function (candidate) {
+          return candidate.id === ref.account;
+        });
+        if (account && ref.box) {
+          entry = (account.studios || []).find(function (candidate) {
+            return String(candidate.box_id) === String(ref.box);
+          });
+        }
+      } else {
+        account = (shared.state.accounts || []).find(function (candidate) {
+          return candidate.id === ref;
+        });
+      }
+      if (!account || account.enabled === false) {
+        return;
+      }
+      if (entry && entry.enabled === false) {
+        return;
+      }
+      var status = entry ? entryStatus(entry, account) : accountStatus(account);
       if (!best || statusRank(status.status) > statusRank(best.status.status)) {
-        best = { account: account, status: status };
+        best = { account: account, entry: entry, status: status };
       }
     });
     return best;
@@ -1046,12 +1079,26 @@
         if (account.enabled === false) {
           return;
         }
-        var status = accountStatus(account);
-        if (status.status === "expired") {
-          expired += 1;
-        } else if (status.status === "expiring") {
-          expiring += 1;
+        var entries = (account.studios || []).filter(function (entry) {
+          return entry.enabled !== false;
+        });
+        if (!entries.length) {
+          var status = accountStatus(account);
+          if (status.status === "expired") {
+            expired += 1;
+          } else if (status.status === "expiring") {
+            expiring += 1;
+          }
+          return;
         }
+        entries.forEach(function (entry) {
+          var entryStat = entryStatus(entry, account);
+          if (entryStat.status === "expired") {
+            expired += 1;
+          } else if (entryStat.status === "expiring") {
+            expiring += 1;
+          }
+        });
       });
     }
     var dot = expired
@@ -2114,6 +2161,15 @@
     var confirmDeleteState = useState(false);
     var confirmDelete = confirmDeleteState[0];
     var setConfirmDelete = confirmDeleteState[1];
+    var expiryOpenState = useState({});
+    var expiryOpen = expiryOpenState[0];
+    var setExpiryOpen = expiryOpenState[1];
+
+    function toggleExpiryEditor(boxId) {
+      var next = Object.assign({}, expiryOpen);
+      next[String(boxId)] = !next[String(boxId)];
+      setExpiryOpen(next);
+    }
 
     function setEntryConfirm(boxId, value) {
       var next = Object.assign({}, confirmRemove);
@@ -2298,6 +2354,10 @@
           })
         : children;
       var isOpen = entryExpanded(entry.box_id);
+      var entryStat = entryStatus(entry, account);
+      var ownExpiry = entry.expires_at != null && String(entry.expires_at).trim() !== "";
+      var ownLifetime = ownExpiry && String(entry.expires_at).trim().toLowerCase() === "lifetime";
+      var ownDate = ownExpiry && !ownLifetime;
 
       var childRows = visibleChildren.map(function (child) {
         var checked = childChecked(child);
@@ -2332,6 +2392,20 @@
           }),
           h("span", { className: "sm-entry-name" }, entry.name),
           h("span", { className: "sm-entry-kind" }, isNetwork ? "network" : entry.parent_name ? "sub-studio" : "studio"),
+          h(
+            "button",
+            {
+              type: "button",
+              className: statusChipClass(entryStat.status) + " sm-entry-status",
+              title: ownExpiry
+                ? "Own expiry - click to change"
+                : "Follows the account's expiry - click to give this entry its own",
+              onClick: function () {
+                toggleExpiryEditor(entry.box_id);
+              },
+            },
+            statusLabel(entryStat)
+          ),
           entry.parent_name && !isNetwork ? h("span", { className: "sm-small sm-muted" }, "part of " + entry.parent_name) : null,
           isNetwork && children.length
             ? h(
@@ -2429,6 +2503,73 @@
               )
             : null
         ),
+        expiryOpen[String(entry.box_id)]
+          ? h(
+              "div",
+              { className: "sm-entry-expiry" },
+              h(
+                ButtonGroup,
+                { size: "sm" },
+                h(
+                  Button,
+                  {
+                    variant: ownExpiry ? "secondary" : "primary",
+                    size: "sm",
+                    className: "sm-small",
+                    title: "Use the account's expiry",
+                    onClick: function () {
+                      onPatchEntry(account.id, entry.box_id, { expires_at: null });
+                    },
+                  },
+                  "Follow account"
+                ),
+                h(
+                  Button,
+                  {
+                    variant: ownLifetime ? "primary" : "secondary",
+                    size: "sm",
+                    className: "sm-small",
+                    title: "This entry never expires",
+                    onClick: function () {
+                      onPatchEntry(account.id, entry.box_id, { expires_at: "lifetime" });
+                    },
+                  },
+                  "Lifetime"
+                ),
+                h(
+                  Button,
+                  {
+                    variant: ownDate ? "primary" : "secondary",
+                    size: "sm",
+                    className: "sm-small",
+                    title: "This entry expires on a date",
+                    onClick: function () {
+                      if (!ownDate) {
+                        onPatchEntry(account.id, entry.box_id, { expires_at: expiryFromNow(1) });
+                      }
+                    },
+                  },
+                  "Until date"
+                )
+              ),
+              ownDate
+                ? h(Form.Control, {
+                    type: "date",
+                    className: "sm-small",
+                    style: { maxWidth: "10.5rem" },
+                    value: String(entry.expires_at),
+                    onChange: function (event) {
+                      onPatchEntry(account.id, entry.box_id, { expires_at: event.target.value || null });
+                    },
+                  })
+                : null,
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                ownExpiry ? "Own expiry for this entry" : "Following the account's expiry"
+              )
+            )
+          : null,
         isNetwork && !entry.via_member && addOpen[String(entry.box_id)]
           ? h(AddSubSitePanel, {
               entry: entry,
@@ -3078,16 +3219,6 @@
               statusLabel({ status: account.status || "lifetime", days_left: account.days_left })
             ),
             h("span", { className: "sm-coverage-name" }, account.name),
-            (account.studios || []).length
-              ? h(
-                  "span",
-                  {
-                    className: "sm-small sm-muted sm-account-studios",
-                    title: (account.studios || []).map(coverageStudioLabel).join(", "),
-                  },
-                  (account.studios || []).map(coverageStudioLabel).join(" \u00b7 ")
-                )
-              : null,
             h("span", { className: "sm-grow" }),
             h(
               "span",
@@ -3097,6 +3228,31 @@
             h("span", { className: "sm-small" }, formatCount(account.missing) + " missing")
           )
         );
+        (account.entries || []).forEach(function (entry) {
+          var entryStat = entry.status || { status: "lifetime" };
+          body.push(
+            h(
+              "div",
+              { key: "entry-" + (entry.box_id || entry.name), className: "sm-coverage-row sm-coverage-entry" },
+              h("span", { className: statusChipClass(entryStat.status) }, statusLabel(entryStat)),
+              h("span", { className: "sm-coverage-name" }, entry.name),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                entry.kind === "network"
+                  ? (entry.child_count || 0) + " sub-studios"
+                  : "studio"
+              ),
+              h("span", { className: "sm-grow" }),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                formatCount(entry.local) + "/" + formatCount(entry.subscribed) + " local (" + formatPercent(entry.local, entry.subscribed) + ")"
+              ),
+              h("span", { className: "sm-small" }, formatCount(entry.missing) + " missing")
+            )
+          );
+        });
       });
       if ((report.studios || []).length) {
         body.push(h("div", { key: "studio-title", className: "sm-small sm-muted mt-2" }, "Per studio:"));
