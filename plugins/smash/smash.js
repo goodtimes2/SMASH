@@ -2780,7 +2780,8 @@
   function importSyncHint(studio, settings) {
     var reasons = [];
     var limit = toInt(settings && settings.max_scenes_per_studio, DEFAULT_MAX_SCENES);
-    var behind = (studio.subscribed || 0) < (studio.box_scene_count || 0);
+    var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+    var behind = (imported || 0) < (studio.box_scene_count || 0);
     if (behind && limit > 0) {
       reasons.push('"Max scenes per studio per sync" is ' + limit + " (0 = no limit)");
     }
@@ -2789,7 +2790,7 @@
     }
     var hint =
       studio.name + ": StashDB lists " + formatCount(studio.box_scene_count) + " scene(s); " +
-      formatCount(studio.subscribed) + " imported.";
+      formatCount(imported) + " imported.";
     if (behind) {
       hint += reasons.length
         ? " Not all imported yet - likely " + reasons.join(" or ") + ". Adjust it in \"Setup & sync\" and re-run the sync."
@@ -3100,7 +3101,8 @@
       if ((report.studios || []).length) {
         body.push(h("div", { key: "studio-title", className: "sm-small sm-muted mt-2" }, "Per studio:"));
         (report.studios || []).forEach(function (studio) {
-          var behind = studio.box_scene_count != null && (studio.subscribed || 0) < studio.box_scene_count;
+          var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+          var behind = studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
           body.push(
             h(
               "div",
@@ -3138,7 +3140,7 @@
                         scrollToSetup();
                       },
                     },
-                    formatCount(studio.subscribed) + " of " + formatCount(studio.box_scene_count) + " imported"
+                    formatCount(imported) + " of " + formatCount(studio.box_scene_count) + " imported"
                   )
                 : null,
               h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
@@ -3146,7 +3148,8 @@
           );
         });
         var behindRows = (report.studios || []).filter(function (studio) {
-          return studio.box_scene_count != null && (studio.subscribed || 0) < studio.box_scene_count;
+          var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+          return studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
         });
         if (behindRows.length) {
           body.push(

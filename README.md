@@ -267,7 +267,8 @@ The **Export Coverage & Missing List** task computes downloaded-vs-subscribed
 coverage per account and studio and stores the summary for the page:
 
 * The **Coverage report** panel shows totals plus per-account and per-studio
-  coverage. **Recompute** re-runs the task.
+  coverage. **Recompute** re-runs the task; every sync also refreshes it
+  (and the server files) at the end.
 * Per studio, the StashDB catalog size sits next to the coverage
   ("25 of 983 imported") with a hint when the import is behind - typically
   the "Max scenes per studio per sync" limit or the release-date filter -

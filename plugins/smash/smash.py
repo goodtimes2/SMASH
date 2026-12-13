@@ -2644,14 +2644,14 @@ class SyncEngine:
 
         accounts_info: Dict[str, Dict[str, Any]] = {}
         allowed_all: Set[str] = set()
-        resolved_targets: List[Tuple[Dict[str, Any], str]] = []
+        resolved_targets: List[Tuple[Dict[str, Any], str, Set[str]]] = []
         for target in collect_targets(self.state):
             local_id, allowed = self._target_local_set(target, index)
             if local_id is None:
                 log_debug(f"Coverage: no local studio for '{target['name']}' yet; skipped")
                 continue
             allowed_all |= allowed
-            resolved_targets.append((target, local_id))
+            resolved_targets.append((target, local_id, allowed))
             account_id = str(target.get("account_id") or target["account_name"])
             info = accounts_info.setdefault(
                 account_id,
@@ -2693,7 +2693,7 @@ class SyncEngine:
         # no stash-box client is available).
         box_by_local: Dict[str, int] = {}
         if self.box is not None:
-            for target, local_id in resolved_targets:
+            for target, local_id, _allowed in resolved_targets:
                 try:
                     input_obj: Dict[str, Any] = {
                         "page": 1,
@@ -2815,13 +2815,19 @@ class SyncEngine:
 
         # Attach catalog sizes to the studio rows; targets with no imported
         # scenes at all still get a row so the catalog size is visible.
-        for target, local_id in resolved_targets:
+        # "imported" for a target counts its whole set (a network's scenes
+        # live under its sub-studios).
+        for target, local_id, allowed in resolved_targets:
             box_count = box_by_local.get(local_id)
+            imported_total = sum(
+                (per_studio.get(studio_id) or {}).get("subscribed", 0) for studio_id in allowed
+            )
             row = per_studio.get(local_id)
             if row is not None:
                 if box_count is not None:
                     row["box_scene_count"] = box_count
-            elif box_count is not None:
+                row["imported_total"] = imported_total
+            elif box_count is not None or imported_total:
                 per_studio[local_id] = {
                     "id": local_id,
                     "name": target["name"],
@@ -2830,14 +2836,13 @@ class SyncEngine:
                     "missing": 0,
                     "accounts": [target["account_name"]],
                     "box_scene_count": box_count,
+                    "imported_total": imported_total,
                 }
-            if box_count is not None:
-                imported = (per_studio.get(local_id) or {}).get("subscribed", 0)
-                if imported < box_count:
-                    log_info(
-                        f"{target['name']}: {imported} imported of {box_count} on StashDB "
-                        "(import limit or release-date filter may apply)"
-                    )
+            if box_count is not None and imported_total < box_count:
+                log_info(
+                    f"{target['name']}: {imported_total} imported of {box_count} on StashDB "
+                    "(import limit or release-date filter may apply)"
+                )
 
         account_rows = []
         for account_id, info in accounts_info.items():
@@ -3069,6 +3074,14 @@ class SyncEngine:
             except ApiError as exc:
                 self.stats["errors"] += 1
                 log_error(f"Tag reconcile failed: {exc}")
+
+        # Keep the coverage report and the server export files fresh after
+        # every sync (new subscriptions and imports show up right away).
+        if not self.options.dry_run:
+            try:
+                self.run_export()
+            except ApiError as exc:
+                log_warning(f"Coverage refresh after sync failed: {exc}")
 
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
@@ -3343,9 +3356,12 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             lines.append("  (no enabled subscriptions resolved to local studios)")
         for studio in summary.get("studios") or []:
             box_count = studio.get("box_scene_count")
-            if box_count is not None and (studio.get("subscribed") or 0) < box_count:
+            imported = studio.get("imported_total")
+            if imported is None:
+                imported = studio.get("subscribed") or 0
+            if box_count is not None and imported < box_count:
                 lines.append(
-                    f"  - {studio['name']}: {studio.get('subscribed', 0)} imported of "
+                    f"  - {studio['name']}: {imported} imported of "
                     f"{box_count} on StashDB (import limit or release-date filter may apply)"
                 )
         written = result.get("written") or []
