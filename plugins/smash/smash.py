@@ -1680,6 +1680,7 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "parent_box_id": str(entry.get("parent_box_id") or "") or None,
                     "parent_name": (entry.get("parent_name") or "").strip() or None,
                     "excluded_box_ids": excluded,
+                    "child_count": len(entry.get("children") or []),
                 }
             )
     return targets
@@ -2635,7 +2636,12 @@ class SyncEngine:
             )
             info["allowed"] |= allowed
             info["studios"].append(
-                {"name": target["name"], "kind": target["kind"], "local_id": local_id}
+                {
+                    "name": target["name"],
+                    "kind": target["kind"],
+                    "local_id": local_id,
+                    "child_count": target.get("child_count") or 0,
+                }
             )
 
         if not allowed_all:

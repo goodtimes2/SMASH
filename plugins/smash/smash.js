@@ -2122,6 +2122,22 @@
     }
   }
 
+  function coverageStudioLabel(studio) {
+    var label = studio.name || "Unknown studio";
+    if (studio.kind === "network" && studio.child_count) {
+      label += " (" + studio.child_count + " sub-studio" + (studio.child_count === 1 ? "" : "s") + ")";
+    }
+    return label;
+  }
+
+  /* Link to the studio's scenes list (falls back to the studio page). */
+  function studioScenesUrl(studio) {
+    if (NavUtils && typeof NavUtils.makeStudioScenesUrl === "function") {
+      return NavUtils.makeStudioScenesUrl({ id: studio.id, name: studio.name });
+    }
+    return "/studios/" + studio.id;
+  }
+
   /* Explains why imported scenes can be fewer than the StashDB catalog. */
   function importSyncHint(studio, settings) {
     var reasons = [];
@@ -2303,6 +2319,10 @@
     var exportState = useState(null);
     var exportStatus = exportState[0];
     var setExportStatus = exportState[1];
+    var exportStudioState = useState("");
+    var exportStudio = exportStudioState[0];
+    var setExportStudio = exportStudioState[1];
+    var history = Router.useHistory();
 
     var report = parseCoverageReport(settings.coverage_report);
     var totals = report ? report.totals || {} : null;
@@ -2322,7 +2342,22 @@
           });
         })
         .then(function (collected) {
-          var rows = buildMissingExportRows(collected.rows, shared);
+          var scenes = collected.rows;
+          if (exportStudio) {
+            scenes = scenes.filter(function (scene) {
+              return scene.studio && String(scene.studio.id) === String(exportStudio);
+            });
+          }
+          var rows = buildMissingExportRows(scenes, shared);
+          var selectedStudio = null;
+          var totalSubscribed = collected.subscribed;
+          if (exportStudio) {
+            selectedStudio =
+              ((report && report.studios) || []).find(function (studio) {
+                return String(studio.id) === String(exportStudio);
+              }) || null;
+            totalSubscribed = selectedStudio ? selectedStudio.subscribed : rows.length;
+          }
           var stamp = new Date().toISOString().slice(0, 10);
           var studioNames = [];
           rows.forEach(function (row) {
@@ -2341,8 +2376,8 @@
             var payload = {
               generated_at: new Date().toISOString(),
               totals: {
-                subscribed: collected.subscribed,
-                local: Math.max(0, collected.subscribed - rows.length),
+                subscribed: totalSubscribed,
+                local: Math.max(0, totalSubscribed - rows.length),
                 missing: rows.length,
               },
               missing: rows,
@@ -2358,7 +2393,10 @@
               .filter(Boolean);
             downloadTextFile(base + ".txt", urls.join("\n") + (urls.length ? "\n" : ""), "text/plain");
           }
-          Toast.success("Exported " + rows.length + " missing scene(s)");
+          Toast.success(
+            "Exported " + rows.length + " missing scene(s)" +
+              (selectedStudio ? " for " + selectedStudio.name : "")
+          );
           setExportStatus(null);
         })
         .catch(function (err) {
@@ -2401,6 +2439,16 @@
               statusLabel({ status: account.status || "lifetime", days_left: account.days_left })
             ),
             h("span", { className: "sm-coverage-name" }, account.name),
+            (account.studios || []).length
+              ? h(
+                  "span",
+                  {
+                    className: "sm-small sm-muted sm-account-studios",
+                    title: (account.studios || []).map(coverageStudioLabel).join(", "),
+                  },
+                  (account.studios || []).map(coverageStudioLabel).join(" \u00b7 ")
+                )
+              : null,
             h("span", { className: "sm-grow" }),
             h(
               "span",
@@ -2419,7 +2467,21 @@
             h(
               "div",
               { key: "studio-" + (studio.id || studio.name), className: "sm-coverage-row sm-coverage-studio" },
-              h("span", { className: "sm-coverage-name" }, studio.name),
+              studio.id
+                ? h(
+                    "a",
+                    {
+                      href: studioScenesUrl(studio),
+                      className: "sm-coverage-name sm-coverage-link",
+                      title: "Open this studio's scenes in Stash",
+                      onClick: function (event) {
+                        event.preventDefault();
+                        history.push(studioScenesUrl(studio));
+                      },
+                    },
+                    studio.name
+                  )
+                : h("span", { className: "sm-coverage-name" }, studio.name),
               h("span", { className: "sm-small sm-muted sm-grow" }, (studio.accounts || []).join(", ")),
               h(
                 "span",
@@ -2487,6 +2549,36 @@
       h(
         "div",
         { className: "sm-row mt-2" },
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Export studio: ",
+          h(
+            Form.Control,
+            {
+              as: "select",
+              className: "sm-small",
+              style: { maxWidth: "17rem" },
+              value: exportStudio,
+              title: "Limit the browser export to one studio (the server-side files always cover everything)",
+              onChange: function (event) {
+                setExportStudio(event.target.value);
+              },
+            },
+            h("option", { value: "" }, "All studios"),
+            ((report && report.studios) || [])
+              .filter(function (studio) {
+                return studio.id;
+              })
+              .map(function (studio) {
+                return h(
+                  "option",
+                  { key: String(studio.id), value: String(studio.id) },
+                  studio.name + " (" + formatCount(studio.missing) + " missing)"
+                );
+              })
+          )
+        ),
         h(Button, { variant: "secondary", size: "sm", className: "sm-small", onClick: onRunExport }, "Recompute (task)"),
         h(
           Button,

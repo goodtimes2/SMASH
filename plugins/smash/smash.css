@@ -591,6 +591,23 @@
   min-width: 12rem;
 }
 
+.sm-account-studios {
+  max-width: 42rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+a.sm-coverage-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+a.sm-coverage-link:hover {
+  color: #9ec5ff;
+  text-decoration: underline;
+}
+
 .sm-box-count {
   color: var(--sm-text-muted);
   text-decoration: none;
