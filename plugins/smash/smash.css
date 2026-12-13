@@ -591,6 +591,14 @@
   min-width: 12rem;
 }
 
+.sm-box-count {
+  color: var(--sm-text-muted);
+}
+
+.sm-box-count-behind {
+  color: #ffc266;
+}
+
 .sm-prospect {
   display: flex;
   flex-direction: column;

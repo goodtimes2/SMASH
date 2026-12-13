@@ -19,8 +19,9 @@ reconcile Only reconcile the subscription tags (no StashDB import): the
           Subscribed tag, per-account "Sub: <name>" tags, the Missing tag
           (subscribed scenes without a local file) and the Locked tag
           (stream-only scenes of expired accounts).
-export    Compute downloaded-vs-subscribed coverage per account/studio and
-          write the missing-scene list to the configured export directory
+export    Compute downloaded-vs-subscribed coverage per account/studio
+          (plus each target's StashDB catalog size) and write the
+          missing-scene list to the configured export directory
           (smash-missing.json / .csv / .txt). No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
@@ -2613,12 +2614,14 @@ class SyncEngine:
 
         accounts_info: Dict[str, Dict[str, Any]] = {}
         allowed_all: Set[str] = set()
+        resolved_targets: List[Tuple[Dict[str, Any], str]] = []
         for target in collect_targets(self.state):
             local_id, allowed = self._target_local_set(target, index)
             if local_id is None:
                 log_debug(f"Coverage: no local studio for '{target['name']}' yet; skipped")
                 continue
             allowed_all |= allowed
+            resolved_targets.append((target, local_id))
             account_id = str(target.get("account_id") or target["account_name"])
             info = accounts_info.setdefault(
                 account_id,
@@ -2650,6 +2653,27 @@ class SyncEngine:
                 except ApiError as exc:
                     log_warning(f"Could not store the coverage report: {exc}")
             return {"summary": summary, "missing": [], "written": []}
+
+        # Catalog size per target (one StashDB count query each; skipped when
+        # no stash-box client is available).
+        box_by_local: Dict[str, int] = {}
+        if self.box is not None:
+            for target, local_id in resolved_targets:
+                try:
+                    input_obj: Dict[str, Any] = {
+                        "page": 1,
+                        "per_page": 1,
+                        "direction": "DESC",
+                        "sort": "DATE",
+                    }
+                    if target["kind"] == "network":
+                        input_obj["parentStudio"] = target["box_id"]
+                    else:
+                        input_obj["studios"] = {"value": [target["box_id"]], "modifier": "EQUALS"}
+                    count = (self.box.query_scenes(input_obj).get("count")) or 0
+                    box_by_local[local_id] = count
+                except ApiError as exc:
+                    log_debug(f"StashDB catalog count failed for '{target['name']}': {exc}")
 
         def pages(scene_filter: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
             page = 1
@@ -2689,6 +2713,7 @@ class SyncEngine:
                     "local": 0,
                     "missing": 0,
                     "accounts": [],
+                    "box_scene_count": None,
                 },
             )
             row["subscribed"] += 1
@@ -2743,6 +2768,32 @@ class SyncEngine:
                 (r["title"] or "").lower(),
             )
         )
+
+        # Attach catalog sizes to the studio rows; targets with no imported
+        # scenes at all still get a row so the catalog size is visible.
+        for target, local_id in resolved_targets:
+            box_count = box_by_local.get(local_id)
+            row = per_studio.get(local_id)
+            if row is not None:
+                if box_count is not None:
+                    row["box_scene_count"] = box_count
+            elif box_count is not None:
+                per_studio[local_id] = {
+                    "id": local_id,
+                    "name": target["name"],
+                    "subscribed": 0,
+                    "local": 0,
+                    "missing": 0,
+                    "accounts": [target["account_name"]],
+                    "box_scene_count": box_count,
+                }
+            if box_count is not None:
+                imported = (per_studio.get(local_id) or {}).get("subscribed", 0)
+                if imported < box_count:
+                    log_info(
+                        f"{target['name']}: {imported} imported of {box_count} on StashDB "
+                        "(import limit or release-date filter may apply)"
+                    )
 
         account_rows = []
         for account_id, info in accounts_info.items():
@@ -3246,6 +3297,13 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         if not summary.get("accounts"):
             lines.append("  (no enabled subscriptions resolved to local studios)")
+        for studio in summary.get("studios") or []:
+            box_count = studio.get("box_scene_count")
+            if box_count is not None and (studio.get("subscribed") or 0) < box_count:
+                lines.append(
+                    f"  - {studio['name']}: {studio.get('subscribed', 0)} imported of "
+                    f"{box_count} on StashDB (import limit or release-date filter may apply)"
+                )
         written = result.get("written") or []
         if written:
             lines.append("Files: " + ", ".join(written))
@@ -3309,15 +3367,21 @@ def main(argv: Sequence[str]) -> int:
     mode = options.mode
     log_info(f"SMASH starting (mode={mode}{', dry-run' if options.dry_run else ''})")
 
-    # StashDB client is required for sync/status but not for reconcile.
+    # StashDB client is required for sync/status/export (catalog sizes) but
+    # not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "status"):
+    if mode in ("sync", "status", "export"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
                 "No StashDB API key configured. Set one under Settings -> Metadata "
                 "Providers -> Stash-boxes, or in the override fields on the "
                 f"SMASH page ({PLUGIN_PAGE})."
+            )
+        elif not api_key and mode == "export":
+            log_warning(
+                "No StashDB API key configured; catalog sizes will be skipped in the "
+                "coverage report."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(

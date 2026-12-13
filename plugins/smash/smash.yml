@@ -27,8 +27,9 @@ tasks:
       mode: reconcile
   - name: Export Coverage & Missing List
     description: >-
-      Compute downloaded-vs-subscribed coverage for every enabled account and
-      write the missing (stream-only) scene list to the export directory as
+      Compute downloaded-vs-subscribed coverage for every enabled account
+      (including each target's catalog size on StashDB) and write the missing
+      (stream-only) scene list to the export directory as
       smash-missing.json / .csv / .txt. Also refreshes the coverage summary
       shown on the SMASH page. Makes no changes to your library.
     defaultArgs:

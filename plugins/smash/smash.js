@@ -2087,6 +2087,28 @@
     return Math.round((100 * local) / subscribed) + "%";
   }
 
+  /* Explains why imported scenes can be fewer than the StashDB catalog. */
+  function importSyncHint(studio, settings) {
+    var reasons = [];
+    var limit = toInt(settings && settings.max_scenes_per_studio, DEFAULT_MAX_SCENES);
+    var behind = (studio.subscribed || 0) < (studio.box_scene_count || 0);
+    if (behind && limit > 0) {
+      reasons.push('"Max scenes per studio per sync" is ' + limit + " (0 = no limit)");
+    }
+    if (behind && settings && settings.only_after) {
+      reasons.push('the "Only scenes released after" filter (' + settings.only_after + ")");
+    }
+    var hint =
+      studio.name + ": StashDB lists " + formatCount(studio.box_scene_count) + " scene(s); " +
+      formatCount(studio.subscribed) + " imported.";
+    if (behind) {
+      hint += reasons.length
+        ? " Not all imported yet - likely " + reasons.join(" or ") + ". Adjust and re-run the sync."
+        : " Not all imported yet - re-run the sync to catch up.";
+    }
+    return hint;
+  }
+
   function csvCell(value) {
     var text = value == null ? "" : String(value);
     if (/[",\n]/.test(text)) {
@@ -2341,6 +2363,7 @@
       if ((report.studios || []).length) {
         body.push(h("div", { key: "studio-title", className: "sm-small sm-muted mt-2" }, "Per studio:"));
         (report.studios || []).forEach(function (studio) {
+          var behind = studio.box_scene_count != null && (studio.subscribed || 0) < studio.box_scene_count;
           body.push(
             h(
               "div",
@@ -2352,10 +2375,33 @@
                 { className: "sm-small sm-muted" },
                 formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
               ),
+              studio.box_scene_count != null
+                ? h(
+                    "span",
+                    {
+                      className: "sm-small sm-box-count" + (behind ? " sm-box-count-behind" : ""),
+                      title: importSyncHint(studio, settings),
+                    },
+                    formatCount(studio.subscribed) + " of " + formatCount(studio.box_scene_count) + " imported"
+                  )
+                : null,
               h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
             )
           );
         });
+        var behindRows = (report.studios || []).filter(function (studio) {
+          return studio.box_scene_count != null && (studio.subscribed || 0) < studio.box_scene_count;
+        });
+        if (behindRows.length) {
+          body.push(
+            h(
+              "div",
+              { key: "import-hint", className: "sm-small sm-muted mt-2" },
+              "Some studios show fewer imported scenes than their StashDB catalog - raise " +
+                "\"Max scenes per studio per sync\" (0 = no limit) or clear \"Only scenes released after\", then re-run the sync."
+            )
+          );
+        }
       }
       body.push(
         h(
