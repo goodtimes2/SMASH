@@ -1,8 +1,8 @@
-name: Security checks
+name: CodeQL
 
-# Secret scanning (gitleaks) and static analysis (CodeQL) on every push and
-# pull request, plus a weekly full scan. Findings show up under the repo's
-# Security tab.
+# GitHub's own static analysis, using the first-party github/codeql-action.
+# Secret scanning and push protection are native repo features (on by default
+# for public repos) and need no workflow - see the repo's Security tab.
 
 on:
   push:
@@ -17,19 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  secrets:
-    name: Secret scan (gitleaks)
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
-    - uses: gitleaks/gitleaks-action@v3
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  codeql:
-    name: CodeQL (${{ matrix.language }})
+  analyze:
+    name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
     permissions:
       security-events: write
