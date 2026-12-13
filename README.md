@@ -24,8 +24,7 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   account, and their Watch links open the member area automatically.
 - **Coverage reports and missing-download exports.**
   See how much of each subscription you have locally and export the missing
-  list (JSON/CSV/TXT) from the page - or have the task write files for an
-  external downloader to poll.
+  list (JSON/CSV/TXT) from the page.
 - **Kind to StashDB.**
   Incremental syncs, following the [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
 
