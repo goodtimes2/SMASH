@@ -200,6 +200,7 @@ def rank_scene_urls(
     urls: Sequence[str],
     studio_urls: Sequence[str],
     rules: Sequence[Dict[str, Any]],
+    member_host: Optional[str] = None,
 ) -> List[str]:
     """Order a scene's URLs for the external launcher.
 
@@ -207,8 +208,16 @@ def rank_scene_urls(
     scene's own studio domain, then any other URL; metadata aggregator URLs
     (theporndb/data18/iafd) rank last. The first URL is what the "Stream
     on ..." badge and the scene-page watch button open.
+
+    When ``member_host`` is set (an account with a member-area host whose
+    entry is flagged "via member"), URLs on the studio's own domains are
+    also rewritten to that host - so the watch link opens the member area
+    of the bundle the site is included in. The original URL stays in the
+    list below it as an alternate.
     """
     studio_hosts = [host for host in (_host_of(u) for u in studio_urls) if host]
+    member = (member_host or "").strip() or None
+    member_bare = member.lower()[4:] if member and member.lower().startswith("www.") else (member.lower() if member else None)
     scores: Dict[str, int] = {}
     order: List[str] = []
 
@@ -229,6 +238,10 @@ def rank_scene_urls(
         if rewritten and rewritten != url:
             remember(rewritten, 100)
         host = _host_of(url)
+        if member and host and _host_matches(host, studio_hosts):
+            if not (host == member_bare or host.endswith("." + member_bare)):
+                member_url = urlunparse(urlparse(url)._replace(netloc=member))
+                remember(member_url, 100)
         if _host_matches(host, studio_hosts):
             score = 50
         elif _host_matches(host, METADATA_URL_HOSTS):
@@ -1681,6 +1694,8 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "parent_name": (entry.get("parent_name") or "").strip() or None,
                     "excluded_box_ids": excluded,
                     "child_count": len(entry.get("children") or []),
+                    "via_member": bool(entry.get("via_member")),
+                    "member_host": str(account.get("member_host") or "").strip() or None,
                 }
             )
     return targets
@@ -1710,6 +1725,9 @@ class SyncEngine:
         self._studio_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
         self._performer_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
         self._cover_cache: Dict[str, Optional[str]] = {}
+        # Member-area host of the target currently being processed (set in
+        # run_target when the entry is flagged "via member").
+        self._active_member_host: Optional[str] = None
 
         # Incremental sync state: per-target StashDB watermarks + the last
         # saved report (used to seed watermarks after an upgrade).
@@ -1940,7 +1958,10 @@ class SyncEngine:
         if box_scene.get("date"):
             payload["date"] = box_scene["date"]
         ranked_urls = rank_scene_urls(
-            box_scene["urls"], box_scene.get("studio_urls") or [], self.options.url_rewrites
+            box_scene["urls"],
+            box_scene.get("studio_urls") or [],
+            self.options.url_rewrites,
+            member_host=self._active_member_host,
         )
         if ranked_urls:
             payload["urls"] = ranked_urls
@@ -1988,6 +2009,7 @@ class SyncEngine:
             current_urls + list(box_scene["urls"]),
             box_scene.get("studio_urls") or [],
             self.options.url_rewrites,
+            member_host=self._active_member_host,
         )
         if ranked_urls != current_urls:
             patch["urls"] = ranked_urls
@@ -2240,6 +2262,13 @@ class SyncEngine:
             "unchanged": 0,
             "errors": 0,
         }
+
+        # Route this target's watch links through the account's member area
+        # when the entry is flagged "via member" (addon sites included in the
+        # subscription).
+        self._active_member_host = (
+            target.get("member_host") if target.get("via_member") else None
+        )
 
         # Ensure the target studio itself exists locally (so its page shows up
         # and children can link to it).

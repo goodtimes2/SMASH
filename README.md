@@ -100,9 +100,10 @@ also a **Subscriptions** link in the top navigation).
      unchecked. The hidden state is remembered in your browser. While a
      network toggle is ON all of its sub-studios are included; uncheck any
      to leave it out.
-   - **+ Add sub-site** on a network row searches StashDB for that network's
-     sub-sites and adds the chosen one to the grid (enabled), for when a
-     sub-site is missing from the prefetched list.
+   - **+ Add site** on a network row searches StashDB: sub-studios of the
+     network join its grid; other studios and networks (for example an
+     addon like Mofos included in your bundle) are added as their own entry
+     in the same account, with **Add as studio** / **Add as network**.
 3. Use **Local Stash studios** to add a studio you already have locally - the
    plugin reuses its existing StashDB link (no duplicates).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
@@ -173,10 +174,20 @@ a full retry next run).
 ### Optional: route addon networks through your bundle
 
 If your subscription includes addon networks (extra sites served from your
-main site's member area), use **Stream URL rewrites** (plugin page or
-Settings → Plugins → SMASH) so the Watch buttons open the member area
-instead of the tour/login side. Each rule maps a site's canonical URLs onto
-its member-area form:
+main site's member area), two ways to make the Watch buttons open the member
+area instead of the tour/login side:
+
+**The easy way (per account):** set **Member area host** on the account
+(e.g. `site-ma.brazzers.com`) and click **via member** on each entry the
+subscription includes through that member area. The sync then rewrites
+those sites' URLs to the member host automatically (the original URL stays
+below as an alternate link). Entries added with **+ Add site** are flagged
+automatically.
+
+**The precise way (JSON):** use **Stream URL rewrites** for edge cases
+(custom paths, query parameters, multiple hosts). These rules take
+precedence over the member host. Each rule maps a site's canonical URLs
+onto its member-area form:
 
 ```json
 [

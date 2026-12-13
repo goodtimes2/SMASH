@@ -1876,13 +1876,15 @@
     }
   }
 
-  /* Inline "add sub-site" search for one network entry. Searches StashDB and
-     keeps only studios whose parent is this network. */
+  /* Inline "add site" search for a network entry: matching sub-studios join
+     the grid; other studios/networks are added as their own entry in the
+     account (an addon of the subscription). */
   function AddSubSitePanel(props) {
     var entry = props.entry;
     var boxInfo = props.boxInfo;
     var existingChildIds = props.existingChildIds || {};
     var onAdd = props.onAdd;
+    var onAddSite = props.onAddSite;
 
     var termState = useState("");
     var term = termState[0];
@@ -1978,15 +1980,15 @@
           h(
             "div",
             { key: "others-label", className: "sm-small sm-muted sm-addsite-others-label" },
-            "Found on StashDB, but not sub-sites of " + entry.name + ":"
+            "Other studios & networks (added to this account):"
           )
         );
         results.others.forEach(function (studio, index) {
           var meta = studio.parentName
-            ? "part of " + studio.parentName + " \u00b7 not a sub-site of " + entry.name
+            ? "part of " + studio.parentName + " \u00b7 separate from " + entry.name
             : studio.subStudioCount > 0
-            ? "network \u00b7 not a sub-site of " + entry.name
-            : "not a sub-site of " + entry.name;
+            ? "network \u00b7 separate from " + entry.name
+            : "separate from " + entry.name;
           rows.push(
             h(
               "div",
@@ -1997,7 +1999,40 @@
                 h("div", { className: "sm-result-name" }, studio.name),
                 h("div", { className: "sm-small sm-muted" }, meta)
               ),
-              h("span", { className: "sm-small sm-muted" }, "Use Search StashDB below")
+              h(
+                "span",
+                { className: "sm-addsite-actions" },
+                h(
+                  Button,
+                  {
+                    size: "sm",
+                    variant: "primary",
+                    className: "sm-small",
+                    onClick: function () {
+                      if (onAddSite) {
+                        onAddSite(studio, false);
+                      }
+                      setAdded(studio.name + " to this account");
+                    },
+                  },
+                  "Add as studio"
+                ),
+                h(
+                  Button,
+                  {
+                    size: "sm",
+                    variant: "secondary",
+                    className: "sm-small",
+                    onClick: function () {
+                      if (onAddSite) {
+                        onAddSite(studio, true);
+                      }
+                      setAdded(studio.name + " to this account");
+                    },
+                  },
+                  "Add as network"
+                )
+              )
             )
           );
         });
@@ -2013,7 +2048,7 @@
         h(Form.Control, {
           type: "text",
           className: "sm-small sm-grow",
-          placeholder: "Search sub-sites of " + entry.name + "\u2026",
+          placeholder: "Search StashDB to add\u2026",
           value: term,
           onChange: function (event) {
             setTerm(event.target.value);
@@ -2036,7 +2071,9 @@
       h(
         "div",
         { className: "sm-small sm-muted" },
-        "This box adds sub-sites of " + entry.name + " to the grid below. To add a different studio or a whole network, use \"Search StashDB\" at the bottom of this account."
+        "Sub-studios of " +
+          entry.name +
+          " join the grid below. Other studios and networks are added as their own entry in this account - routed via your member area when one is set."
       )
     );
   }
@@ -2051,6 +2088,7 @@
     var onAddEntry = props.onAddEntry;
     var onSetChildren = props.onSetChildren;
     var onAddSubSite = props.onAddSubSite;
+    var onPatchEntry = props.onPatchEntry;
 
     var entries = account.studios || [];
     var status = accountStatus(account);
@@ -2177,6 +2215,30 @@
       return !parentId || !parentBoxIds[parentId];
     });
 
+    /* Add a studio/network from the panel's "other results" as its own entry
+       in this account, flagged via-member (an addon of this subscription). */
+    function addAccountSite(studio, asNetwork) {
+      if (!onAddEntry || !studio || !studio.boxId) {
+        return;
+      }
+      var base = {
+        box_id: String(studio.boxId),
+        name: studio.name,
+        kind: asNetwork ? "parent" : studio.parentId ? "child" : "parent",
+        parent_box_id: studio.parentId || null,
+        parent_name: studio.parentName || null,
+        enabled: true,
+        via_member: true,
+      };
+      if (!asNetwork) {
+        onAddEntry(account.id, base);
+        return;
+      }
+      fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, studio.boxId).then(function (children) {
+        onAddEntry(account.id, Object.assign({}, base, { children: children }));
+      });
+    }
+
     var rows = visibleEntries.map(function (entry) {
       var isNetwork = entry.kind === "parent";
       var children = isNetwork && Array.isArray(entry.children) ? entry.children : [];
@@ -2254,6 +2316,25 @@
                 children.length + (children.length === 1 ? " sub-studio" : " sub-studios") + " \u00b7 " + enabledCount + " enabled"
               )
             : null,
+          account.member_host
+            ? h(
+                Button,
+                {
+                  variant: entry.via_member ? "primary" : "secondary",
+                  size: "sm",
+                  className: "sm-small sm-via-member",
+                  title: entry.via_member
+                    ? "Watch links for this site open " + account.member_host + " - click to turn routing off"
+                    : "Click to route this site's Watch links through " + account.member_host,
+                  onClick: function () {
+                    if (onPatchEntry) {
+                      onPatchEntry(account.id, entry.box_id, { via_member: !entry.via_member });
+                    }
+                  },
+                },
+                entry.via_member ? "via " + account.member_host : "via member"
+              )
+            : null,
           h("span", { className: "sm-grow" }),
           isNetwork
             ? h(
@@ -2262,12 +2343,12 @@
                   variant: "primary",
                   size: "sm",
                   className: "sm-small",
-                  title: "Search StashDB and add another sub-site to this network",
+                  title: "Search StashDB and add a sub-studio or another site to this subscription",
                   onClick: function () {
                     toggleAddOpen(entry.box_id);
                   },
                 },
-                addOpen[String(entry.box_id)] ? "Close" : "+ Add sub-site"
+                addOpen[String(entry.box_id)] ? "Close" : "+ Add site"
               )
             : null,
           isNetwork && children.length
@@ -2307,6 +2388,9 @@
                 if (onAddSubSite) {
                   onAddSubSite(account.id, entry, studio);
                 }
+              },
+              onAddSite: function (studio, asNetwork) {
+                addAccountSite(studio, asNetwork);
               },
             })
           : null,
@@ -2536,6 +2620,29 @@
               },
             })
           : null
+      ),
+      h(
+        "div",
+        { className: "sm-account-lifecycle" },
+        h(
+          "span",
+          {
+            className: "sm-small sm-muted",
+            title:
+              "Sites flagged 'via member' open their Watch links on this host - the member area of the bundle they are included in",
+          },
+          "Member area host"
+        ),
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "18rem" },
+          placeholder: "e.g. site-ma.brazzers.com",
+          value: account.member_host || "",
+          onChange: function (event) {
+            onPatch(account.id, { member_host: event.target.value });
+          },
+        })
       ),
       status.status === "expired" ? h(RenewPanel, { account: account, boxInfo: boxInfo, status: status }) : null,
       h("div", { className: "sm-entries" }, rows.length ? rows : h("div", { className: "sm-muted sm-small" }, "No studios yet - add one below.")),
@@ -3381,6 +3488,24 @@
       persistState(next);
     }
 
+    /* Patch one entry in an account (e.g. the via-member flag). */
+    function patchEntry(accountId, boxId, patch) {
+      var next = JSON.parse(JSON.stringify(pluginState));
+      var target = next.accounts.find(function (account) {
+        return account.id === accountId;
+      });
+      if (!target) {
+        return;
+      }
+      target.studios = (target.studios || []).map(function (entry) {
+        if (String(entry.box_id) === String(boxId)) {
+          return Object.assign({}, entry, patch);
+        }
+        return entry;
+      });
+      persistState(next);
+    }
+
     /* Bulk enable/disable for a network's sub-studios (All/None buttons).
        Which entries are needed depends on the network toggle: with the
        network ON, overrides only matter for excluded (disabled) children;
@@ -3627,6 +3752,7 @@
               onToggleEntry: toggleEntry,
               onSetChildren: setEntryChildren,
               onAddSubSite: addSubSite,
+              onPatchEntry: patchEntry,
             });
           }),
           h(
