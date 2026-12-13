@@ -8,9 +8,17 @@
  *   - a "Watch on <Studio>" overlay on the scene page player area for
  *     fileless scenes (opening the official scene URL in a new tab),
  *   - an "Open on Site" button next to the scene actions when a local file
- *     exists, and
+ *     exists,
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
- *     wall down to the subscription tag.
+ *     wall down to the subscription tag, plus a "Missing downloads" toggle
+ *     for subscribed scenes without a local file,
+ *   - expiry-aware treatments: stream-only scenes of expired accounts get a
+ *     locked badge / renew overlay, and the nav link shows a dot when a
+ *     subscription is expired or expiring,
+ *   - manager-page coverage reports (downloaded vs subscribed) with
+ *     browser exports of the missing-scene list, and
+ *   - "Worth it?" stats for prospective subscriptions: StashDB catalog size,
+ *     recent release pace, local coverage and an approximate missing count.
  *
  * No JSX / bundler required: React.createElement only.
  */
@@ -66,8 +74,12 @@
   var PLUGIN_ROUTE_ALIAS = "/plugin/smash";
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
   var TASK_RECONCILE = "Apply Subscription Tags";
+  var TASK_EXPORT = "Export Coverage & Missing List";
 
   var DEFAULT_TAG_NAME = "Subscribed";
+  var DEFAULT_MISSING_TAG = "Missing";
+  var DEFAULT_LOCKED_TAG = "Locked";
+  var DEFAULT_REMIND_DAYS = 14;
   var DEFAULT_MAX_SCENES = 25;
   var DEFAULT_ENDPOINT = "https://stashdb.org/graphql";
 
@@ -108,6 +120,19 @@
     "query SM_FindLocalStudios($term: String!) { findStudios(filter: { q: $term, per_page: 25, sort: \"name\", direction: ASC }) { count studios { id name parent_studio { id name } stash_ids { endpoint stash_id } } } }"
   );
 
+  var FIND_STUDIO_BY_STASH_ID_DOC = gql(
+    "query SM_FindStudioByStashId($endpoint: String!, $stash_id: String!) { findStudios(studio_filter: { stash_ids_endpoint: { endpoint: $endpoint, stash_ids: [$stash_id], modifier: EQUALS } }, filter: { per_page: 1 }) { studios { id name } } }"
+  );
+
+  var LOCAL_SCENE_COUNT_DOC = gql(
+    "query SM_LocalSceneCount($scene_filter: SceneFilterType) { findScenes(scene_filter: $scene_filter, filter: { per_page: 1 }) { count } }"
+  );
+
+  /* Subscribed scenes (with file info) for the browser-side missing export. */
+  var SUBSCRIBED_SCENES_DOC = gql(
+    "query SM_SubscribedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date play_count urls files { id } studio { id name } } } }"
+  );
+
   var SCRAPE_STUDIO_DOC = gql(
     "query SM_ScrapeStudio($source: ScraperSourceInput!, $input: ScrapeSingleStudioInput!) { scrapeSingleStudio(source: $source, input: $input) { name remote_site_id parent { name remote_site_id } } }"
   );
@@ -123,6 +148,14 @@
     "query SM_BoxSubStudios($id: ID!, $page: Int!, $per_page: Int!) { findStudio(id: $id) { sub_studios(input: { page: $page, per_page: $per_page }) { count studios { id name } } } }";
   var BOX_SUB_STUDIOS_LEGACY =
     "query SM_BoxSubStudiosLegacy($id: ID!) { findStudio(id: $id) { child_studios { id name } } }";
+
+  /* Worth-it stats: scene counts / latest release for a studio or network. */
+  var BOX_SCENE_COUNT_DOC =
+    "query SM_BoxSceneCount($input: SceneQueryInput!) { queryScenes(input: $input) { count } }";
+  var BOX_LATEST_SCENE_V1 =
+    "query SM_BoxLatestScene($input: SceneQueryInput!) { queryScenes(input: $input) { scenes { date release_date } } }";
+  var BOX_LATEST_SCENE_V2 =
+    "query SM_BoxLatestScene($input: SceneQueryInput!) { queryScenes(input: $input) { scenes { date } } }";
 
   /* ------------------------------------------------------- settings/state -- */
 
@@ -209,12 +242,219 @@
     return isNaN(parsed) ? fallback : parsed;
   }
 
-  function settingsTagName(settings) {
-    var name = settings && settings.subscribed_tag_name;
+  function settingsNamedTag(settings, key, fallback) {
+    var name = settings && settings[key];
     if (typeof name === "string" && name.trim()) {
       return name.trim();
     }
-    return DEFAULT_TAG_NAME;
+    return fallback;
+  }
+
+  function settingsTagName(settings) {
+    return settingsNamedTag(settings, "subscribed_tag_name", DEFAULT_TAG_NAME);
+  }
+
+  function settingsMissingTagName(settings) {
+    return settingsNamedTag(settings, "missing_tag_name", DEFAULT_MISSING_TAG);
+  }
+
+  function settingsLockedTagName(settings) {
+    return settingsNamedTag(settings, "locked_tag_name", DEFAULT_LOCKED_TAG);
+  }
+
+  /* ------------------------------------------------- expiry / lifecycle -- */
+
+  function parseDateOnly(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+      return null;
+    }
+    var parts = value.trim().split("-");
+    var y = parseInt(parts[0], 10);
+    var m = parseInt(parts[1], 10);
+    var d = parseInt(parts[2], 10);
+    var date = new Date(Date.UTC(y, m - 1, d));
+    if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) {
+      return null;
+    }
+    return date;
+  }
+
+  /* Mirrors account_status() in smash.py (local-time end-of-day semantics). */
+  function accountStatus(account) {
+    account = account || {};
+    var remind = toInt(account.remind_days, DEFAULT_REMIND_DAYS);
+    if (remind < 0) {
+      remind = DEFAULT_REMIND_DAYS;
+    }
+    var expires = parseDateOnly(account.expires_at);
+    var status = {
+      expires_at: expires ? account.expires_at.trim() : null,
+      renew_url: typeof account.renew_url === "string" && account.renew_url.trim() ? account.renew_url.trim() : null,
+      remind_days: remind,
+      days_left: null,
+      status: "lifetime",
+    };
+    if (expires) {
+      var now = new Date();
+      var todayUTC = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      var daysLeft = Math.round((expires.getTime() - todayUTC) / 86400000);
+      status.days_left = daysLeft;
+      if (daysLeft < 0) {
+        status.status = "expired";
+      } else if (daysLeft <= remind) {
+        status.status = "expiring";
+      } else {
+        status.status = "active";
+      }
+    }
+    return status;
+  }
+
+  function daysWord(count) {
+    return count + (count === 1 ? " day" : " days");
+  }
+
+  function statusLabel(status) {
+    if (!status || status.status === "lifetime") {
+      return "Lifetime";
+    }
+    if (status.status === "expired") {
+      return "Expired " + daysWord(-status.days_left) + " ago";
+    }
+    if (status.status === "expiring") {
+      return status.days_left === 0 ? "Expires today" : "Expires in " + daysWord(status.days_left);
+    }
+    return "Active" + (status.days_left != null ? " \u00b7 " + daysWord(status.days_left) + " left" : "");
+  }
+
+  function statusRank(status) {
+    return status === "expired" ? 0 : status === "expiring" ? 1 : status === "active" ? 2 : 3;
+  }
+
+  function statusChipClass(status) {
+    return (
+      "sm-chip sm-chip-" +
+      (status === "expired" ? "expired" : status === "expiring" ? "expiring" : status === "active" ? "active" : "lifetime")
+    );
+  }
+
+  /* YYYY-MM-DD `months` from today, clamping month-end overflow. */
+  function expiryFromNow(months) {
+    var now = new Date();
+    var target = new Date(now.getFullYear(), now.getMonth() + months, now.getDate());
+    if (target.getDate() !== now.getDate()) {
+      target = new Date(now.getFullYear(), now.getMonth() + months + 1, 0);
+    }
+    var m = target.getMonth() + 1;
+    var d = target.getDate();
+    return target.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (d < 10 ? "0" : "") + d;
+  }
+
+  /* First match wins: which subscription covers a scene's studio, and is it
+     still active? Derived live from the studio map + account state so badge
+     treatments update without a task run. */
+  function sceneAccessInfo(scene, shared) {
+    if (!scene || !shared || !shared.studioMap) {
+      return null;
+    }
+    var studio = scene.studio || {};
+    if (studio.id == null) {
+      return null;
+    }
+    var accountIds = shared.studioMap[String(studio.id)];
+    if (!accountIds || !accountIds.length) {
+      return null;
+    }
+    var accounts = [];
+    accountIds.forEach(function (id) {
+      var account = (shared.state.accounts || []).find(function (candidate) {
+        return candidate.id === id;
+      });
+      if (account && account.enabled !== false) {
+        accounts.push(account);
+      }
+    });
+    if (!accounts.length) {
+      return null;
+    }
+    var best = null;
+    accounts.forEach(function (account) {
+      var status = accountStatus(account);
+      if (!best || statusRank(status.status) > statusRank(best.status.status)) {
+        best = { account: account, status: status };
+      }
+    });
+    return best;
+  }
+
+  /* --------------------------------------------------------- shared data -- */
+
+  var sharedDataCache = { promise: null, value: null };
+
+  function parseStudioMap(raw) {
+    if (raw && typeof raw === "object") {
+      return raw;
+    }
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed;
+        }
+      } catch (e) {
+        /* ignore - treated as empty */
+      }
+    }
+    return {};
+  }
+
+  function loadSharedData() {
+    if (!sharedDataCache.promise) {
+      sharedDataCache.promise = readConfiguration()
+        .then(function (configuration) {
+          var loadedSettings = extractSettings(configuration);
+          var parsed = parseState(loadedSettings.state);
+          var value = {
+            settings: loadedSettings,
+            state: parsed || emptyState(),
+            studioMap: parseStudioMap(loadedSettings.studio_map),
+          };
+          sharedDataCache.value = value;
+          return value;
+        })
+        .catch(function () {
+          sharedDataCache.promise = null;
+          return null;
+        });
+    }
+    return sharedDataCache.promise;
+  }
+
+  function refreshSharedData() {
+    sharedDataCache.promise = null;
+    sharedDataCache.value = null;
+  }
+
+  function useSharedData() {
+    var stateTuple = useState(sharedDataCache.value);
+    var value = stateTuple[0];
+    var setValue = stateTuple[1];
+    useEffect(function () {
+      var cancelled = false;
+      if (sharedDataCache.value) {
+        setValue(sharedDataCache.value);
+        return;
+      }
+      loadSharedData().then(function (data) {
+        if (!cancelled && data) {
+          setValue(data);
+        }
+      });
+      return function () {
+        cancelled = true;
+      };
+    }, []);
+    return value;
   }
 
   /* Resolve endpoint/API key the same way the backend task does. */
@@ -462,22 +702,18 @@
 
   /* ------------------------------------------------ subscribed tag lookup -- */
 
-  function useSubscribedTag() {
+  function useTagByName(name) {
     var tagState = useState(null);
     var tag = tagState[0];
     var setTag = tagState[1];
     useEffect(function () {
       var cancelled = false;
-      readConfiguration()
-        .then(function (configuration) {
-          var settings = extractSettings(configuration);
-          var name = settingsTagName(settings);
-          return getClient().query({
-            query: FIND_TAG_DOC,
-            variables: { name: name },
-            fetchPolicy: "network-only",
-          });
-        })
+      if (!name) {
+        setTag(null);
+        return;
+      }
+      getClient()
+        .query({ query: FIND_TAG_DOC, variables: { name: name }, fetchPolicy: "network-only" })
         .then(function (result) {
           if (cancelled) {
             return;
@@ -493,21 +729,53 @@
       return function () {
         cancelled = true;
       };
-    }, []);
+    }, [name]);
     return tag;
+  }
+
+  function useSubscribedTag() {
+    var shared = useSharedData();
+    var name = shared ? settingsTagName(shared.settings) : null;
+    return useTagByName(name);
   }
 
   /* ------------------------------------------------------- scene patches -- */
 
-  /* Badge on scene cards: "Stream on <Studio>" for fileless scenes with URLs. */
+  /* Badge on scene cards: "Stream on <Studio>" for fileless scenes with URLs.
+     Stream-only scenes of expired accounts switch to a locked "renew" badge. */
   function SceneStreamBadge(props) {
     var scene = props.scene;
+    var shared = useSharedData();
     if (!scene || sceneHasFiles(scene)) {
       return null;
     }
     var urls = sceneUrls(scene);
     if (!urls.length) {
       return null;
+    }
+    var access = sceneAccessInfo(scene, shared);
+    if (access && access.status.status === "expired") {
+      var renewUrl = access.status.renew_url || urls[0];
+      var accountName = access.account.name || studioLabel(scene);
+      var expiredLabel = "Subscription expired";
+      if (access.status.expires_at) {
+        expiredLabel += " on " + access.status.expires_at;
+      }
+      return h(
+        "button",
+        {
+          type: "button",
+          className: "sm-stream-badge sm-badge-expired",
+          title: expiredLabel + " - click to renew " + accountName + " (" + renewUrl + ")",
+          onClick: function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+            openExternalUrl(renewUrl);
+          },
+        },
+        "\ud83d\udd12 Expired \u00b7 " + accountName,
+        h("span", { className: "sm-arrow" }, "\u2197")
+      );
     }
     var label = "Stream on " + studioLabel(scene);
     return h(
@@ -530,28 +798,46 @@
   /* Overlay shown in place of the missing player on the scene page. */
   function WatchPanel(props) {
     var scene = props.scene;
+    var shared = useSharedData();
     var urls = sceneUrls(scene);
     var primary = urls[0];
     var background = scene.paths && scene.paths.screenshot ? scene.paths.screenshot : null;
     var style = { backgroundImage: "linear-gradient(rgba(10,10,12,0.22), rgba(10,10,12,0.55))" + (background ? ", url(\"" + background + "\")" : "") };
+    var access = sceneAccessInfo(scene, shared);
+    var expired = access && access.status.status === "expired";
+    var accountName = expired ? access.account.name || studioLabel(scene) : null;
+    var renewUrl = expired ? access.status.renew_url || primary : primary;
     return h(
       "div",
-      { className: "sm-watch-panel" + (props.inline ? " inline" : ""), style: style },
+      { className: "sm-watch-panel" + (props.inline ? " inline" : "") + (expired ? " sm-watch-panel-expired" : ""), style: style },
       h(
         "div",
         { className: "sm-watch-panel-inner" },
-        h("div", { className: "sm-watch-kicker" }, "No local file attached - streaming from your subscription"),
+        expired
+          ? h("div", { className: "sm-watch-kicker" }, "Subscription expired - payment required to stream")
+          : h("div", { className: "sm-watch-kicker" }, "No local file attached - streaming from your subscription"),
         h("h4", { className: "sm-watch-title" }, scene.title || "Untitled scene"),
+        expired
+          ? h(
+              "div",
+              { className: "sm-expired-note" },
+              "\ud83d\udd12 " + accountName + " expired" + (access.status.expires_at ? " on " + access.status.expires_at : "") + ". Downloaded scenes stay playable - this one has no local file."
+            )
+          : null,
         h(
           "button",
           {
             type: "button",
             className: "btn sm-watch-button",
             onClick: function () {
-              openWatchLink(scene, primary);
+              if (expired) {
+                openExternalUrl(renewUrl);
+              } else {
+                openWatchLink(scene, primary);
+              }
             },
           },
-          "Watch on " + studioLabel(scene),
+          expired ? "Renew on " + accountName : "Watch on " + studioLabel(scene),
           h("span", { className: "sm-arrow" }, " \u2197")
         ),
         urls.length > 1
@@ -682,21 +968,82 @@
     return ReactDOM.createPortal(button, target);
   }
 
+  /* Same pattern for the "Missing" tag: subscribed scenes without a local
+     file (reconciled by the tag task). */
+  function MissingDownloadsToggle() {
+    var shared = useSharedData();
+    var missingName = shared ? settingsMissingTagName(shared.settings) : null;
+    var tag = useTagByName(missingName);
+    var target = usePortalTarget(".filtered-list-toolbar", []);
+    var history = Router.useHistory();
+    var location = Router.useLocation();
+
+    if (!target) {
+      return null;
+    }
+
+    var targetUrl = tag ? NavUtils.makeTagScenesUrl({ id: tag.id, name: tag.name }) : null;
+    var isActive = !!targetUrl && location.pathname + location.search === targetUrl;
+
+    var button = h(
+      Button,
+      {
+        variant: isActive ? "primary" : "secondary",
+        className: "sm-subscribed-toggle sm-toolbar-btn",
+        disabled: !tag,
+        title: tag
+          ? 'Show only subscribed scenes without a local file ("' + tag.name + '" tag) - run the tag task on the SMASH page to refresh it'
+          : 'The "' + DEFAULT_MISSING_TAG + '" tag does not exist yet - run the tag task on the SMASH page',
+        onClick: function () {
+          if (targetUrl) {
+            history.push(targetUrl);
+          }
+        },
+      },
+      "Missing downloads"
+    );
+
+    return ReactDOM.createPortal(button, target);
+  }
+
   /* ------------------------------------------------------------ nav link -- */
+
+  /* Nav link with a dot when a subscription is expired (red) or expiring
+     soon (amber). Derived live from the account state. */
+  function NavSubscriptionsLink() {
+    var shared = useSharedData();
+    var expired = 0;
+    var expiring = 0;
+    if (shared) {
+      (shared.state.accounts || []).forEach(function (account) {
+        if (account.enabled === false) {
+          return;
+        }
+        var status = accountStatus(account);
+        if (status.status === "expired") {
+          expired += 1;
+        } else if (status.status === "expiring") {
+          expiring += 1;
+        }
+      });
+    }
+    var dot = expired
+      ? h("span", { className: "sm-nav-dot danger", title: expired + " expired subscription(s)" }, String(expired))
+      : expiring
+      ? h("span", { className: "sm-nav-dot warn", title: expiring + " subscription(s) expiring soon" }, String(expiring))
+      : null;
+    var NavLink = Router.NavLink;
+    return h(
+      NavLink,
+      { to: PLUGIN_ROUTE, className: "nav-link sm-nav-link", title: "StashDB subscription manager" },
+      "Subscriptions",
+      dot
+    );
+  }
 
   function patchMainNav() {
     api.patch.after("MainNavBar.MenuItems", function () {
-      var NavLink = Router.NavLink;
-      return h(
-        Fragment,
-        null,
-        patchResult(arguments),
-        h(
-          NavLink,
-          { to: PLUGIN_ROUTE, className: "nav-link sm-nav-link", title: "StashDB subscription manager" },
-          "Subscriptions"
-        )
-      );
+      return h(Fragment, null, patchResult(arguments), h(NavSubscriptionsLink, null));
     });
   }
 
@@ -775,6 +1122,36 @@
             placeholder: DEFAULT_TAG_NAME,
             onChange: function (event) {
               onOptionChange({ subscribed_tag_name: event.target.value });
+            },
+          })
+        ),
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Missing download tag",
+          h(Form.Control, {
+            type: "text",
+            className: "sm-small",
+            style: { maxWidth: "11rem" },
+            value: settings.missing_tag_name || "",
+            placeholder: DEFAULT_MISSING_TAG,
+            onChange: function (event) {
+              onOptionChange({ missing_tag_name: event.target.value });
+            },
+          })
+        ),
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Locked tag",
+          h(Form.Control, {
+            type: "text",
+            className: "sm-small",
+            style: { maxWidth: "11rem" },
+            value: settings.locked_tag_name || "",
+            placeholder: DEFAULT_LOCKED_TAG,
+            onChange: function (event) {
+              onOptionChange({ locked_tag_name: event.target.value });
             },
           })
         ),
@@ -868,6 +1245,25 @@
           onOptionChange({ stream_url_rewrites: event.target.value });
         },
       }),
+      h(
+        "div",
+        { className: "sm-row sm-small sm-muted" },
+        "Export directory (server-side) - the export task writes smash-missing.json/.csv/.txt there for external downloaders. Leave empty to disable:"
+      ),
+      h(
+        "div",
+        { className: "sm-row" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "26rem" },
+          placeholder: "e.g. /root/.stash/smash-exports",
+          value: settings.export_path || "",
+          onChange: function (event) {
+            onOptionChange({ export_path: event.target.value });
+          },
+        })
+      ),
       report
         ? h(
             "div",
@@ -1165,6 +1561,252 @@
     );
   }
 
+  /* ---------------------------------------------------- worth-it stats -- */
+
+  function daysAgoIso(days) {
+    var d = new Date();
+    d.setDate(d.getDate() - days);
+    var m = d.getMonth() + 1;
+    var day = d.getDate();
+    return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
+  }
+
+  function formatCount(value) {
+    if (value == null) {
+      return "?";
+    }
+    return Number(value).toLocaleString();
+  }
+
+  /*
+   * "Worth it?" stats for a studio/network: StashDB catalog size, release
+   * pace, local coverage and an approximate missing count. Count queries run
+   * on demand (2-4 per lookup) so the StashDB rate limit stays happy.
+   */
+  function WorthItStats(props) {
+    var boxInfo = props.boxInfo;
+    var boxId = props.boxId;
+    var kind = props.kind === "network" ? "network" : "studio";
+    var sinceDate = props.sinceDate || null;
+
+    var dataState = useState(null);
+    var data = dataState[0];
+    var setData = dataState[1];
+
+    useEffect(function () {
+      var cancelled = false;
+      if (!boxId || !boxInfo || !boxInfo.endpoint) {
+        return;
+      }
+      setData({ loading: true });
+
+      var inputBase =
+        kind === "network"
+          ? { parentStudio: String(boxId) }
+          : { studios: { value: [String(boxId)], modifier: "EQUALS" } };
+
+      function countFor(extra) {
+        var input = Object.assign({ page: 1, per_page: 1, direction: "DESC", sort: "DATE" }, inputBase, extra || {});
+        return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_SCENE_COUNT_DOC, { input: input }).then(
+          function (result) {
+            return (result.queryScenes && result.queryScenes.count) || 0;
+          }
+        );
+      }
+
+      function latestRelease() {
+        var input = Object.assign({ page: 1, per_page: 1, direction: "DESC", sort: "DATE" }, inputBase);
+        return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_LATEST_SCENE_V1, { input: input })
+          .catch(function () {
+            return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_LATEST_SCENE_V2, { input: input });
+          })
+          .then(function (result) {
+            var scenes = (result.queryScenes && result.queryScenes.scenes) || [];
+            if (!scenes.length) {
+              return null;
+            }
+            return scenes[0].release_date || scenes[0].date || null;
+          })
+          .catch(function () {
+            return null;
+          });
+      }
+
+      function resolveLocalStats() {
+        return getClient()
+          .query({
+            query: FIND_STUDIO_BY_STASH_ID_DOC,
+            variables: { endpoint: boxInfo.endpoint, stash_id: String(boxId) },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            var studios = (result.data && result.data.findStudios && result.data.findStudios.studios) || [];
+            if (!studios.length) {
+              return { studioId: null, sceneCount: 0 };
+            }
+            return getClient()
+              .query({
+                query: LOCAL_SCENE_COUNT_DOC,
+                variables: {
+                  scene_filter: { studios: { value: [studios[0].id], modifier: "INCLUDES", depth: -1 } },
+                },
+                fetchPolicy: "network-only",
+              })
+              .then(function (countResult) {
+                var count = (countResult.data && countResult.data.findScenes && countResult.data.findScenes.count) || 0;
+                return { studioId: studios[0].id, sceneCount: count };
+              });
+          })
+          .catch(function () {
+            return { studioId: null, sceneCount: null };
+          });
+      }
+
+      var promises = [
+        countFor(),
+        countFor({ date: { value: daysAgoIso(30), modifier: "GREATER_THAN" } }),
+        latestRelease(),
+        sinceDate ? countFor({ date: { value: sinceDate, modifier: "GREATER_THAN" } }) : Promise.resolve(null),
+        resolveLocalStats(),
+      ];
+
+      Promise.all(promises)
+        .then(function (values) {
+          if (cancelled) {
+            return;
+          }
+          setData({
+            loading: false,
+            boxTotal: values[0],
+            boxRecent30: values[1],
+            latest: values[2],
+            addedSince: values[3],
+            local: values[4],
+          });
+        })
+        .catch(function (err) {
+          if (!cancelled) {
+            setData({ loading: false, error: String(err && err.message ? err.message : err) });
+          }
+        });
+
+      return function () {
+        cancelled = true;
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [boxId, kind, sinceDate]);
+
+    if (!data || data.loading) {
+      return h(
+        "div",
+        { className: "sm-worthit sm-small sm-muted" },
+        h(Spinner, { animation: "border", size: "sm" }),
+        " Checking StashDB\u2026"
+      );
+    }
+    if (data.error) {
+      return h(
+        "div",
+        { className: "sm-worthit sm-small sm-status-bad" },
+        "Could not reach StashDB from the browser (" + data.error + "). The sync task can still import this studio."
+      );
+    }
+
+    var localCount = data.local ? data.local.sceneCount : null;
+    var missing = localCount != null ? Math.max(0, (data.boxTotal || 0) - localCount) : null;
+    var lines = [
+      h(
+        "div",
+        { key: "box", className: "sm-worthit-line" },
+        h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
+        " " + formatCount(data.boxTotal) + " scene(s) \u00b7 " + formatCount(data.boxRecent30) + " released in the last 30 days" +
+          (data.latest ? " \u00b7 latest " + data.latest : "")
+      ),
+      h(
+        "div",
+        { key: "local", className: "sm-worthit-line" },
+        h("span", { className: "sm-worthit-label" }, "Your library:"),
+        localCount == null
+          ? " could not check the local library"
+          : localCount === 0 && (!data.local || !data.local.studioId)
+          ? " no linked local studio yet"
+          : " " + formatCount(localCount) + " local scene(s)"
+      ),
+    ];
+    if (missing != null) {
+      lines.push(
+        h(
+          "div",
+          { key: "missing", className: "sm-worthit-line" },
+          h("span", { className: "sm-worthit-label" }, "Missing estimate:"),
+          " ~" + formatCount(missing) + " scene(s) (approximate)"
+        )
+      );
+    }
+    if (sinceDate && data.addedSince != null) {
+      lines.push(
+        h(
+          "div",
+          { key: "since", className: "sm-worthit-line sm-worthit-since" },
+          h("span", { className: "sm-worthit-label" }, "Since it ended:"),
+          " " + formatCount(data.addedSince) + " scene(s) released after " + sinceDate
+        )
+      );
+    }
+    return h("div", { className: "sm-worthit sm-small" }, lines);
+  }
+
+  /* Renewal stats for an expired account: per-entry worth-it numbers. */
+  function RenewPanel(props) {
+    var account = props.account;
+    var boxInfo = props.boxInfo;
+    var status = props.status;
+    var openState = useState(false);
+    var open = openState[0];
+    var setOpen = openState[1];
+    var entries = (account.studios || []).filter(function (entry) {
+      return entry.enabled !== false && entry.box_id;
+    });
+    return h(
+      "div",
+      { className: "sm-renew" },
+      h(
+        Button,
+        {
+          variant: "secondary",
+          size: "sm",
+          className: "sm-small",
+          onClick: function () {
+            setOpen(!open);
+          },
+        },
+        open ? "Hide renewal stats" : "Renew? See what you'd get"
+      ),
+      open
+        ? h(
+            "div",
+            { className: "sm-renew-body" },
+            entries.slice(0, 10).map(function (entry) {
+              return h(
+                "div",
+                { key: entry.box_id, className: "sm-renew-entry" },
+                h("div", { className: "sm-renew-entry-name" }, entry.name || entry.box_id),
+                h(WorthItStats, {
+                  boxInfo: boxInfo,
+                  boxId: String(entry.box_id),
+                  kind: entry.kind === "parent" ? "network" : "studio",
+                  sinceDate: status.expires_at,
+                })
+              );
+            }),
+            entries.length > 10
+              ? h("div", { className: "sm-small sm-muted" }, "+" + (entries.length - 10) + " more entries not shown")
+              : null
+          )
+        : null
+    );
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -1175,6 +1817,8 @@
     var onAddEntry = props.onAddEntry;
 
     var entries = account.studios || [];
+    var status = accountStatus(account);
+    var hasDate = !!status.expires_at;
 
     function childEntriesFor(parentEntry) {
       return entries.filter(function (entry) {
@@ -1297,8 +1941,626 @@
           "Delete account"
         )
       ),
+      h(
+        "div",
+        { className: "sm-account-lifecycle" },
+        h("span", { className: statusChipClass(status.status), title: "Derived from the expiry date" }, statusLabel(status)),
+        h(
+          ButtonGroup,
+          { size: "sm" },
+          h(
+            Button,
+            {
+              variant: hasDate ? "secondary" : "primary",
+              size: "sm",
+              className: "sm-small",
+              title: "This subscription never expires",
+              onClick: function () {
+                onPatch(account.id, { expires_at: null });
+              },
+            },
+            "Lifetime"
+          ),
+          h(
+            Button,
+            {
+              variant: hasDate ? "primary" : "secondary",
+              size: "sm",
+              className: "sm-small",
+              title: "Expires on a date",
+              onClick: function () {
+                if (!hasDate) {
+                  onPatch(account.id, { expires_at: expiryFromNow(1) });
+                }
+              },
+            },
+            "Until date"
+          )
+        ),
+        hasDate
+          ? h(Form.Control, {
+              type: "date",
+              className: "sm-small",
+              style: { maxWidth: "10.5rem" },
+              value: status.expires_at,
+              onChange: function (event) {
+                onPatch(account.id, { expires_at: event.target.value || null });
+              },
+            })
+          : null,
+        hasDate
+          ? h(
+              ButtonGroup,
+              { size: "sm" },
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Set the expiry to one month from today",
+                  onClick: function () {
+                    onPatch(account.id, { expires_at: expiryFromNow(1) });
+                  },
+                },
+                "+1m"
+              ),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Set the expiry to three months from today",
+                  onClick: function () {
+                    onPatch(account.id, { expires_at: expiryFromNow(3) });
+                  },
+                },
+                "+3m"
+              ),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Set the expiry to one year from today",
+                  onClick: function () {
+                    onPatch(account.id, { expires_at: expiryFromNow(12) });
+                  },
+                },
+                "+1y"
+              )
+            )
+          : null,
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "14rem" },
+          placeholder: "Renew link (optional)",
+          title: "Opened by the locked badge/overlay when this subscription has expired. Defaults to the scene's own URL.",
+          value: account.renew_url || "",
+          onChange: function (event) {
+            onPatch(account.id, { renew_url: event.target.value });
+          },
+        }),
+        hasDate
+          ? h(Form.Control, {
+              type: "number",
+              min: 0,
+              className: "sm-small",
+              style: { maxWidth: "5.5rem" },
+              title: "Warn this many days before the subscription expires (amber chip + nav dot)",
+              value: account.remind_days != null ? account.remind_days : DEFAULT_REMIND_DAYS,
+              onChange: function (event) {
+                onPatch(account.id, { remind_days: toInt(event.target.value, DEFAULT_REMIND_DAYS) });
+              },
+            })
+          : null
+      ),
+      status.status === "expired" ? h(RenewPanel, { account: account, boxInfo: boxInfo, status: status }) : null,
       h("div", { className: "sm-entries" }, rows.length ? rows : h("div", { className: "sm-muted sm-small" }, "No studios yet - add one below.")),
       h(AddStudioSection, { account: account, boxInfo: boxInfo, onAdd: function (entry) { onAddEntry(account.id, entry); } })
+    );
+  }
+
+  /* ------------------------------------------------- coverage / reports -- */
+
+  function parseCoverageReport(raw) {
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed;
+        }
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function formatPercent(local, subscribed) {
+    if (!subscribed) {
+      return "n/a";
+    }
+    return Math.round((100 * local) / subscribed) + "%";
+  }
+
+  function csvCell(value) {
+    var text = value == null ? "" : String(value);
+    if (/[",\n]/.test(text)) {
+      return '"' + text.replace(/"/g, '""') + '"';
+    }
+    return text;
+  }
+
+  function downloadTextFile(filename, content, mime) {
+    var blob = new Blob([content], { type: mime || "text/plain" });
+    var url = URL.createObjectURL(blob);
+    var anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 1000);
+  }
+
+  /* Page through the Subscribed tag and keep the scenes without files. */
+  function collectMissingScenes(tagId, onProgress) {
+    var rows = [];
+    var subscribed = 0;
+    function fetchPage(page) {
+      return getClient()
+        .query({ query: SUBSCRIBED_SCENES_DOC, variables: { tagId: tagId, page: page }, fetchPolicy: "network-only" })
+        .then(function (result) {
+          var block = (result.data && result.data.findScenes) || {};
+          var scenes = block.scenes || [];
+          subscribed = block.count || subscribed;
+          scenes.forEach(function (scene) {
+            if (!(scene.files && scene.files.length)) {
+              rows.push(scene);
+            }
+          });
+          if (onProgress) {
+            onProgress(rows.length, subscribed);
+          }
+          if (scenes.length && page * 500 < (block.count || 0)) {
+            return fetchPage(page + 1);
+          }
+          return { rows: rows, subscribed: subscribed };
+        });
+    }
+    return fetchPage(1);
+  }
+
+  function buildMissingExportRows(scenes, shared) {
+    var rows = scenes.map(function (scene) {
+      var studioId = scene.studio && scene.studio.id != null ? String(scene.studio.id) : null;
+      var accountNames = [];
+      if (shared && shared.studioMap && studioId && shared.studioMap[studioId]) {
+        shared.studioMap[studioId].forEach(function (accountId) {
+          var account = (shared.state.accounts || []).find(function (candidate) {
+            return candidate.id === accountId;
+          });
+          if (account && accountNames.indexOf(account.name) === -1) {
+            accountNames.push(account.name);
+          }
+        });
+      }
+      var info = sceneAccessInfo(scene, shared);
+      var urls = Array.isArray(scene.urls) ? scene.urls.filter(Boolean) : [];
+      return {
+        scene_id: String(scene.id),
+        title: scene.title || "",
+        studio: (scene.studio && scene.studio.name) || "",
+        studio_id: studioId,
+        accounts: accountNames,
+        access: info && info.status.status === "expired" ? "expired" : "active",
+        expires_at: info ? info.status.expires_at : null,
+        days_left: info ? info.status.days_left : null,
+        date: scene.date || null,
+        play_count: scene.play_count || 0,
+        urls: urls,
+        stream_url: urls[0] || null,
+      };
+    });
+    rows.sort(function (a, b) {
+      var aExpired = a.access === "expired" ? 0 : 1;
+      var bExpired = b.access === "expired" ? 0 : 1;
+      if (aExpired !== bExpired) {
+        return aExpired - bExpired;
+      }
+      var aDays = a.days_left != null ? a.days_left : aExpired === 0 ? 0 : 1e6;
+      var bDays = b.days_left != null ? b.days_left : bExpired === 0 ? 0 : 1e6;
+      if (aExpired === 0) {
+        if (aDays !== bDays) {
+          return bDays - aDays; /* most recently expired first */
+        }
+      } else if (aDays !== bDays) {
+        return aDays - bDays; /* soonest expiry first */
+      }
+      if ((b.play_count || 0) !== (a.play_count || 0)) {
+        return (b.play_count || 0) - (a.play_count || 0);
+      }
+      return String(a.title).localeCompare(String(b.title));
+    });
+    return rows;
+  }
+
+  function missingRowsToCsv(rows) {
+    var header = [
+      "scene_id",
+      "title",
+      "studio",
+      "account",
+      "access",
+      "expires_at",
+      "days_left",
+      "release_date",
+      "play_count",
+      "stream_url",
+      "urls",
+    ];
+    var lines = [header.join(",")];
+    rows.forEach(function (row) {
+      lines.push(
+        [
+          csvCell(row.scene_id),
+          csvCell(row.title),
+          csvCell(row.studio),
+          csvCell(row.accounts.join("; ")),
+          csvCell(row.access),
+          csvCell(row.expires_at || ""),
+          csvCell(row.days_left != null ? row.days_left : ""),
+          csvCell(row.date || ""),
+          csvCell(row.play_count),
+          csvCell(row.stream_url || ""),
+          csvCell(row.urls.join(" ")),
+        ].join(",")
+      );
+    });
+    return lines.join("\n") + "\n";
+  }
+
+  function CoveragePanel(props) {
+    var settings = props.settings;
+    var shared = props.shared;
+    var onRunExport = props.onRunExport;
+    var Toast = api.hooks.useToast();
+
+    var exportState = useState(null);
+    var exportStatus = exportState[0];
+    var setExportStatus = exportState[1];
+
+    var report = parseCoverageReport(settings.coverage_report);
+    var totals = report ? report.totals || {} : null;
+
+    function runBrowserExport(format) {
+      var tagName = settingsTagName(settings);
+      setExportStatus({ busy: true, progress: 0, total: 0 });
+      getClient()
+        .query({ query: FIND_TAG_DOC, variables: { name: tagName }, fetchPolicy: "network-only" })
+        .then(function (result) {
+          var tags = (result.data && result.data.findTags && result.data.findTags.tags) || [];
+          if (!tags.length) {
+            throw new Error('The "' + tagName + '" tag does not exist yet - run the sync or tag task first.');
+          }
+          return collectMissingScenes(tags[0].id, function (scanned, total) {
+            setExportStatus({ busy: true, progress: scanned, total: total });
+          });
+        })
+        .then(function (collected) {
+          var rows = buildMissingExportRows(collected.rows, shared);
+          var stamp = new Date().toISOString().slice(0, 10);
+          if (format === "json") {
+            var payload = {
+              generated_at: new Date().toISOString(),
+              totals: {
+                subscribed: collected.subscribed,
+                local: Math.max(0, collected.subscribed - rows.length),
+                missing: rows.length,
+              },
+              missing: rows,
+            };
+            downloadTextFile(
+              "smash-missing-" + stamp + ".json",
+              JSON.stringify(payload, null, 2) + "\n",
+              "application/json"
+            );
+          } else if (format === "csv") {
+            downloadTextFile("smash-missing-" + stamp + ".csv", missingRowsToCsv(rows), "text/csv");
+          } else {
+            var urls = rows
+              .map(function (row) {
+                return row.stream_url;
+              })
+              .filter(Boolean);
+            downloadTextFile(
+              "smash-missing-" + stamp + ".txt",
+              urls.join("\n") + (urls.length ? "\n" : ""),
+              "text/plain"
+            );
+          }
+          Toast.success("Exported " + rows.length + " missing scene(s)");
+          setExportStatus(null);
+        })
+        .catch(function (err) {
+          Toast.error(String(err && err.message ? err.message : err));
+          setExportStatus(null);
+        });
+    }
+
+    var body = [];
+    if (!report) {
+      body.push(
+        h(
+          "div",
+          { className: "sm-muted sm-small" },
+          "No coverage report yet - click Recompute (or run the Export Coverage task). " +
+            "You can still export the missing list directly from the browser below."
+        )
+      );
+    } else {
+      body.push(
+        h(
+          "div",
+          { className: "sm-coverage-totals" },
+          h("strong", null, formatCount(totals.subscribed)),
+          " subscribed \u00b7 ",
+          h("strong", null, formatCount(totals.local)),
+          " local (" + formatPercent(totals.local, totals.subscribed) + ") \u00b7 ",
+          h("strong", { className: totals.missing ? "sm-missing-count" : null }, formatCount(totals.missing)),
+          " missing"
+        )
+      );
+      (report.accounts || []).forEach(function (account) {
+        body.push(
+          h(
+            "div",
+            { key: "acc-" + (account.id || account.name), className: "sm-coverage-row" },
+            h(
+              "span",
+              { className: statusChipClass(account.status || "lifetime") },
+              statusLabel({ status: account.status || "lifetime", days_left: account.days_left })
+            ),
+            h("span", { className: "sm-coverage-name" }, account.name),
+            h("span", { className: "sm-grow" }),
+            h(
+              "span",
+              { className: "sm-small sm-muted" },
+              formatCount(account.local) + "/" + formatCount(account.subscribed) + " local (" + formatPercent(account.local, account.subscribed) + ")"
+            ),
+            h("span", { className: "sm-small" }, formatCount(account.missing) + " missing")
+          )
+        );
+      });
+      if ((report.studios || []).length) {
+        body.push(h("div", { key: "studio-title", className: "sm-small sm-muted mt-2" }, "Per studio:"));
+        (report.studios || []).forEach(function (studio) {
+          body.push(
+            h(
+              "div",
+              { key: "studio-" + (studio.id || studio.name), className: "sm-coverage-row sm-coverage-studio" },
+              h("span", { className: "sm-coverage-name" }, studio.name),
+              h("span", { className: "sm-small sm-muted sm-grow" }, (studio.accounts || []).join(", ")),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
+              ),
+              h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
+            )
+          );
+        });
+      }
+      body.push(
+        h(
+          "div",
+          { key: "report-meta", className: "sm-small sm-muted mt-2" },
+          "Report generated " + (report.finished_at || "?") + (report.dry_run ? " (dry run)" : "")
+        )
+      );
+    }
+
+    return h(
+      Panel,
+      { title: "Coverage report", badge: totals ? formatPercent(totals.local, totals.subscribed) + " downloaded" : null },
+      body,
+      h(
+        "div",
+        { className: "sm-row mt-2" },
+        h(Button, { variant: "secondary", size: "sm", className: "sm-small", onClick: onRunExport }, "Recompute (task)"),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !!exportStatus,
+            onClick: function () {
+              runBrowserExport("json");
+            },
+          },
+          "Export JSON"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !!exportStatus,
+            onClick: function () {
+              runBrowserExport("csv");
+            },
+          },
+          "Export CSV"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !!exportStatus,
+            onClick: function () {
+              runBrowserExport("txt");
+            },
+          },
+          "Export URLs (TXT)"
+        )
+      ),
+      exportStatus
+        ? h(
+            "div",
+            { className: "sm-small sm-muted" },
+            "Scanning\u2026 " + exportStatus.progress + (exportStatus.total ? " of " + exportStatus.total : "") + " subscribed scene(s)"
+          )
+        : null,
+      h(
+        "div",
+        { className: "sm-small sm-muted" },
+        settings.export_path
+          ? "Server files: the export task writes smash-missing.json/.csv/.txt to " + settings.export_path
+          : "Tip: set an export directory under Setup & sync to have the task write files for a downloader to poll."
+      )
+    );
+  }
+
+  /* ------------------------------------------------------------ prospects -- */
+
+  function ProspectsPanel(props) {
+    var boxInfo = props.boxInfo;
+    var termState = useState("");
+    var term = termState[0];
+    var setTerm = termState[1];
+    var resultsState = useState(null);
+    var results = resultsState[0];
+    var setResults = resultsState[1];
+    var busyState = useState(false);
+    var busy = busyState[0];
+    var setBusy = busyState[1];
+    var errorState = useState(null);
+    var error = errorState[0];
+    var setError = errorState[1];
+    var expandedState = useState(null);
+    var expanded = expandedState[0];
+    var setExpanded = expandedState[1];
+
+    function search() {
+      var query = term.trim();
+      if (!query) {
+        return;
+      }
+      setBusy(true);
+      setError(null);
+      setResults(null);
+      setExpanded(null);
+      searchBoxStudiosProxied(boxInfo, query)
+        .then(function (studios) {
+          setResults(studios);
+        })
+        .catch(function (err) {
+          setError(String(err && err.message ? err.message : err));
+        })
+        .then(function () {
+          setBusy(false);
+        });
+    }
+
+    var rows = [];
+    if (results) {
+      if (!results.length) {
+        rows.push(h("div", { key: "empty", className: "sm-muted sm-small" }, "No results"));
+      }
+      results.forEach(function (result, index) {
+        var meta = [];
+        if (result.parentName) {
+          meta.push("part of " + result.parentName);
+        }
+        if (result.subStudioCount != null) {
+          meta.push(result.subStudioCount + " sub-studio(s)");
+        }
+        var isOpen = expanded === result.boxId;
+        rows.push(
+          h(
+            "div",
+            { className: "sm-prospect", key: (result.boxId || index) + "-" + index },
+            h(
+              "div",
+              { className: "sm-search-result" },
+              h(
+                "div",
+                { className: "sm-search-result-meta" },
+                h("div", { className: "sm-result-name" }, result.name),
+                meta.length ? h("div", null, meta.join(" \u00b7 ")) : null
+              ),
+              h(
+                Button,
+                {
+                  size: "sm",
+                  variant: isOpen ? "primary" : "secondary",
+                  className: "sm-small",
+                  onClick: function () {
+                    setExpanded(isOpen ? null : result.boxId);
+                  },
+                },
+                isOpen ? "Hide stats" : "Worth it?"
+              )
+            ),
+            isOpen
+              ? h(
+                  "div",
+                  { className: "sm-prospect-stats" },
+                  h(WorthItStats, {
+                    boxInfo: boxInfo,
+                    boxId: result.boxId,
+                    kind: result.subStudioCount > 0 ? "network" : "studio",
+                  })
+                )
+              : null
+          )
+        );
+      });
+    }
+
+    return h(
+      Panel,
+      { title: "Prospects - worth subscribing?", badge: null },
+      h(
+        "div",
+        { className: "sm-subtitle sm-small" },
+        "Check any studio or network on StashDB before subscribing: catalog size, release pace and how much of it you already have locally."
+      ),
+      h(
+        "div",
+        { className: "sm-row" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small sm-grow",
+          placeholder: "Search StashDB studios (e.g. Brazzers, Mofos)",
+          value: term,
+          onChange: function (event) {
+            setTerm(event.target.value);
+          },
+          onKeyDown: function (event) {
+            if (event.key === "Enter") {
+              search();
+            }
+          },
+        }),
+        h(
+          Button,
+          { variant: "primary", size: "sm", className: "sm-small", disabled: busy, onClick: search },
+          busy ? "Searching\u2026" : "Search"
+        )
+      ),
+      error ? h(Alert, { variant: "danger", className: "sm-small mt-2 mb-2" }, error) : null,
+      h("div", { className: "sm-search-results" }, rows)
     );
   }
 
@@ -1369,6 +2631,7 @@
     function persistState(nextState) {
       setPluginState(nextState);
       setSaving(true);
+      refreshSharedData();
       saveSettingsPatch({ state: JSON.stringify(nextState) })
         .catch(function (err) {
           Toast.error("Could not save subscription state: " + (err && err.message ? err.message : err));
@@ -1601,6 +2864,23 @@
           )
         )
       );
+
+      content.push(
+        h(CoveragePanel, {
+          key: "coverage",
+          settings: settings,
+          shared: {
+            settings: settings,
+            state: pluginState,
+            studioMap: parseStudioMap(settings.studio_map),
+          },
+          onRunExport: function () {
+            queueTask(TASK_EXPORT, {});
+          },
+        })
+      );
+
+      content.push(h(ProspectsPanel, { key: "prospects", boxInfo: boxInfo }));
     }
 
     return h(
@@ -1642,7 +2922,7 @@
   });
 
   api.patch.after("FilteredSceneList", function () {
-    return h(Fragment, null, patchResult(arguments), h(SubscribedOnlyToggle, null));
+    return h(Fragment, null, patchResult(arguments), h(SubscribedOnlyToggle, null), h(MissingDownloadsToggle, null));
   });
 
   patchMainNav();

@@ -418,3 +418,188 @@
   color: #fff;
   text-decoration: none;
 }
+
+/* ------------------------------------------------- lifecycle / expiry -- */
+
+.sm-account-lifecycle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.6rem;
+}
+
+.sm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 999px;
+  padding: 0.12rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--sm-border);
+  white-space: nowrap;
+}
+
+.sm-chip-lifetime {
+  color: #7bd88f;
+  border-color: rgba(123, 216, 143, 0.45);
+  background: rgba(123, 216, 143, 0.1);
+}
+
+.sm-chip-active {
+  color: #9ec5ff;
+  border-color: rgba(158, 197, 255, 0.35);
+  background: rgba(158, 197, 255, 0.08);
+}
+
+.sm-chip-expiring {
+  color: #ffc266;
+  border-color: rgba(255, 194, 102, 0.5);
+  background: rgba(255, 194, 102, 0.1);
+}
+
+.sm-chip-expired {
+  color: #ff7676;
+  border-color: rgba(255, 118, 118, 0.55);
+  background: rgba(255, 118, 118, 0.12);
+}
+
+.sm-renew {
+  margin-top: 0.6rem;
+}
+
+.sm-renew-body {
+  margin-top: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.sm-renew-entry {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+}
+
+.sm-renew-entry-name {
+  font-weight: 500;
+  margin-bottom: 0.25rem;
+}
+
+.sm-worthit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.sm-worthit-line {
+  color: var(--sm-text-muted);
+}
+
+.sm-worthit-label {
+  color: var(--sm-text);
+  font-weight: 500;
+}
+
+.sm-worthit-since {
+  color: #ffc266;
+}
+
+/* -------------------------------------------------------- locked badge -- */
+
+.sm-stream-badge.sm-badge-expired {
+  background: rgba(120, 24, 24, 0.85);
+  border-color: rgba(255, 118, 118, 0.65);
+  color: #ffd9d9;
+}
+
+.sm-stream-badge.sm-badge-expired:hover {
+  background: rgba(160, 30, 30, 0.95);
+  border-color: #ffb3b3;
+}
+
+.sm-watch-panel-expired .sm-watch-button {
+  background: #a33737;
+  border-color: #a33737;
+}
+
+.sm-watch-panel-expired .sm-watch-button:hover {
+  background: #8d2d2d;
+  border-color: #8d2d2d;
+}
+
+.sm-expired-note {
+  font-size: 0.8rem;
+  color: rgba(255, 255, 255, 0.75);
+  max-width: 26rem;
+}
+
+/* -------------------------------------------------------------- nav dot -- */
+
+.sm-nav-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-left: 0.4rem;
+  padding: 0 0.25rem;
+  color: #fff;
+}
+
+.sm-nav-dot.warn {
+  background: #c78a1f;
+}
+
+.sm-nav-dot.danger {
+  background: #c0392b;
+}
+
+/* ------------------------------------------------ coverage / prospects -- */
+
+.sm-coverage-totals {
+  margin-bottom: 0.5rem;
+}
+
+.sm-missing-count {
+  color: #ffc266;
+}
+
+.sm-coverage-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  margin-bottom: 0.25rem;
+  font-size: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.sm-coverage-row .sm-coverage-name {
+  font-weight: 500;
+}
+
+.sm-coverage-studio .sm-coverage-name {
+  min-width: 12rem;
+}
+
+.sm-prospect {
+  display: flex;
+  flex-direction: column;
+}
+
+.sm-prospect-stats {
+  margin: 0.25rem 0 0.5rem 0.6rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 0 8px 8px 0;
+}
