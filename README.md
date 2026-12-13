@@ -19,6 +19,17 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   No more bs websites.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
+- **Subscriptions that expire.**
+  Mark an account as *Lifetime* or *until a date*. Stream-only scenes of an
+  expired account get a locked treatment and point at your renew link, while
+  everything you downloaded keeps playing.
+- **Coverage reports and missing-download exports.**
+  See how much of each subscription you have locally and export the missing
+  list (JSON/CSV/TXT) from the page - or have the task write files for an
+  external downloader to poll.
+- **"Worth it?" stats.**
+  Check any studio on StashDB before subscribing: catalog size, release pace,
+  local coverage and an approximate missing count.
 - **Kind to StashDB.**
   Incremental syncs, following the [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
 
@@ -101,6 +112,10 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
+Two more tag names (`Missing download tag`, `Locked tag`) and the server-side
+`Export directory` live in the same settings list - see
+[Expiry, coverage & prospects](#6-expiry-coverage--prospects).
+
 ## 4. Run the sync
 
 Either click **Sync now** on the plugin page, or go to
@@ -115,7 +130,10 @@ Manual run (same code path, CLI flags) - for a bare-metal install:
 
 ```bash
 python3 ~/.stash/plugins/smash/smash.py --mode status
-# resolves studios, prints scene counts, changes nothing
+# resolves studios, prints scene counts and account expiry, changes nothing
+
+python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-exports
+# writes smash-missing.{json,csv,txt}; changes nothing in your library
 ```
 
 After the task finishes, open **Scenes**: the newly imported metadata-only
@@ -187,8 +205,75 @@ identify by URL* or assign the file; the plugin will detect
 
 * Click **Subscribed Only** in the scenes toolbar to jump to a scene list
   filtered by the `Subscribed` tag.
+* Click **Missing downloads** to see subscribed scenes with no local file
+  (the `Missing` tag).
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
+
+---
+
+## 6. Expiry, coverage & prospects
+
+### Lifetime and dated subscriptions
+
+Every account is either **Lifetime** (the default - never expires) or
+**Until date** (with +1m / +3m / +1y presets or a date picker). The manager
+page shows a status chip per account:
+
+| Status | Meaning |
+| --- | --- |
+| Lifetime | No expiry date - never locks anything. |
+| Active | More than `remind_days` (default 14) left. |
+| Expiring | Within the warn window: amber chip and a dot on the nav link. |
+| Expired | The date has passed - stream-only scenes get the locked treatment. |
+
+When an account expires:
+
+* Stream-only scenes of that account show a locked badge on scene cards and
+  a **"Subscription expired - renew on ..."** overlay on the scene page. The
+  button opens the account's **renew link** (or the scene URL if none is set).
+* The `Locked` tag is applied to those scenes, so you can filter them natively
+  in Stash.
+* Scenes with a local file are untouched - downloaded stays yours.
+
+Renewing is just editing the date (or switching back to Lifetime); the next
+**Apply Subscription Tags** run removes `Locked` again. Badges and overlays
+are derived live from the account state, so they flip as soon as you change
+the date - no task run needed for the visual treatment.
+
+### Coverage report and missing downloads
+
+The **Export Coverage & Missing List** task computes downloaded-vs-subscribed
+coverage per account and studio and stores the summary for the page:
+
+* The **Coverage report** panel shows totals plus per-account and per-studio
+  coverage. **Recompute** re-runs the task.
+* **Export JSON / CSV / TXT** downloads the missing (stream-only) scene list
+  straight from the browser. The TXT is one URL per line, ready for
+  `yt-dlp -a smash-missing.txt`. Rows carry scene id, title, studio, account,
+  access state, expiry, play count and the stream URL.
+* Set an **export directory** (Settings → Plugins → SMASH, or the page) and
+  the task also writes `smash-missing.{json,csv,txt}` there on every run -
+  handy for a script or downloader that polls the file. SMASH never downloads
+  anything itself and stores no credentials; bring your own cookies for tools
+  like yt-dlp.
+* The scenes toolbar has a **Missing downloads** toggle backed by the
+  `Missing` tag, which the tag task reconciles.
+
+### "Worth it?" stats
+
+Before subscribing (or renewing), the **Prospects** panel and the
+**Worth it?** expander on StashDB search results show, per studio/network:
+
+* StashDB catalog size and scenes released in the last 30 days (the pace),
+* the latest release date,
+* your local scene count and an approximate missing count.
+
+The numbers are on-demand estimates (2-4 count queries per lookup, so the
+stash-box rate limit stays happy). The exact missing list only exists for
+content you already imported. Expired accounts also get a
+**"Renew? See what you'd get"** expander with the same numbers plus
+*"N scenes released since it ended"*.
 
 ---
 
@@ -215,8 +300,14 @@ plugins/smash/
   passed as a data URI); existing scenes are enriched additively - titles,
   details, dates, URLs, performers and tags are never cleared, and scenes
   with local files keep their user-edited metadata.
-* `Subscribed` (and `Sub: <account>`) tags are reconciled with
-  `bulkSceneUpdate` / `bulkStudioUpdate` after every sync.
+* `Subscribed`, `Sub: <account>` and `Missing` tags are reconciled with
+  `bulkSceneUpdate` / `bulkStudioUpdate` after every sync; the `Locked` tag
+  follows the account expiry state, and a local-studio → account map
+  (`studio_map` setting) is stored so the UI can derive expired treatments
+  live.
+* The export mode computes coverage entirely locally (no StashDB calls) and
+  writes `smash-missing.{json,csv,txt}` when `export_path` is set; the
+  summary lands in the `coverage_report` setting for the page.
 * External watch links record a play via `sceneAddPlay` before opening the
   studio page, so play count / history include streaming sessions.
 * The UI uses `PluginApi.patch.after` on `SceneCard.Overlays`, `ScenePage`,
@@ -228,8 +319,9 @@ plugins/smash/
 | Task | Mode | Description |
 | --- | --- | --- |
 | Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags |
-| Apply Subscription Tags | `reconcile` | Tags only, no StashDB import |
-| Subscription Status | `status` | Resolve studios, print counts, no changes |
+| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`), no StashDB import |
+| Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list files, no library changes |
+| Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
 ## Troubleshooting
 
@@ -240,6 +332,10 @@ plugins/smash/
 | "No StashDB API key configured" | Add the key under Settings → Metadata Providers, or use the override fields on the plugin page. |
 | Sync imports 0 scenes | Check the studio is enabled, the date filter is not too new, and the studio actually has scenes on StashDB. Use **Dry run** and read the task log. |
 | "Subscribed Only" button is disabled | The tag does not exist yet - run the sync task or click **Create tag now** on the plugin page. |
+| "Missing downloads" button is disabled | The `Missing` tag does not exist yet - run the tag task (or the sync) on the plugin page. |
+| Locked badges / `Locked` tag stay after renewing | Run **Apply Subscription Tags** - the `Locked` tag only changes on task runs (the visual treatment already flips immediately). |
+| Prospects / "Worth it?" shows a StashDB connection error | The browser could not reach your stash-box directly (filters, split DNS, no internet on the browser side). The sync task can still import the studio. |
+| Coverage report says "No coverage report yet" | Run **Recompute** (or the **Export Coverage & Missing List** task). |
 | Fileless scene shows no Watch button | The scene needs at least one URL (`urls.length > 0`). Scrape/refresh the scene from StashDB first. |
 | Subscriptions link missing from the nav (or no badges) right after install | Hard-refresh the page (Shift+F5 / Ctrl+Shift+R) so the browser reloads the plugin JS. |
 
@@ -248,7 +344,13 @@ plugins/smash/
 * Target is Stash v0.27+ (plugin API, `SceneCreateInput.cover_image`,
   `BulkSceneUpdateInput.tag_ids`, `configuration.plugins` settings map).
   Verified end-to-end against Stash v0.32, including a headless-browser UI
-  pass over the badge, watch overlay, toolbar toggle and manager page.
+  pass over the badge, watch overlay, toolbar toggle and manager page; the
+  expiry/coverage features were verified against a live v0.32 instance
+  (tag reconciliation, exports, task registration and asset loading).
+* Expiry is derived from a per-account `expires_at` date (lifetime = no
+  date). Both the task (tags) and the UI (badges, chips) compute status with
+  local-time end-of-day semantics, so a subscription is still valid on its
+  expiry day.
 * The manager page lives at **`/subscriptions`** and is fully deep-linkable.
   The alias `/plugin/smash` also works through in-app
   navigation (the "Subscriptions" nav link), but pasting/refreshing that URL
