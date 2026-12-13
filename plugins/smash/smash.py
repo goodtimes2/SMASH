@@ -623,7 +623,6 @@ query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!
       id
       title
       date
-      duration
       play_count
       urls
       files {
@@ -2638,15 +2637,19 @@ class SyncEngine:
 
         if not allowed_all:
             log_warning("Coverage export: no enabled subscriptions resolved to local studios")
-            return {
-                "summary": {
-                    "totals": {"subscribed": 0, "local": 0, "missing": 0},
-                    "accounts": [],
-                    "studios": [],
-                },
-                "missing": [],
-                "written": [],
+            summary: Dict[str, Any] = {
+                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "dry_run": self.options.dry_run,
+                "totals": {"subscribed": 0, "local": 0, "missing": 0},
+                "accounts": [],
+                "studios": [],
             }
+            if not self.options.dry_run:
+                try:
+                    self.stash.save_plugin_setting("coverage_report", json.dumps(summary))
+                except ApiError as exc:
+                    log_warning(f"Could not store the coverage report: {exc}")
+            return {"summary": summary, "missing": [], "written": []}
 
         def pages(scene_filter: Dict[str, Any]) -> Iterable[Dict[str, Any]]:
             page = 1
@@ -2726,7 +2729,6 @@ class SyncEngine:
                     "expires_at": soonest["expires_at"] if soonest else None,
                     "days_left": soonest["days_left"] if soonest else None,
                     "date": scene.get("date") or None,
-                    "duration": scene.get("duration") or None,
                     "play_count": scene.get("play_count") or 0,
                     "urls": urls,
                     "stream_url": urls[0] if urls else None,
@@ -2823,7 +2825,6 @@ class SyncEngine:
                 "expires_at",
                 "days_left",
                 "release_date",
-                "duration_seconds",
                 "play_count",
                 "stream_url",
                 "urls",
@@ -2840,7 +2841,6 @@ class SyncEngine:
                     row["expires_at"] or "",
                     row["days_left"] if row["days_left"] is not None else "",
                     row["date"] or "",
-                    row["duration"] or "",
                     row["play_count"],
                     row["stream_url"] or "",
                     " ".join(row["urls"]),
