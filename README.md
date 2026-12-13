@@ -20,9 +20,14 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Subscriptions that expire.**
-  Mark an account as *Lifetime* or *until a date*. Stream-only scenes of an
-  expired account get a locked treatment and point at your renew link, while
-  everything you downloaded keeps playing.
+  Mark an account as *Lifetime* or *until a date* - and any single entry can
+  override it. Stream-only scenes of an expired subscription get a locked
+  treatment and point at your renew link, while everything you downloaded
+  keeps playing.
+- **Bundle addons.**
+  Sites your subscription includes through the member area (like Mofos via
+  Brazzers) sit in the same account, and their Watch links open the member
+  area automatically.
 - **Coverage reports and missing-download exports.**
   See how much of each subscription you have locally and export the missing
   list (JSON/CSV/TXT) from the page - or have the task write files for an
@@ -269,9 +274,11 @@ the date - no task run needed for the visual treatment.
 The **Export Coverage & Missing List** task computes downloaded-vs-subscribed
 coverage per account and studio and stores the summary for the page:
 
-* The **Coverage report** panel shows totals plus per-account and per-studio
-  coverage. **Recompute** re-runs the task; every sync also refreshes it
-  (and the server files) at the end.
+* The **Coverage report** panel shows the totals line plus one row per
+  studio/network, each with its own status pill (Lifetime / Expires ...)
+  and catalog size. Sub-studios collapse per network (**Hide sub-studios**)
+  to keep the list short. **Recompute** re-runs the task; every sync also
+  refreshes it (and the server files) at the end.
 * Per studio, the StashDB catalog size sits next to the coverage
   ("25 of 983 imported") with a hint when the import is behind - typically
   the "Max scenes per studio per sync" limit or the release-date filter -
