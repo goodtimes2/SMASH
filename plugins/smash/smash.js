@@ -80,7 +80,7 @@
   var DEFAULT_MISSING_TAG = "Missing";
   var DEFAULT_LOCKED_TAG = "Locked";
   var DEFAULT_REMIND_DAYS = 14;
-  var DEFAULT_MAX_SCENES = 25;
+  var DEFAULT_MAX_SCENES = 0;
   var DEFAULT_ENDPOINT = "https://stashdb.org/graphql";
 
   /* ------------------------------------------------------------------ gql -- */

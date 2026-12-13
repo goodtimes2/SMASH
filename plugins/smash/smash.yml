@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 1.1.0
+version: 1.1.1
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -106,8 +106,9 @@ settings:
   max_scenes_per_studio:
     displayName: Max scenes per studio per sync
     description: >-
-      How many StashDB scenes are imported/updated per studio on each sync run.
-      Set to 0 for no limit. Defaults to 25.
+      Optional cap on how many StashDB scenes are imported/updated per studio
+      on each sync run - useful to keep test runs small. 0 (the default) means
+      no limit: the whole catalog is imported.
     type: NUMBER
   only_after:
     displayName: Only scenes released after (YYYY-MM-DD)

@@ -111,7 +111,7 @@ On the same page (or **Settings → Plugins → SMASH**):
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| Max scenes per studio per sync | `25` | Fast test runs; `0` = no limit |
+| Max scenes per studio per sync | `0` (no limit) | Optional cap for test runs - the full catalog imports by default |
 | Only scenes released after | *(empty)* | e.g. `2024-01-01` |
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |

@@ -1491,7 +1491,7 @@ class SyncOptions:
     mode: str = "sync"
     dry_run: bool = False
     full: bool = False  # ignore stored watermarks and walk the whole catalog
-    limit: int = 25
+    limit: int = 0  # max scenes per studio per run; 0 = no limit
     only_after: Optional[str] = None
     subscribed_tag_name: str = "Subscribed"
     missing_tag_name: str = "Missing"
@@ -1523,11 +1523,11 @@ class SyncOptions:
 
         options.full = bool(cli.full) or cls._as_bool(task_args.get("full"), False)
 
-        limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 25))
+        limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
         try:
             options.limit = int(limit_raw)
         except (TypeError, ValueError):
-            options.limit = 25
+            options.limit = 0
         if options.limit <= 0:
             options.limit = 0  # 0 means "no limit"
 
