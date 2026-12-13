@@ -2875,6 +2875,10 @@ class SyncEngine:
                     "box_scene_count": box_count,
                     "imported_total": imported_total,
                 }
+            entry_row = entry_refs.get(local_id)
+            if entry_row is not None:
+                entry_row["box_scene_count"] = box_count
+                entry_row["imported_total"] = imported_total
             if box_count is not None and imported_total < box_count:
                 log_info(
                     f"{target['name']}: {imported_total} imported of {box_count} on StashDB "

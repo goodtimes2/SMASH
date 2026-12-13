@@ -341,12 +341,14 @@
       return "Lifetime";
     }
     if (status.status === "expired") {
-      return "Expired " + daysWord(-status.days_left) + " ago";
+      return "Expired " + status.expires_at + " \u00b7 " + daysWord(-status.days_left) + " ago";
     }
     if (status.status === "expiring") {
-      return status.days_left === 0 ? "Expires today" : "Expires in " + daysWord(status.days_left);
+      return status.days_left === 0
+        ? "Expires today \u00b7 " + status.expires_at
+        : "Expires " + status.expires_at + " \u00b7 in " + daysWord(status.days_left);
     }
-    return "Active" + (status.days_left != null ? " \u00b7 " + daysWord(status.days_left) + " left" : "");
+    return "Active \u00b7 ends " + status.expires_at + " (" + daysWord(status.days_left) + ")";
   }
 
   function statusRank(status) {
@@ -3102,10 +3104,36 @@
     var exportStudioState = useState("");
     var exportStudio = exportStudioState[0];
     var setExportStudio = exportStudioState[1];
+    var studiosOpenState = useState(false);
+    var studiosOpen = studiosOpenState[0];
+    var setStudiosOpen = studiosOpenState[1];
     var history = Router.useHistory();
 
     var report = parseCoverageReport(settings.coverage_report);
     var totals = report ? report.totals || {} : null;
+
+    /* "N of M imported" link (catalog size), shared by the subscription and
+       per-studio rows. */
+    function importedLink(studio) {
+      if (studio.box_scene_count == null) {
+        return null;
+      }
+      var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+      var behind = (imported || 0) < studio.box_scene_count;
+      return h(
+        "a",
+        {
+          href: "#sm-setup",
+          className: "sm-small sm-box-count" + (behind ? " sm-box-count-behind" : ""),
+          title: importSyncHint(studio, settings) + " Click to jump to Setup & sync.",
+          onClick: function (event) {
+            event.preventDefault();
+            scrollToSetup();
+          },
+        },
+        formatCount(imported) + " of " + formatCount(studio.box_scene_count) + " imported"
+      );
+    }
 
     function runBrowserExport(format) {
       var tagName = settingsTagName(settings);
@@ -3225,6 +3253,7 @@
                 { className: "sm-small sm-muted" },
                 only.kind === "network" ? (only.child_count || 0) + " sub-studios" : "studio"
               ),
+              importedLink(only),
               h("span", { className: "sm-grow" }),
               h(
                 "span",
@@ -3270,6 +3299,7 @@
                   ? (entry.child_count || 0) + " sub-studios"
                   : "studio"
               ),
+              importedLink(entry),
               h("span", { className: "sm-grow" }),
               h(
                 "span",
@@ -3282,84 +3312,83 @@
         });
       });
       if ((report.studios || []).length) {
-        body.push(h("div", { key: "studio-title", className: "sm-small sm-muted mt-2" }, "Per studio:"));
-        (report.studios || []).forEach(function (studio) {
-          var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
-          var behind = studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
-          body.push(
-            h(
-              "div",
-              {
-                key: "studio-" + (studio.id || studio.name),
-                className:
-                  "sm-coverage-row sm-coverage-studio" +
-                  (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
+        body.push(
+          h(
+            "button",
+            {
+              key: "studio-toggle",
+              type: "button",
+              className: "sm-small sm-muted sm-studios-toggle",
+              onClick: function () {
+                setStudiosOpen(!studiosOpen);
               },
-              studio.id
-                ? h(
-                    "a",
-                    {
-                      href: studioScenesUrl(studio),
-                      className: "sm-coverage-name sm-coverage-link",
-                      title: "Open this studio's scenes in Stash",
-                      onClick: function (event) {
-                        event.preventDefault();
-                        history.push(studioScenesUrl(studio));
-                      },
-                    },
-                    studio.name
-                  )
-                : h("span", { className: "sm-coverage-name" }, studio.name),
-              h("span", { className: "sm-small sm-muted sm-grow" }, (studio.accounts || []).join(", ")),
+            },
+            (studiosOpen ? "Hide" : "Show") + " per-studio breakdown (" + (report.studios || []).length + ")"
+          )
+        );
+        if (studiosOpen) {
+          (report.studios || []).forEach(function (studio) {
+            body.push(
               h(
-                "span",
-                { className: "sm-small sm-muted" },
-                formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
-              ),
-              studio.box_scene_count != null
-                ? h(
-                    "a",
-                    {
-                      href: "#sm-setup",
-                      className: "sm-small sm-box-count" + (behind ? " sm-box-count-behind" : ""),
-                      title: importSyncHint(studio, settings) + " Click to jump to Setup & sync.",
-                      onClick: function (event) {
-                        event.preventDefault();
-                        scrollToSetup();
-                      },
-                    },
-                    formatCount(imported) + " of " + formatCount(studio.box_scene_count) + " imported"
-                  )
-                : null,
-              h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
-            )
-          );
-        });
-        var behindRows = (report.studios || []).filter(function (studio) {
-          var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
-          return studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
-        });
-        if (behindRows.length) {
-          body.push(
-            h(
-              "div",
-              { key: "import-hint", className: "sm-small sm-muted mt-2" },
-              "Some studios show fewer imported scenes than their StashDB catalog - raise the import limit or clear the release-date filter in ",
-              h(
-                "a",
+                "div",
                 {
-                  href: "#sm-setup",
-                  className: "sm-link",
-                  onClick: function (event) {
-                    event.preventDefault();
-                    scrollToSetup();
-                  },
+                  key: "studio-" + (studio.id || studio.name),
+                  className:
+                    "sm-coverage-row sm-coverage-studio" +
+                    (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
                 },
-                "Setup & sync"
-              ),
-              ", then re-run the sync."
-            )
-          );
+                studio.id
+                  ? h(
+                      "a",
+                      {
+                        href: studioScenesUrl(studio),
+                        className: "sm-coverage-name sm-coverage-link",
+                        title: "Open this studio's scenes in Stash",
+                        onClick: function (event) {
+                          event.preventDefault();
+                          history.push(studioScenesUrl(studio));
+                        },
+                      },
+                      studio.name
+                    )
+                  : h("span", { className: "sm-coverage-name" }, studio.name),
+                h("span", { className: "sm-small sm-muted sm-grow" }, (studio.accounts || []).join(", ")),
+                h(
+                  "span",
+                  { className: "sm-small sm-muted" },
+                  formatCount(studio.local) + "/" + formatCount(studio.subscribed) + " (" + formatPercent(studio.local, studio.subscribed) + ")"
+                ),
+                importedLink(studio),
+                h("span", { className: "sm-small" }, formatCount(studio.missing) + " missing")
+              )
+            );
+          });
+          var behindRows = (report.studios || []).filter(function (studio) {
+            var imported = studio.imported_total != null ? studio.imported_total : studio.subscribed;
+            return studio.box_scene_count != null && (imported || 0) < studio.box_scene_count;
+          });
+          if (behindRows.length) {
+            body.push(
+              h(
+                "div",
+                { key: "import-hint", className: "sm-small sm-muted mt-2" },
+                "Some studios show fewer imported scenes than their StashDB catalog - raise the import limit or clear the release-date filter in ",
+                h(
+                  "a",
+                  {
+                    href: "#sm-setup",
+                    className: "sm-link",
+                    onClick: function (event) {
+                      event.preventDefault();
+                      scrollToSetup();
+                    },
+                  },
+                  "Setup & sync"
+                ),
+                ", then re-run the sync."
+              )
+            );
+          }
         }
       }
       body.push(
