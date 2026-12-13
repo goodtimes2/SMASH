@@ -1334,7 +1334,7 @@
         className: "sm-small",
         style: { fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" },
         placeholder:
-          '[{"match": "digitalplayground.com", "set_host": "site-ma.brazzers.com"}]',
+          '[{"match": "addon.example.com", "set_host": "members.example.com"}]',
         value: settings.stream_url_rewrites || "",
         onChange: function (event) {
           onOptionChange({ stream_url_rewrites: event.target.value });
@@ -1637,7 +1637,7 @@
         h(Form.Control, {
           type: "text",
           className: "sm-small sm-grow",
-          placeholder: tab === "stashdb" ? "Search StashDB studios (e.g. Brazzers, Mofos)" : "Search local studios",
+          placeholder: tab === "stashdb" ? "Search StashDB studios (e.g. a network or studio)" : "Search local studios",
           value: term,
           onChange: function (event) {
             setTerm(event.target.value);
@@ -2669,7 +2669,7 @@
           type: "text",
           className: "sm-account-name-input",
           value: account.name || "",
-          placeholder: "Account name (e.g. Brazzers / Aylo)",
+          placeholder: "Account name (e.g. the studio or bundle)",
           onChange: function (event) {
             onPatch(account.id, { name: event.target.value });
           },
@@ -2859,7 +2859,7 @@
           type: "text",
           className: "sm-small",
           style: { maxWidth: "18rem" },
-          placeholder: "e.g. site-ma.brazzers.com",
+          placeholder: "e.g. members.example.com",
           value: account.member_host || "",
           onChange: function (event) {
             onPatch(account.id, { member_host: event.target.value });
@@ -3556,7 +3556,7 @@
         h(Form.Control, {
           type: "text",
           className: "sm-small sm-grow",
-          placeholder: "Search StashDB studios (e.g. Brazzers, Mofos)",
+          placeholder: "Search StashDB studios (e.g. a network or studio)",
           value: term,
           onChange: function (event) {
             setTerm(event.target.value);

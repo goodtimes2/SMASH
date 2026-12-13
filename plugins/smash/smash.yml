@@ -144,5 +144,5 @@ settings:
     displayName: Apply subscription tags to scenes and studios
     description: >-
       When enabled (default), subscribed scenes and studios get the
-      "Subscribed" tag and a per-account tag such as "Sub: Brazzers".
+      "Subscribed" tag and a per-account tag such as "Sub: <account>".
     type: BOOLEAN

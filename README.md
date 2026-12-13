@@ -19,22 +19,13 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   No more bs websites.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
-- **Subscriptions that expire.**
-  Mark an account as *Lifetime* or *until a date* - and any single entry can
-  override it. Stream-only scenes of an expired subscription get a locked
-  treatment and point at your renew link, while everything you downloaded
-  keeps playing.
 - **Bundle addons.**
-  Sites your subscription includes through the member area (like Mofos via
-  Brazzers) sit in the same account, and their Watch links open the member
-  area automatically.
+  Sites your subscription includes through the member area sit in the same
+  account, and their Watch links open the member area automatically.
 - **Coverage reports and missing-download exports.**
   See how much of each subscription you have locally and export the missing
   list (JSON/CSV/TXT) from the page - or have the task write files for an
   external downloader to poll.
-- **"Worth it?" stats.**
-  Check any studio on StashDB before subscribing: catalog size, release pace,
-  local coverage and an approximate missing count.
 - **Kind to StashDB.**
   Incremental syncs, following the [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336).
 
@@ -94,7 +85,8 @@ To update a manual install later, replace the folder and reload again.
 Open the SMASH page at `<your Stash URL>/subscriptions` (there is
 also a **Subscriptions** link in the top navigation).
 
-1. Click **+ Add subscription account** and give it a name, e.g. `Brazzers`.
+1. Click **+ Add subscription account** and give it a name (e.g. the studio
+   or network it covers).
 2. In the account, use **Search StashDB** and look for a studio or network
    you're subscribed to.
    - **Studio** adds that single studio.
@@ -107,8 +99,8 @@ also a **Subscriptions** link in the top navigation).
      to leave it out.
    - **+ Add site** on a network row searches StashDB: sub-studios of the
      network join its grid; other studios and networks (for example an
-     addon like Mofos included in your bundle) are added as their own entry
-     in the same account, with **Add as studio** / **Add as network**.
+     addon included in your bundle) are added as their own entry in the
+     same account, with **Add as studio** / **Add as network**.
 3. Use **Local Stash studios** to add a studio you already have locally - the
    plugin reuses its existing StashDB link (no duplicates).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
@@ -183,7 +175,7 @@ main site's member area), two ways to make the Watch buttons open the member
 area instead of the tour/login side:
 
 **The easy way (per account):** set **Member area host** on the account
-(e.g. `site-ma.brazzers.com`) and click **via member** on each entry the
+(e.g. `members.example.com`) and click **via member** on each entry the
 subscription includes through that member area. The sync then rewrites
 those sites' URLs to the member host automatically (the original URL stays
 below as an alternate link). Entries added with **+ Add site** are flagged
@@ -244,8 +236,8 @@ identify by URL* or assign the file; the plugin will detect
 Every account is either **Lifetime** (the default - never expires) or
 **Until date** (with +1m / +3m / +1y presets or a date picker). Any entry
 can override that: click its status chip and pick **Follow account**,
-**Lifetime** or **Until date** - so an addon like Mofos can expire on its
-own date while the account stays lifetime. The manager page shows a status
+**Lifetime** or **Until date** - so one site can expire on its own date
+while the account stays lifetime. The manager page shows a status
 chip per account and per entry:
 
 | Status | Meaning |
@@ -274,11 +266,11 @@ the date - no task run needed for the visual treatment.
 The **Export Coverage & Missing List** task computes downloaded-vs-subscribed
 coverage per account and studio and stores the summary for the page:
 
-* The **Coverage report** panel shows the totals line plus one row per
-  studio/network, each with its own status pill (Lifetime / Expires ...)
-  and catalog size. Sub-studios collapse per network (**Hide sub-studios**)
-  to keep the list short. **Recompute** re-runs the task; every sync also
-  refreshes it (and the server files) at the end.
+* The **Coverage report** view shows local vs cloud videos: a totals line
+  plus one row per studio/network, each with its own status pill (Lifetime /
+  Expires ...) and catalog size. Sub-studios collapse per network (**Hide
+  sub-studios**) to keep the list short. **Recompute** re-runs the task;
+  every sync also refreshes it (and the server files) at the end.
 * Per studio, the StashDB catalog size sits next to the coverage
   ("25 of 983 imported") with a hint when the import is behind - typically
   the "Max scenes per studio per sync" limit or the release-date filter -
@@ -288,7 +280,7 @@ coverage per account and studio and stores the summary for the page:
   straight from the browser as `smash_missing_<studio>_<date>.<ext>` - the
   studio name is sanitized with underscores, and multi-studio exports use
   `<N>_studios` instead. The TXT is one URL per line, ready for
-  `yt-dlp -a smash_missing_Backroom_Casting_Couch_2026-12-13.txt`. Rows carry
+  `yt-dlp -a smash_missing_<studio>_<date>.txt`. Rows carry
   scene id, title, studio, account, access state, expiry, play count and the
   stream URL. Metadata-site links (theporndb/data18/iafd) are left out; the
   stream URL prefers the rewritten members link when a rule matched,
