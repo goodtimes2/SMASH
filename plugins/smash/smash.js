@@ -3265,9 +3265,6 @@
                 "sm-coverage-row sm-coverage-studio" +
                 (studio.group_id ? " sm-coverage-child" : " sm-coverage-network"),
             },
-            isNetwork && entryStat
-              ? h("span", { className: statusChipClass(entryStat.status) }, statusLabel(entryStat))
-              : null,
             studio.id
               ? h(
                   "a",
@@ -3283,6 +3280,9 @@
                   studio.name
                 )
               : h("span", { className: "sm-coverage-name" }, studio.name),
+            isNetwork && entryStat
+              ? h("span", { className: statusChipClass(entryStat.status) }, statusLabel(entryStat))
+              : null,
             hasKids
               ? h(
                   "button",
