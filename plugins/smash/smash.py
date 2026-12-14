@@ -22,7 +22,9 @@ reconcile Only reconcile the subscription tags (no StashDB import): the
 export    Compute downloaded-vs-subscribed coverage per account/studio
           (plus each target's StashDB catalog size) and write the
           missing-scene list to the configured export directory
-          (smash_missing.json / .csv / .txt). No library changes.
+          (smash_missing.json / .csv / .txt), plus the Known missing
+          links studio-outreach files (smash_known_missing_links.*).
+          No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
 
@@ -350,6 +352,124 @@ def unwrap_archive_url(url: str) -> Optional[str]:
     if netloc.endswith(":443"):
         netloc = netloc[:-4]
     return urlunparse(original_parsed._replace(netloc=netloc))
+
+
+def _stashbox_base_url(endpoint: str) -> str:
+    """The site base URL for a stash-box GraphQL endpoint (.../graphql dropped)."""
+    return re.sub(r"/graphql/?$", "", (endpoint or "").strip().rstrip("/"), flags=re.IGNORECASE)
+
+
+def _is_stashdb_endpoint(endpoint: str) -> bool:
+    host = _host_of(endpoint or "")
+    return host == "stashdb.org" or host.endswith(".stashdb.org")
+
+
+def other_site_links(stash_ids: Any, kind: str) -> List[str]:
+    """Scene/performer page links from stash-box ids on endpoints other than
+    StashDB - the outreach outputs only point at other known sites.
+
+    ``kind`` is ``"scenes"`` or ``"performers"``.
+    """
+    links: List[str] = []
+    for ref in stash_ids or []:
+        if not isinstance(ref, dict) or not ref.get("stash_id"):
+            continue
+        endpoint = str(ref.get("endpoint") or "")
+        if _is_stashdb_endpoint(endpoint):
+            continue
+        base = _stashbox_base_url(endpoint)
+        if not base:
+            continue
+        link = f"{base}/{kind}/{ref['stash_id']}"
+        if link not in links:
+            links.append(link)
+    return links
+
+
+def _performer_names(row: Dict[str, Any]) -> str:
+    return ", ".join(
+        performer.get("name") or ""
+        for performer in row.get("performers") or []
+        if performer.get("name")
+    )
+
+
+def _performer_line(row: Dict[str, Any]) -> str:
+    """Performer names with their profile links on other known sites."""
+    parts: List[str] = []
+    for performer in row.get("performers") or []:
+        name = performer.get("name") or ""
+        if not name:
+            continue
+        links = [link for link in performer.get("links") or [] if link]
+        parts.append(f"{name} ({', '.join(links)})" if links else name)
+    return ", ".join(parts)
+
+
+def known_missing_text(rows: Sequence[Dict[str, Any]]) -> str:
+    """The plain per-studio listing for the studio outreach export."""
+    lines = [
+        "Known missing links - scenes no longer available on your site",
+        "",
+    ]
+    order: List[str] = []
+    by_studio: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        studio = row.get("studio") or "Unknown studio"
+        if studio not in by_studio:
+            by_studio[studio] = []
+            order.append(studio)
+        by_studio[studio].append(row)
+    for studio in order:
+        lines.append(f"{studio}:")
+        for row in by_studio[studio]:
+            names = _performer_names(row)
+            head = f"  - {row.get('title') or ''}"
+            if row.get("date"):
+                head += f" ({row['date']})"
+            if names:
+                head += f" - {names}"
+            lines.append(head)
+            if any(performer.get("links") for performer in row.get("performers") or []):
+                lines.append(f"    performers: {_performer_line(row)}")
+            expected = row.get("expected_url") or row.get("stored_url") or ""
+            stored = row.get("stored_url") or ""
+            if expected:
+                lines.append(f"    page no longer available: {expected}")
+            elif stored:
+                lines.append(f"    page no longer available: {stored}")
+            if stored and stored != expected:
+                label = "archive snapshot" if _host_matches(_host_of(stored), ARCHIVE_URL_HOSTS) else "stored link"
+                lines.append(f"    {label}: {stored}")
+            if row.get("member_url"):
+                lines.append(f"    member route checked: {row['member_url']} (not present)")
+            for link in row.get("info_links") or []:
+                host = _host_of(link)
+                lines.append(f"    {(host + ': ') if host else ''}{link}")
+            if row.get("marked_at"):
+                lines.append(f"    marked: {str(row['marked_at'])[:10]}")
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def known_missing_email_text(rows: Sequence[Dict[str, Any]]) -> str:
+    """A ready-to-send e-mail: subject, greeting, listing and a closing."""
+    count = len(rows)
+    noun = "scene" if count == 1 else "scenes"
+    lines = [
+        f"Subject: Missing scenes on your site - restore request ({count} {noun})",
+        "",
+        "Hi,",
+        "",
+        "I subscribe to your site and notice that these scenes are no longer",
+        "available - their pages do not open any more (I checked the member area",
+        "too; links below). Could you let me know whether they can be restored,",
+        "or where they moved to?",
+        "",
+        known_missing_text(rows),
+        "Thanks!",
+    ]
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------
@@ -698,6 +818,11 @@ query SM_Scene($id: ID!) {
     }
     performers {
       id
+      name
+      stash_ids {
+        endpoint
+        stash_id
+      }
     }
     tags {
       id
@@ -775,6 +900,35 @@ query SM_StudiosByIds($ids: [ID!]) {
       id
       tags {
         id
+      }
+    }
+  }
+}
+"""
+
+Q_SCENES_BY_IDS = """
+query SM_ScenesByIds($ids: [Int!], $page: Int!) {
+  findScenes(scene_ids: $ids, filter: { page: $page, per_page: 500 }) {
+    count
+    scenes {
+      id
+      title
+      date
+      urls
+      performers {
+        name
+        stash_ids {
+          endpoint
+          stash_id
+        }
+      }
+      studio {
+        id
+        name
+      }
+      stash_ids {
+        endpoint
+        stash_id
       }
     }
   }
@@ -1328,6 +1482,28 @@ class StashClient(GraphQLClient):
         scene = data.get("findScene")
         return scene if isinstance(scene, dict) else None
 
+    def find_scenes_by_ids(self, scene_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+        """Scenes by id with title/date/performers/urls (outreach export)."""
+        found: Dict[str, Dict[str, Any]] = {}
+        ids = [str(i) for i in scene_ids]
+        for start in range(0, len(ids), 200):
+            chunk = [int(i) for i in ids[start : start + 200] if i.isdigit()]
+            if not chunk:
+                continue
+            try:
+                data = self.gql(Q_SCENES_BY_IDS, {"ids": chunk, "page": 1})
+            except ApiError:
+                # An older schema without the batch argument - fetch one by one.
+                for scene_id in chunk:
+                    scene = self.get_scene(str(scene_id))
+                    if scene:
+                        found[str(scene.get("id"))] = scene
+                continue
+            scenes = ((data.get("findScenes") or {}).get("scenes")) or []
+            for scene in scenes:
+                found[str(scene.get("id"))] = scene
+        return found
+
     def create_scene(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         result = self.gql(M_SCENE_CREATE, {"input": payload})
         return result.get("sceneCreate") or {}
@@ -1692,6 +1868,12 @@ STASHDB_QUEUE_SETTING = "stashdb_queue"
 STASHDB_SUBMISSIONS_SETTING = "stashdb_submissions"
 STASHDB_MAX_ATTEMPTS = 5
 
+# Scenes whose watch link is verified gone from the studio's site ("Link not
+# present" in the Broken or missing links panel). The panel keeps the list in
+# this setting; the export task writes it to smash_known_missing_links.{json,
+# csv,txt} for studio outreach.
+KNOWN_MISSING_SETTING = "known_missing_links"
+
 
 def parse_timestamp(value: Any) -> Optional[datetime]:
     """Parse an ISO-8601 timestamp (Stash/StashDB ``...Z`` form) to UTC."""
@@ -1916,6 +2098,19 @@ def parse_stashdb_queue(raw: Any) -> List[Dict[str, Any]]:
             }
         )
     return entries
+
+
+def parse_json_dict_list(raw: Any, label: str) -> List[Dict[str, Any]]:
+    """Parse a plugin setting that holds a JSON list of objects."""
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            log_warning(f"{label} is not valid JSON; ignoring it")
+            return []
+    if not isinstance(raw, list):
+        return []
+    return [entry for entry in raw if isinstance(entry, dict)]
 
 
 def _site_id_for_url(url: str, sites: Sequence[Dict[str, Any]]) -> str:
@@ -3158,10 +3353,13 @@ class SyncEngine:
         The summary (totals, per-account and per-studio coverage) is stored in
         the ``coverage_report`` plugin setting; the full missing-scene list is
         written to the configured ``export_path`` as smash_missing.json /
-        .csv / .txt. Nothing in the Stash library is modified.
+        .csv / .txt, and the Known missing links panel list as
+        smash_known_missing_links.json / .csv / .txt for studio outreach.
+        Nothing in the Stash library is modified.
         """
         index = self.stash.ensure_studio_index()
-        ok_hosts = collect_ok_hosts(self.state, self.stash.get_plugin_settings())
+        plugin_settings = self.stash.get_plugin_settings()
+        ok_hosts = collect_ok_hosts(self.state, plugin_settings)
         self._save_studio_hosts(index)
         today = date.today()
 
@@ -3509,12 +3707,19 @@ class SyncEngine:
             "studios": studio_rows,
         }
 
+        # The "Known missing links" panel marks scenes whose page is verified
+        # not present on the studio's site; the outreach export carries the
+        # scene name, release date, performers and the StashDB info.
+        known_missing_rows = self._known_missing_rows(plugin_settings.get(KNOWN_MISSING_SETTING))
+
         written: List[str] = []
         if self.options.export_path:
             if self.options.dry_run:
                 log_info(f"DRY RUN - would write the export files to {self.options.export_path}")
             else:
-                written = self._write_export_files(self.options.export_path, summary, missing_rows)
+                written = self._write_export_files(
+                    self.options.export_path, summary, missing_rows, known_missing_rows
+                )
         else:
             log_info("export_path is not set; skipping the server-side export files")
 
@@ -3535,8 +3740,9 @@ class SyncEngine:
         export_path: str,
         summary: Dict[str, Any],
         missing_rows: List[Dict[str, Any]],
+        known_missing_rows: Sequence[Dict[str, Any]] = (),
     ) -> List[str]:
-        """Write smash_missing.{json,csv,txt} to the export directory."""
+        """Write the missing-list and known-missing-links export files."""
         written: List[str] = []
         try:
             os.makedirs(export_path, exist_ok=True)
@@ -3584,10 +3790,69 @@ class SyncEngine:
             )
 
         txt_lines = [row["stream_url"] for row in missing_rows if row.get("stream_url")]
+
+        known_buffer = io.StringIO()
+        known_writer = csv.writer(known_buffer)
+        known_writer.writerow(
+            [
+                "scene_id",
+                "title",
+                "release_date",
+                "performers",
+                "performer_links",
+                "studio",
+                "info_links",
+                "expected_url",
+                "stored_url",
+                "member_url",
+                "marked_at",
+            ]
+        )
+        for row in known_missing_rows:
+            known_writer.writerow(
+                [
+                    row["scene_id"],
+                    row["title"],
+                    row["date"],
+                    _performer_names(row),
+                    " ".join(
+                        link
+                        for performer in row["performers"]
+                        for link in performer.get("links") or []
+                        if link
+                    ),
+                    row["studio"],
+                    " ".join(row.get("info_links") or []),
+                    row["expected_url"],
+                    row["stored_url"],
+                    row["member_url"],
+                    row["marked_at"],
+                ]
+            )
+
         files = {
             "smash_missing.json": json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
             "smash_missing.csv": buffer.getvalue(),
             "smash_missing.txt": ("\n".join(txt_lines) + "\n") if txt_lines else "",
+            "smash_known_missing_links.json": json.dumps(
+                {
+                    "generated_at": summary.get("finished_at"),
+                    "total": len(known_missing_rows),
+                    "entries": list(known_missing_rows),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            "smash_known_missing_links.csv": known_buffer.getvalue(),
+            "smash_known_missing_links.txt": known_missing_text(known_missing_rows),
+            "smash_known_missing_links_email.txt": known_missing_email_text(known_missing_rows),
+        }
+        row_counts = {
+            "smash_known_missing_links.json": len(known_missing_rows),
+            "smash_known_missing_links.csv": len(known_missing_rows),
+            "smash_known_missing_links.txt": len(known_missing_rows),
+            "smash_known_missing_links_email.txt": len(known_missing_rows),
         }
         for filename, content in files.items():
             path = os.path.join(export_path, filename)
@@ -3597,10 +3862,73 @@ class SyncEngine:
                     handle.write(content)
                 os.replace(temp_path, path)
                 written.append(path)
-                log_info(f"Wrote {path} ({len(missing_rows)} row(s))")
+                log_info(f"Wrote {path} ({row_counts.get(filename, len(missing_rows))} row(s))")
             except OSError as exc:
                 log_error(f"Could not write '{path}': {exc}")
         return written
+
+    def _known_missing_rows(self, raw: Any) -> List[Dict[str, Any]]:
+        """Build the studio outreach rows for the Known missing links panel.
+
+        The panel stores the scene id plus a snapshot (title, URLs); fresh
+        scene details (release date, performers, studio) are looked up here so
+        the export carries the full local metadata, falling back to the
+        snapshot for scenes that no longer exist. Profile/info links come only
+        from stash-box endpoints other than StashDB - the outputs must not
+        point at StashDB.
+        """
+        entries = parse_json_dict_list(raw, KNOWN_MISSING_SETTING)
+        if not entries:
+            return []
+        scenes: Dict[str, Dict[str, Any]] = {}
+        ids = [str(entry.get("scene_id") or "").strip() for entry in entries]
+        ids = [scene_id for scene_id in ids if scene_id]
+        if ids:
+            try:
+                scenes = self.stash.find_scenes_by_ids(ids)
+            except ApiError as exc:
+                log_warning(f"Could not load the known-missing scenes; using the stored snapshots: {exc}")
+        rows: List[Dict[str, Any]] = []
+        for entry in entries:
+            scene_id = str(entry.get("scene_id") or "").strip()
+            if not scene_id:
+                continue
+            scene = scenes.get(scene_id) or {}
+            performers: List[Dict[str, Any]] = []
+            for performer in scene.get("performers") or []:
+                if not isinstance(performer, dict) or not performer.get("name"):
+                    continue
+                performers.append(
+                    {
+                        "name": str(performer["name"]),
+                        "links": other_site_links(performer.get("stash_ids"), "performers"),
+                    }
+                )
+            studio = scene.get("studio") or {}
+            stored_url = str(entry.get("url") or "")
+            if not stored_url:
+                site_urls = [
+                    u.strip()
+                    for u in scene.get("urls") or []
+                    if isinstance(u, str) and u.strip() and not _host_matches(_host_of(u), METADATA_URL_HOSTS)
+                ]
+                stored_url = site_urls[0] if site_urls else ""
+            rows.append(
+                {
+                    "scene_id": scene_id,
+                    "title": str(scene.get("title") or entry.get("title") or ""),
+                    "date": str(scene.get("date") or ""),
+                    "performers": performers,
+                    "studio": str(studio.get("name") or entry.get("studio") or ""),
+                    "info_links": other_site_links(scene.get("stash_ids"), "scenes"),
+                    "expected_url": str(entry.get("expected_url") or ""),
+                    "stored_url": stored_url,
+                    "member_url": str(entry.get("member_url") or ""),
+                    "marked_at": str(entry.get("marked_at") or ""),
+                }
+            )
+        rows.sort(key=lambda row: ((row["studio"] or "").lower(), (row["title"] or "").lower()))
+        return rows
 
     # -------------------------------------------------------------- engine --
 
@@ -4073,7 +4401,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--nolink-tag-name", dest="nolink_tag_name", default=None,
                         help="Name of the 'No link' (no usable stream link) tag. Defaults to the plugin setting.")
     parser.add_argument("--export-path", dest="export_path", default=None,
-                        help="Directory for smash_missing.{json,csv,txt}. Defaults to the plugin setting.")
+                        help="Directory for smash_missing.{json,csv,txt} and smash_known_missing_links.{json,csv,txt}. Defaults to the plugin setting.")
     parser.add_argument("--stash-url", dest="stash_url", default=None,
                         help="Stash GraphQL URL. Defaults to the server connection from stdin, "
                              f"otherwise {DEFAULT_STASH_URL}.")

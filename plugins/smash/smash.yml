@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 1.1.2
+version: 1.1.3
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -32,8 +32,11 @@ tasks:
       Compute downloaded-vs-subscribed coverage for every enabled account
       (including each target's catalog size on StashDB) and write the missing
       (stream-only) scene list to the export directory as
-      smash_missing.json / .csv / .txt. Also refreshes the coverage summary
-      shown on the SMASH page. Makes no changes to your library.
+      smash_missing.json / .csv / .txt, plus the Known missing links studio
+      outreach files (smash_known_missing_links.json / .csv / .txt and the
+      ready-to-send _email.txt) when any scene is marked "Link not present".
+      Also refreshes the coverage summary shown on the SMASH page. Makes no
+      changes to your library.
     defaultArgs:
       mode: export
   - name: Submit StashDB Updates
@@ -141,6 +144,16 @@ settings:
       submitting to StashDB yet (the scene + the public URL to submit). The
       panel shows them with a "Submit all" action that moves them into the
       submission queue. Managed by the UI.
+    type: STRING
+  known_missing_links:
+    displayName: Known missing links (JSON, managed by the UI)
+    description: >-
+      Scenes whose stream link is verified not present on the studio's site
+      ("Link not present" in the "Broken or missing links" panel). Shown in
+      the panel's "Known missing links" group and written to
+      smash_known_missing_links.{json,csv,txt} (plus the ready-to-send
+      _email.txt) by the export task so you can ask the studio to restore
+      the content. Managed by the UI.
     type: STRING
   stashdb_submissions:
     displayName: StashDB submissions report (JSON, managed by the task)

@@ -20,8 +20,11 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Link repair handling.**
-  Now finds broken links and fast-tracks the repair in your database, plus
-  easy submit to StashDB (requires human verification).
+  Finds and fixes broken streaming links from your subs; verified fixes sync
+  to StashDB.
+- **Missing content help.**
+  Mark content that's gone from the site and export links + a ready-to-send
+  e-mail to ask the studio for it back.
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
@@ -183,6 +186,14 @@ those sites' URLs to the member host automatically (the original URL stays
 below as an alternate link). Entries added with **+ Add site** are flagged
 automatically.
 
+Next to it, the **Member search URL** field is optional: the repair box's
+**Search the member site for "…"** link (shown on every repair box) defaults
+to `<Member area host>/searchvideos?q={query}` - so
+Brazzers-style member sites work with no setup; sites that search
+differently can override the template here. `{query}` becomes the
+URL-encoded scene title, and if the account has no member host the studio's
+rewrite-rule member route is used instead.
+
 **The precise way (JSON):** use **Stream URL rewrites** for edge cases
 (custom paths, query parameters, multiple hosts). These rules take
 precedence over the member host. Each rule maps a site's canonical URLs
@@ -337,25 +348,57 @@ route to:
   the suggestion falls back to the studio's own member route - learned from
   the rule that covers the studio's domains - provided the URL has the path
   shape that rule translates. "use the original" stays available as an
-  alternative. Saving writes the URL back to the scene as its first URL
+  alternative. Every repair box also offers a **Search the member site for
+  "…"** link (default `<member host>/searchvideos?q={query}`, overridable
+  per account) - any suggestion can turn out dead, so you can find the
+  current page and paste its URL back. Saving writes the URL back to the
+  scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops
   the scene from the list.
+* **Known missing links** - when the page is genuinely gone from the
+  studio's site (the archive snapshot is all that is left), the repair box's
+  **Link not present** action moves the scene out of the off-site/no-link
+  lists and counts (per studio and host) into a **Known missing links**
+  group at the bottom of the panel. It stays there with its scene name, the
+  expected/archived/member links and the marked date, and **Restore** puts
+  it back any time. The group carries the studio outreach outputs: **Copy
+  e-mail template** (a ready-to-send subject + greeting + listing, copied to
+  the clipboard), **Download e-mail TXT**, **Download listing TXT**,
+  **Export CSV** and **Export JSON**. Every scene is ticked for the export
+  by default; untick single scenes or a whole studio (or use **All** /
+  **None**) to tailor the e-mail before copying - the ticks decide what all
+  the outputs contain. Rows carry the scene name, release
+  date, performers and the expected/archived/member URLs; profile and info
+  links are built only from stash-box ids on endpoints other than StashDB
+  (ThePornDB and other known sites) - the outputs never point at StashDB.
+  The CSV keeps performer names, performer links and scene info links in
+  separate columns; the JSON uses structured performer objects. The export
+  task writes the same data to
+  `smash_known_missing_links.{json,csv,txt}` plus the ready-to-send
+  `smash_known_missing_links_email.txt` in the export directory (the text
+  formats carry no plugin/source line, and the browser downloads use neutral
+  `missing_scenes_*` / `restore_request_*` names, so a forwarded file does
+  not reveal the plugin). The ticks only affect the panel's exports - the
+  export task's server-side files still cover every entry.
 * **Cleanup** - a fileless scene can be **deleted** straight from the list
   (with a confirmation). A future full sync can re-import it while it still
   exists on StashDB, so treat it as tidying rather than permanent removal.
-* **StashDB update** - tick **"Also submit the public URL to StashDB"** in
-  the repair box to submit right away; leave it unticked and the repair is
-  recorded as a **pending submission** instead, shown at the bottom of the
-  panel with an **Open to check** link and a **verified** box. Only entries
-  you marked verified are sent by **Submit verified** - that is the gate.
-  Submissions run server-side via the **Submit StashDB Updates** task (the
-  browser cannot reach StashDB - Stash's CSP blocks external connections).
-  The member link never goes there: the public form is derived by inverting
-  the rewrite rule (e.g. `site-ma.../scene/...` back to `www.../video/...`),
-  archive snapshots are replaced by it, and the edit goes through StashDB's
-  usual review (the edit comment links back to the project). Failed queue
-  entries are retried on the next run; the panel shows the last result.
-  Requires an API key with edit permission.
+* **StashDB update** - the repair box has two saves. **Save link** writes
+  the URL locally and, when the scene has a StashDB entry, keeps the public
+  URL as a **pending submission** (shown at the bottom of the panel with an
+  **Open to check** link and a **verified** box) - nothing is sent, and
+  **Submit verified** sends it whenever you are ready. **Save & sync to
+  StashDB** stays greyed out until you open the link with **verify** (any
+  edit to the URL re-locks it), then saves and sends it right away.
+  Submissions run server-side via the
+  **Submit StashDB Updates** task (the browser cannot reach StashDB - Stash's
+  CSP blocks external connections). The member link never goes there: the
+  public form is derived by inverting the rewrite rule (e.g.
+  `site-ma.../scene/...` back to `www.../video/...`), archive snapshots are
+  replaced by it, and the edit goes through StashDB's usual review (the edit
+  comment links back to the project). Failed queue entries are retried on
+  the next run; the panel shows the last result. Requires
+  an API key with edit permission.
 * The missing-list exports (`smash_missing.json/.csv`) carry a
   `link_state` column (`ok` / `archived` / `external` / `no_link`), so
   downloaders can skip or prioritise them.
@@ -431,7 +474,7 @@ plugins/smash/
 | --- | --- | --- |
 | Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`), no StashDB import |
-| Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list files, no library changes |
+| Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
