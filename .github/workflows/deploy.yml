@@ -2,8 +2,6 @@ name: Build channels
 
 on:
   push:
-    paths:
-      - 'plugins/**'
     branches:
       - main
       - dev
