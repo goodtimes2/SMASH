@@ -1,0 +1,40 @@
+name: Deploy to GitHub Pages
+
+# Runs after every channel build. workflow_run executes in the context of the
+# default branch, so the "github-pages" environment (which only accepts
+# deployments from main) approves it even when the build was triggered by a
+# push to dev. The published site always carries both channels.
+on:
+  workflow_run:
+    workflows: ["Build channels"]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the built site
+        uses: actions/download-artifact@v4
+        with:
+          name: pages-site
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: _site
+      - uses: actions/upload-pages-artifact@v5
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
