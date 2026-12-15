@@ -131,6 +131,10 @@ settings list - see [Expiry, coverage & prospects](#6-expiry-coverage--prospects
 Either click **Sync now** on the plugin page, or go to
 **Settings → Tasks** and run **Sync Subscriptions (StashDB)**.
 
+* **Sync:** the dropdown next to the buttons limits **Sync now**,
+  **Full sync** and **Dry run** to one studio or network - or leaves them on
+  every enabled subscription. Handy for re-importing a single studio after
+  adding it, or after changing the import limit for one target.
 * **Dry run** logs everything it would do without writing to Stash.
 * **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
   import).
@@ -141,6 +145,9 @@ Manual run (same code path, CLI flags) - for a bare-metal install:
 ```bash
 python3 ~/.stash/plugins/smash/smash.py --mode status
 # resolves studios, prints scene counts and account expiry, changes nothing
+
+python3 ~/.stash/plugins/smash/smash.py --mode sync --target <studio-id>
+# syncs only that studio/network (the id is the value of the Sync dropdown)
 
 python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-exports
 # writes smash_missing.{json,csv,txt}; changes nothing in your library
@@ -307,8 +314,10 @@ coverage per account and studio and stores the summary for the page:
 * Set an **export directory** (Settings → Plugins → SMASH, or the page) and
   the task also writes `smash_missing.{json,csv,txt}` there on every run -
   handy for a script or downloader that polls the file. SMASH never downloads
-  anything itself and stores no credentials; bring your own cookies for tools
-  like yt-dlp.
+  anything itself and uses no credentials of its own; bring your own cookies
+  for tools like yt-dlp. (The optional **Notes** on a studio *are* stored -
+  plain text, in the plugin state - so keep only what you would keep in your
+  Stash config.)
 * The scenes toolbar has a **Missing downloads** toggle backed by the
   `Missing` tag, which the tag task reconciles.
 

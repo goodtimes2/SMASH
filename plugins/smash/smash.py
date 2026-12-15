@@ -1065,6 +1065,10 @@ query SM_BoxSubStudios($id: ID!, $page: Int!, $per_page: Int!) {
   findStudio(id: $id) {
     id
     name
+    parent {
+      id
+      name
+    }
     sub_studios(input: { page: $page, per_page: $per_page }) {
       count
       studios {
@@ -1081,6 +1085,10 @@ query SM_BoxSubStudios($id: ID!) {
   findStudio(id: $id) {
     id
     name
+    parent {
+      id
+      name
+    }
     child_studios {
       id
       name
@@ -1683,29 +1691,39 @@ class StashBoxClient(GraphQLClient):
         studios = data.get("searchStudio") or []
         return {"count": len(studios), "studios": studios}
 
-    def get_sub_studios(self, studio_id: str) -> List[Dict[str, Any]]:
-        """Return all sub-studios of a studio (paged)."""
+    def get_sub_studios(self, studio_id: str) -> Dict[str, Any]:
+        """Sub-studios of a studio (paged), plus the studio's box parent.
+
+        Returns ``{"studios": [...], "parent": {"id", "name"} | None}``. The
+        parent lets the caller tell a mis-picked sub-studio (no children of
+        its own, but a network above it) from a genuine standalone studio.
+        """
         studios: List[Dict[str, Any]] = []
         if self.sub_studios_variant == 1:
             data = self.gql(BOX_QUERY_SUB_STUDIOS_V2, {"id": studio_id})
             studio = data.get("findStudio") or {}
-            return (studio.get("child_studios") or [])[:500]
+            return {
+                "studios": (studio.get("child_studios") or [])[:500],
+                "parent": studio.get("parent"),
+            }
 
         try:
             page = 1
+            parent: Optional[Dict[str, Any]] = None
             while page <= 20:
                 data = self.gql(
                     BOX_QUERY_SUB_STUDIOS_V1,
                     {"id": studio_id, "page": page, "per_page": 100},
                 )
                 studio = data.get("findStudio") or {}
+                parent = studio.get("parent")
                 block = studio.get("sub_studios") or {}
                 studios.extend(block.get("studios") or [])
                 count = block.get("count") or 0
                 if len(studios) >= count or not block.get("studios"):
                     break
                 page += 1
-            return studios
+            return {"studios": studios, "parent": parent}
         except GraphQLResponseError as exc:
             if "sub_studios" in str(exc):
                 self.sub_studios_variant = 1
@@ -1936,6 +1954,7 @@ class SyncOptions:
     mode: str = "sync"
     dry_run: bool = False
     full: bool = False  # ignore stored watermarks and walk the whole catalog
+    only_target: Optional[str] = None  # sync only this studio/network (StashDB box id)
     limit: int = 0  # max scenes per studio per run; 0 = no limit
     only_after: Optional[str] = None
     subscribed_tag_name: str = "Subscribed"
@@ -1972,6 +1991,9 @@ class SyncOptions:
         options.dry_run = bool(cli.dry_run) or cls._as_bool(task_args.get("dry_run"), False)
 
         options.full = bool(cli.full) or cls._as_bool(task_args.get("full"), False)
+
+        target_raw = cli.target or task_args.get("target") or ""
+        options.only_target = str(target_raw).strip() or None
 
         limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
         try:
@@ -3962,17 +3984,41 @@ class SyncEngine:
                 if not box_id:
                     continue
                 try:
-                    children = self.box.get_sub_studios(box_id)
+                    info = self.box.get_sub_studios(box_id)
                 except ApiError as exc:
                     log_debug(f"Sub-studio prefetch failed for '{entry.get('name')}': {exc}")
                     continue
+                children = info.get("studios") or []
                 entry["children"] = [
                     {"box_id": str(c.get("id")), "name": c.get("name") or str(c.get("id"))}
                     for c in children[:300]
                     if c.get("id")
                 ]
+                # Remember that this studio's children have been looked up,
+                # so the page can show "no sub-studios on StashDB" instead of
+                # promising a load that will never come.
+                entry["children_checked"] = True
+                parent = info.get("parent") or {}
+                if entry["children"]:
+                    entry.pop("network_hint", None)
+                    log_debug(f"Filled {len(entry['children'])} sub-studio(s) for '{entry.get('name')}'")
+                elif parent.get("id"):
+                    # A parent but no children: the entry points at a
+                    # sub-studio, not at the network itself (e.g. "Naughty
+                    # America" vs "Naughty America (Network)"). Keep the
+                    # network around so the page can offer a switch.
+                    entry["network_hint"] = {
+                        "box_id": str(parent["id"]),
+                        "name": parent.get("name") or str(parent["id"]),
+                    }
+                    log_info(
+                        f"'{entry.get('name')}' has no sub-studios on StashDB - "
+                        f"its network is '{entry['network_hint']['name']}'"
+                    )
+                else:
+                    entry.pop("network_hint", None)
+                    log_info(f"'{entry.get('name')}' has no sub-studios on StashDB (standalone studio)")
                 changed = True
-                log_debug(f"Filled {len(entry['children'])} sub-studio(s) for '{entry.get('name')}'")
         if changed and not self.options.dry_run:
             try:
                 self.stash.save_plugin_setting("state", json.dumps(state))
@@ -3982,6 +4028,14 @@ class SyncEngine:
 
     def run_sync(self) -> Dict[str, Any]:
         targets = collect_targets(self.state)
+        if self.options.only_target:
+            wanted = self.options.only_target
+            targets = [target for target in targets if target["box_id"] == wanted]
+            if not targets:
+                raise ApiError(
+                    f"No enabled subscription matches {wanted}. Pick a studio from the "
+                    "sync dropdown, or clear it to sync every enabled subscription."
+                )
         if not targets:
             raise ApiError(
                 "No enabled subscriptions found. Open "
@@ -4386,6 +4440,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--full", action="store_true",
                         help="Ignore stored sync watermarks and walk the whole StashDB catalog for "
                              "every target (watermarks still advance afterwards).")
+    parser.add_argument("--target", default=None,
+                        help="Sync only the subscription with this StashDB studio id (box id).")
     parser.add_argument("--limit", type=int, default=None,
                         help="Max scenes per studio per run (0 = no limit). Defaults to the plugin setting.")
     parser.add_argument("--after", default=None, help="Only scenes released after YYYY-MM-DD.")

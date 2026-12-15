@@ -42,6 +42,7 @@
   var useEffect = React.useEffect;
   var useMemo = React.useMemo;
   var useCallback = React.useCallback;
+  var useRef = React.useRef;
 
   var Router = api.libraries.ReactRouterDOM;
   var Bootstrap = api.libraries.Bootstrap;
@@ -610,17 +611,21 @@
     };
   }
 
-  function searchBoxStudios(endpoint, apiKey, term) {
+  function searchBoxStudiosPage(endpoint, apiKey, term, page, perPage) {
     var variants = [
-      { query: BOX_STUDIO_SEARCH_V1, variables: { term: term, page: 1, per_page: 25 } },
-      { query: BOX_STUDIO_SEARCH_V2, variables: { term: term, page: 1, per_page: 25 } },
-      { query: BOX_STUDIO_SEARCH_V3, variables: { term: term, limit: 25 } },
+      { query: BOX_STUDIO_SEARCH_V1, variables: { term: term, page: page, per_page: perPage } },
+      { query: BOX_STUDIO_SEARCH_V2, variables: { term: term, page: page, per_page: perPage } },
+      { query: BOX_STUDIO_SEARCH_V3, variables: { term: term, limit: perPage } },
     ];
     function attempt(index) {
       return stashBoxRequest(endpoint, apiKey, variants[index].query, variants[index].variables)
         .then(function (data) {
-          var studios = data.queryStudios ? data.queryStudios.studios || [] : data.searchStudio || [];
-          return studios.map(normalizeBoxStudio);
+          var block = data.queryStudios;
+          var studios = block ? block.studios || [] : data.searchStudio || [];
+          return {
+            count: block ? block.count || studios.length : studios.length,
+            studios: studios.map(normalizeBoxStudio),
+          };
         })
         .catch(function (error) {
           if (index + 1 < variants.length) {
@@ -630,6 +635,12 @@
         });
     }
     return attempt(0);
+  }
+
+  function searchBoxStudios(endpoint, apiKey, term) {
+    return searchBoxStudiosPage(endpoint, apiKey, term, 1, 25).then(function (block) {
+      return block.studios;
+    });
   }
 
   /*
@@ -700,6 +711,114 @@
           return [];
         });
     });
+  }
+
+  /*
+   * Paged search straight from the browser. The server-side scrape
+   * (scrapeSingleStudio) returns the single best match per box, so a network
+   * whose name is also used by one of its sub-studios - "Naughty America"
+   * vs "Naughty America (Network)" - resolves to the sub-studio and the
+   * network stays hidden. Walking a few pages of the direct search surfaces
+   * it again, however deep below its own sub-studios it sits.
+   */
+  function searchBoxStudiosDirect(boxInfo, term, maxPages) {
+    var perPage = 25;
+    var collected = [];
+    var seen = {};
+    function fetchPage(page) {
+      return searchBoxStudiosPage(boxInfo.endpoint, boxInfo.apiKey, term, page, perPage).then(function (block) {
+        block.studios.forEach(function (studio) {
+          if (!studio.boxId || seen[studio.boxId]) {
+            return;
+          }
+          seen[studio.boxId] = true;
+          collected.push(studio);
+        });
+        if (page < maxPages && block.studios.length === perPage && collected.length < block.count) {
+          return fetchPage(page + 1);
+        }
+        return collected;
+      });
+    }
+    return fetchPage(1);
+  }
+
+  /* Merge the proxy results into the direct ones, keeping the proxy's order
+     and filling in sub-studio counts where only the direct search knows them. */
+  function mergeStudioResults(primary, extra) {
+    var extraById = {};
+    extra.forEach(function (studio) {
+      extraById[studio.boxId] = studio;
+    });
+    var merged = [];
+    var seen = {};
+    primary.forEach(function (studio) {
+      var known = extraById[studio.boxId];
+      if (known) {
+        studio = Object.assign({}, studio, {
+          parentId: studio.parentId || known.parentId,
+          parentName: studio.parentName || known.parentName,
+          subStudioCount: studio.subStudioCount != null ? studio.subStudioCount : known.subStudioCount,
+        });
+      }
+      seen[studio.boxId] = true;
+      merged.push(studio);
+    });
+    extra.forEach(function (studio) {
+      if (!seen[studio.boxId]) {
+        seen[studio.boxId] = true;
+        merged.push(studio);
+      }
+    });
+    return merged;
+  }
+
+  /*
+   * The search every add panel uses: the server-side proxy match plus the
+   * paged direct search, with networks (studios that have sub-studios)
+   * floated to the top - the parent of a shared-name result becomes the
+   * obvious pick. Stash's CSP usually blocks the direct side (the plugin
+   * page may only talk to Stash itself), so it quietly degrades to the
+   * proxy results.
+   */
+  function searchBoxStudiosMerged(boxInfo, term) {
+    function settle(promise) {
+      return promise.then(
+        function (studios) {
+          return { ok: true, studios: studios };
+        },
+        function () {
+          return { ok: false, studios: [] };
+        }
+      );
+    }
+    return Promise.all([
+      settle(searchBoxStudiosProxied(boxInfo, term)),
+      settle(searchBoxStudiosDirect(boxInfo, term, 4)),
+    ]).then(function (results) {
+      var proxied = results[0];
+      var direct = results[1];
+      if (!proxied.ok && !direct.ok) {
+        throw new Error("Could not search StashDB - neither the Stash backend nor the browser could reach it.");
+      }
+      var merged = mergeStudioResults(proxied.studios, direct.studios);
+      return merged.sort(function (a, b) {
+        return (b.subStudioCount > 0 ? 1 : 0) - (a.subStudioCount > 0 ? 1 : 0);
+      });
+    });
+  }
+
+  /* The studio a "Network" add targets: the result itself when it is
+     top-level, or its StashDB parent when the result is a sub-studio -
+     searching "Naughty America" lands on the sub-studio, while the network
+     is "Naughty America (Network)". The parent add works off the fields the
+     search already carries, so no extra stash-box call is needed (the
+     sub-studio list fills in on the next sync). */
+  function networkTargetFor(studio) {
+    if (studio.parentId) {
+      return { boxId: String(studio.parentId), name: studio.parentName || String(studio.parentId) };
+    }
+    return { boxId: String(studio.boxId), name: studio.name };
   }
 
   /* ------------------------------------------------------------ ui utils -- */
@@ -1781,6 +1900,49 @@
     );
   }
 
+  /* The enabled sync targets for the "Sync:" dropdown, in the same shape the
+     server collects them: enabled networks/studios, with children covered by
+     an enabled parent left out (they sync with the network). */
+  function syncTargetOptions(state) {
+    var options = [];
+    var seen = {};
+    var accounts = ((state && state.accounts) || []).filter(function (account) {
+      return account && account.enabled !== false;
+    });
+    var multiAccount = accounts.length > 1;
+    accounts.forEach(function (account) {
+      var entries = (account.studios || []).filter(function (entry) {
+        return entry && entry.box_id && entry.enabled !== false;
+      });
+      var enabledParents = {};
+      entries.forEach(function (entry) {
+        if (entry.kind === "parent") {
+          enabledParents[String(entry.box_id)] = true;
+        }
+      });
+      entries.forEach(function (entry) {
+        var network = entry.kind === "parent";
+        if (!network && entry.parent_box_id && enabledParents[String(entry.parent_box_id)]) {
+          return; // covered by the enabled network
+        }
+        var id = String(entry.box_id);
+        if (seen[id]) {
+          return;
+        }
+        seen[id] = true;
+        var label = (entry.name || id) + (network ? " (network)" : "");
+        if (multiAccount) {
+          label += " \u2014 " + ((account.name || "").trim() || "Subscription");
+        }
+        options.push({ id: id, label: label });
+      });
+    });
+    options.sort(function (a, b) {
+      return a.label.localeCompare(b.label);
+    });
+    return options;
+  }
+
   function OptionsPanel(props) {
     var settings = props.settings;
     var boxInfo = props.boxInfo;
@@ -1793,6 +1955,9 @@
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
     var report = props.report;
+    var syncTarget = props.syncTarget || "";
+    var syncTargets = props.syncTargets || [];
+    var onSyncTargetChange = props.onSyncTargetChange;
 
     return h(
       Panel,
@@ -1819,6 +1984,28 @@
       h(
         "div",
         { className: "sm-row mt-2" },
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Sync: ",
+          h(
+            Form.Control,
+            {
+              as: "select",
+              className: "sm-small",
+              style: { maxWidth: "17rem" },
+              value: syncTarget,
+              title: "Limit Sync now, Full sync and Dry run to one studio or network",
+              onChange: function (event) {
+                onSyncTargetChange(event.target.value);
+              },
+            },
+            h("option", { value: "" }, "All studios"),
+            syncTargets.map(function (target) {
+              return h("option", { key: target.id, value: target.id }, target.label);
+            })
+          )
+        ),
         h(Button, { variant: "primary", className: "sm-small", onClick: onRun }, "Sync now"),
         h(
           Button,
@@ -2098,7 +2285,7 @@
       setError(null);
       setResults(null);
       if (tab === "stashdb") {
-        searchBoxStudiosProxied(boxInfo, query)
+        searchBoxStudiosMerged(boxInfo, query)
           .then(function (studios) {
             setResults(studios);
           })
@@ -2140,11 +2327,11 @@
 
     function addBoxStudio(studio, asNetwork) {
       var existing = existingBoxIds();
-      if (existing[studio.boxId]) {
-        Toast.error("'" + studio.name + "' is already part of this account");
-        return;
-      }
       if (!asNetwork) {
+        if (existing[studio.boxId]) {
+          Toast.error("'" + studio.name + "' is already part of this account");
+          return;
+        }
         onAdd({
           box_id: studio.boxId,
           name: studio.name,
@@ -2156,20 +2343,30 @@
         Toast.success("Added " + studio.name);
         return;
       }
+      /* "Network" adds the network behind the result: the studio itself
+         when it is top-level, or its StashDB parent when the result is a
+         sub-studio. A sub-studio added as a network would never load any
+         children - its row would sit on "sub-studios load on the next
+         sync" forever. */
+      var target = networkTargetFor(studio);
+      if (existing[target.boxId]) {
+        Toast.error("'" + target.name + "' is already part of this account");
+        return;
+      }
       setBusy(true);
-      fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, studio.boxId)
+      fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, target.boxId)
         .then(function (children) {
           onAdd({
-            box_id: studio.boxId,
-            name: studio.name,
+            box_id: target.boxId,
+            name: target.name,
             kind: "parent",
             enabled: true,
             children: children,
           });
           Toast.success(
             children.length
-              ? "Added network " + studio.name + " with " + children.length + " sub-studio(s)"
-              : "Added network " + studio.name
+              ? "Added network " + target.name + " with " + children.length + " sub-studio(s)"
+              : "Added network " + target.name + " - sub-studios load on the next sync"
           );
         })
         .finally(function () {
@@ -2216,6 +2413,8 @@
         if (result.local && !result.stashId) {
           meta.push("no StashDB link");
         }
+        var networkTarget = networkTargetFor(result);
+        var networkIsParent = networkTarget.boxId !== String(result.boxId);
         rows.push(
           h(
             "div",
@@ -2247,23 +2446,33 @@
                     {
                       size: "sm",
                       variant: result.subStudioCount > 0 ? "primary" : "secondary",
+                      title: "Add just this site",
                       onClick: function () {
                         addBoxStudio(result, false);
                       },
                     },
                     "Studio"
                   ),
-                  h(
-                    Button,
-                    {
-                      size: "sm",
-                      variant: "secondary",
-                      onClick: function () {
-                        addBoxStudio(result, true);
-                      },
-                    },
-                    "Network"
-                  )
+                  networkIsParent || result.subStudioCount !== 0
+                    ? h(
+                        Button,
+                        {
+                          size: "sm",
+                          variant: "secondary",
+                          title: networkIsParent
+                            ? "Add the network '" +
+                              networkTarget.name +
+                              "' - this studio is one of its sub-studios"
+                            : result.subStudioCount > 0
+                            ? "Add this network with its " + result.subStudioCount + " sub-studios"
+                            : "Add as a network with its sub-studios",
+                          onClick: function () {
+                            addBoxStudio(result, true);
+                          },
+                        },
+                        networkIsParent ? "Network: " + networkTarget.name : "Network"
+                      )
+                    : null
                 )
           )
         );
@@ -2664,7 +2873,7 @@
       setError(null);
       setResults(null);
       setAdded(null);
-      searchBoxStudiosProxied(boxInfo, query)
+      searchBoxStudiosMerged(boxInfo, query)
         .then(function (studios) {
           var matches = [];
           var others = [];
@@ -2742,6 +2951,8 @@
             : studio.subStudioCount > 0
             ? "network \u00b7 separate from " + entry.name
             : "separate from " + entry.name;
+          var networkTarget = networkTargetFor(studio);
+          var networkIsParent = networkTarget.boxId !== String(studio.boxId);
           rows.push(
             h(
               "div",
@@ -2770,23 +2981,24 @@
                   },
                   "Add as studio"
                 ),
-                studio.parentId
-                  ? null
-                  : h(
-                      Button,
-                      {
-                        size: "sm",
-                        variant: "secondary",
-                        className: "sm-small",
-                        onClick: function () {
-                          if (onAddSite) {
-                            onAddSite(studio, true);
-                          }
-                          setAdded(studio.name + " to this account");
-                        },
-                      },
-                      "Add as network"
-                    )
+                h(
+                  Button,
+                  {
+                    size: "sm",
+                    variant: "secondary",
+                    className: "sm-small",
+                    title: networkIsParent
+                      ? "Add the network '" + networkTarget.name + "' - this studio is one of its sub-studios"
+                      : "Add this network with its sub-studios",
+                    onClick: function () {
+                      if (onAddSite) {
+                        onAddSite(studio, true);
+                      }
+                      setAdded((networkIsParent ? networkTarget.name : studio.name) + " to this account");
+                    },
+                  },
+                  networkIsParent ? "Add network: " + networkTarget.name : "Add as network"
+                )
               )
             )
           );
@@ -2833,6 +3045,119 @@
     );
   }
 
+  /* Notes for a top-level entry: free text (logins, renewal notes ...).
+     Typing is kept local and saved shortly after the last keystroke (and on
+     blur), so a long note isn't one save per character. */
+  function EntryNotes(props) {
+    var entry = props.entry;
+    var onSave = props.onSave;
+    var Toast = api.hooks.useToast();
+    var pair = useState(entry.notes || "");
+    var text = pair[0];
+    var setText = pair[1];
+    var timer = useRef(null);
+    var saveRef = useRef(onSave);
+    saveRef.current = onSave;
+    var textRef = useRef(text);
+    textRef.current = text;
+    var confirmState = useState(false);
+    var confirmClear = confirmState[0];
+    var setConfirmClear = confirmState[1];
+
+    useEffect(function () {
+      return function () {
+        if (timer.current) {
+          window.clearTimeout(timer.current);
+        }
+      };
+    }, []);
+
+    function schedule(value) {
+      setText(value);
+      if (timer.current) {
+        window.clearTimeout(timer.current);
+      }
+      timer.current = window.setTimeout(function () {
+        timer.current = null;
+        saveRef.current(value);
+      }, 600);
+    }
+
+    function flush() {
+      if (timer.current) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+        saveRef.current(textRef.current);
+      }
+    }
+
+    function copy() {
+      copyTextToClipboard(text)
+        .then(function () {
+          Toast.success("Notes copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - select the text and copy it manually");
+        });
+    }
+
+    function clear() {
+      if (!confirmClear) {
+        setConfirmClear(true);
+        return;
+      }
+      setConfirmClear(false);
+      setText("");
+      if (timer.current) {
+        window.clearTimeout(timer.current);
+        timer.current = null;
+      }
+      saveRef.current("");
+    }
+
+    return h(
+      "div",
+      { className: "sm-entry-notes" },
+      h(Form.Control, {
+        as: "textarea",
+        rows: 3,
+        className: "sm-small sm-notes-input",
+        placeholder: "Logins, renewal notes\u2026",
+        value: text,
+        onChange: function (event) {
+          schedule(event.target.value);
+        },
+        onBlur: flush,
+      }),
+      h(
+        "div",
+        { className: "sm-row mt-1" },
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !String(text).trim(),
+            onClick: copy,
+          },
+          "Copy"
+        ),
+        h(
+          Button,
+          {
+            variant: "link",
+            size: "sm",
+            className: "sm-small text-danger p-0",
+            onClick: clear,
+          },
+          confirmClear ? "Confirm clear" : "Clear"
+        ),
+        h("span", { className: "sm-small sm-muted" }, "Saved in the plugin settings (plain text)")
+      )
+    );
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -2844,6 +3169,7 @@
     var onSetChildren = props.onSetChildren;
     var onAddSubSite = props.onAddSubSite;
     var onPatchEntry = props.onPatchEntry;
+    var Toast = api.hooks.useToast();
 
     var entries = account.studios || [];
     var status = accountStatus(account);
@@ -2870,11 +3196,31 @@
     var expiryOpenState = useState({});
     var expiryOpen = expiryOpenState[0];
     var setExpiryOpen = expiryOpenState[1];
+    var notesOpenState = useState({});
+    var notesOpen = notesOpenState[0];
+    var setNotesOpen = notesOpenState[1];
 
     function toggleExpiryEditor(boxId) {
       var next = Object.assign({}, expiryOpen);
       next[String(boxId)] = !next[String(boxId)];
       setExpiryOpen(next);
+    }
+
+    function toggleNotesEditor(boxId) {
+      var next = Object.assign({}, notesOpen);
+      next[String(boxId)] = !next[String(boxId)];
+      setNotesOpen(next);
+    }
+
+    /* One-tap copy of an entry's notes (works on plain-HTTP Stash too). */
+    function copyEntryNotes(entry) {
+      copyTextToClipboard(String(entry.notes || ""))
+        .then(function () {
+          Toast.success("Notes copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - open the notes and copy the text manually");
+        });
     }
 
     function setEntryConfirm(boxId, value) {
@@ -2992,23 +3338,26 @@
     });
 
     /* Add a studio/network from the panel's "other results" as its own entry
-       in this account, flagged via-member (an addon of this subscription). */
+       in this account, flagged via-member (an addon of this subscription).
+       "As network" targets the network behind the result - its StashDB
+       parent when the result is a sub-studio. */
     function addAccountSite(studio, asNetwork) {
       if (!onAddEntry || !studio || !studio.boxId) {
         return;
       }
+      var target = asNetwork ? networkTargetFor(studio) : null;
       var base = {
-        box_id: String(studio.boxId),
-        name: studio.name,
+        box_id: String(target ? target.boxId : studio.boxId),
+        name: target ? target.name : studio.name,
         kind: asNetwork ? "parent" : studio.parentId ? "child" : "parent",
-        parent_box_id: studio.parentId || null,
-        parent_name: studio.parentName || null,
+        parent_box_id: asNetwork ? null : studio.parentId || null,
+        parent_name: asNetwork ? null : studio.parentName || null,
         enabled: true,
         via_member: true,
       };
       function revealEntry() {
         window.setTimeout(function () {
-          var element = document.getElementById("sm-entry-" + account.id + "-" + String(studio.boxId));
+          var element = document.getElementById("sm-entry-" + account.id + "-" + String(base.box_id));
           if (element && element.scrollIntoView) {
             element.scrollIntoView({ behavior: "smooth", block: "center" });
           }
@@ -3019,7 +3368,7 @@
         revealEntry();
         return;
       }
-      fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, studio.boxId).then(function (children) {
+      fetchBoxSubStudios(boxInfo.endpoint, boxInfo.apiKey, base.box_id).then(function (children) {
         onAddEntry(account.id, Object.assign({}, base, { children: children }));
         revealEntry();
       });
@@ -3064,6 +3413,7 @@
       var ownExpiry = entry.expires_at != null && String(entry.expires_at).trim() !== "";
       var ownLifetime = ownExpiry && String(entry.expires_at).trim().toLowerCase() === "lifetime";
       var ownDate = ownExpiry && !ownLifetime;
+      var hasNotes = !!(entry.notes && String(entry.notes).trim());
 
       var childRows = visibleChildren.map(function (child) {
         var checked = childChecked(child);
@@ -3120,7 +3470,41 @@
                 children.length + (children.length === 1 ? " sub-studio" : " sub-studios") + " \u00b7 " + enabledCount + " enabled"
               )
             : isNetwork
-            ? h("span", { className: "sm-small sm-muted" }, "sub-studios load on the next sync")
+            ? h(
+                "span",
+                {
+                  className: "sm-small sm-muted",
+                  title: entry.children_checked
+                    ? "The last sync found no sub-studios for this studio on StashDB."
+                    : "The sync task fills this in - run a sync to load the sub-studios.",
+                },
+                entry.children_checked ? "no sub-studios on StashDB" : "sub-studios load on the next sync"
+              )
+            : null,
+          isNetwork && !children.length && entry.network_hint && entry.network_hint.name
+            ? h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title:
+                    "'" + entry.name + "' has no sub-studios on StashDB - '" + entry.network_hint.name +
+                    "' is its network. Switch this entry to the network; the next sync loads the sub-studios.",
+                  onClick: function () {
+                    if (onPatchEntry) {
+                      onPatchEntry(account.id, entry.box_id, {
+                        box_id: entry.network_hint.box_id,
+                        name: entry.network_hint.name,
+                        children: [],
+                        children_checked: false,
+                        network_hint: null,
+                      });
+                    }
+                  },
+                },
+                "Use '" + entry.network_hint.name + "'"
+              )
             : null,
           account.member_host
             ? h(
@@ -3171,6 +3555,36 @@
                 isOpen ? "Hide sub-studios" : "Show sub-studios"
               )
             : null,
+          hasNotes
+            ? h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: "Copy this entry's notes to the clipboard",
+                  onClick: function () {
+                    copyEntryNotes(entry);
+                  },
+                },
+                "Copy"
+              )
+            : null,
+          h(
+            Button,
+            {
+              variant: hasNotes ? "secondary" : "link",
+              size: "sm",
+              className: "sm-small" + (hasNotes ? "" : " p-0"),
+              title: hasNotes
+                ? "Show or edit this entry's notes"
+                : "Add notes (logins, renewal info\u2026) to this entry",
+              onClick: function () {
+                toggleNotesEditor(entry.box_id);
+              },
+            },
+            notesOpen[String(entry.box_id)] ? "Close notes" : hasNotes ? "Notes \u2022" : "Notes"
+          ),
           h(
             Button,
             confirmRemove[String(entry.box_id)]
@@ -3209,6 +3623,14 @@
               )
             : null
         ),
+        notesOpen[String(entry.box_id)]
+          ? h(EntryNotes, {
+              entry: entry,
+              onSave: function (value) {
+                onPatchEntry(account.id, entry.box_id, { notes: value });
+              },
+            })
+          : null,
         expiryOpen[String(entry.box_id)]
           ? h(
               "div",
@@ -6462,7 +6884,7 @@
       setError(null);
       setResults(null);
       setExpanded(null);
-      searchBoxStudiosProxied(boxInfo, query)
+      searchBoxStudiosMerged(boxInfo, query)
         .then(function (studios) {
           setResults(studios);
         })
@@ -6592,6 +7014,9 @@
     var reloadState = useState(0);
     var reloadFlag = reloadState[0];
     var setReloadFlag = reloadState[1];
+    var syncTargetState = useState("");
+    var syncTarget = syncTargetState[0];
+    var setSyncTarget = syncTargetState[1];
 
     useEffect(function () {
       var cancelled = false;
@@ -6883,11 +7308,16 @@
         });
     }
 
-    function queueTask(taskName, argsMap) {
+    function queueTask(taskName, argsMap, note) {
       runPluginTask(taskName, argsMap)
         .then(function (result) {
           var jobId = result && result.data ? result.data.runPluginTask : null;
-          Toast.success("Task queued" + (jobId ? " (job " + jobId + ")" : "") + " - follow it under Settings \u2192 Tasks");
+          Toast.success(
+            "Task queued" +
+              (note ? " for " + note : "") +
+              (jobId ? " (job " + jobId + ")" : "") +
+              " - follow it under Settings \u2192 Tasks"
+          );
         })
         .catch(function (err) {
           Toast.error(String(err && err.message ? err.message : err));
@@ -6917,6 +7347,15 @@
     } else if (loadError) {
       content.push(h(Alert, { variant: "danger", key: "error" }, "Could not load plugin configuration: " + loadError));
     } else {
+      var syncTargets = syncTargetOptions(pluginState);
+      var selectedTarget = null;
+      syncTargets.forEach(function (target) {
+        if (target.id === syncTarget) {
+          selectedTarget = target;
+        }
+      });
+      var effectiveSyncTarget = selectedTarget ? selectedTarget.id : "";
+      var syncNote = selectedTarget ? selectedTarget.label : "";
       content.push(
         h(OptionsPanel, {
           key: "options",
@@ -6924,18 +7363,29 @@
           boxInfo: boxInfo,
           saving: saving,
           report: report,
+          syncTarget: effectiveSyncTarget,
+          syncTargets: syncTargets,
+          onSyncTargetChange: setSyncTarget,
           onOptionChange: onOptionChange,
           onRun: function () {
-            queueTask(TASK_SYNC, {});
+            queueTask(TASK_SYNC, effectiveSyncTarget ? { target: effectiveSyncTarget } : {}, syncNote);
           },
           onFullSync: function () {
-            queueTask(TASK_SYNC, { full: "true" });
+            queueTask(
+              TASK_SYNC,
+              effectiveSyncTarget ? { full: "true", target: effectiveSyncTarget } : { full: "true" },
+              syncNote
+            );
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
           },
           onDryRun: function () {
-            queueTask(TASK_SYNC, { dry_run: "true" });
+            queueTask(
+              TASK_SYNC,
+              effectiveSyncTarget ? { dry_run: "true", target: effectiveSyncTarget } : { dry_run: "true" },
+              syncNote
+            );
           },
           onCreateTag: onCreateTag,
           onReload: function () {
