@@ -90,6 +90,7 @@
   var DEFAULT_REMIND_DAYS = 14;
   var DEFAULT_MAX_SCENES = 0;
   var DEFAULT_ENDPOINT = "https://stashdb.org/graphql";
+  var DEFAULT_ACCOUNT_NAME = "New account";
 
   /* ------------------------------------------------------------------ gql -- */
 
@@ -7364,7 +7365,7 @@
 
     function addAccount() {
       var next = JSON.parse(JSON.stringify(pluginState));
-      next.accounts.push({ id: uid("acc_"), name: "New account", enabled: true, studios: [] });
+      next.accounts.push({ id: uid("acc_"), name: DEFAULT_ACCOUNT_NAME, enabled: true, studios: [] });
       persistState(next);
     }
 
@@ -7392,6 +7393,21 @@
         return;
       }
       target.studios = (target.studios || []).concat([entry]);
+      /* An account that still carries its default (or a blank) name picks up
+         the name of the site/network that was just added. Grid child
+         overrides (the parent network is already in the account) are not
+         site additions and don't rename it. */
+      var addedName = (entry.name || "").trim();
+      var currentName = (target.name || "").trim();
+      var isChildOverride =
+        entry.kind === "child" &&
+        entry.parent_box_id &&
+        target.studios.some(function (existing) {
+          return String(existing.box_id) === String(entry.parent_box_id);
+        });
+      if (addedName && !isChildOverride && (!currentName || currentName === DEFAULT_ACCOUNT_NAME)) {
+        target.name = addedName;
+      }
       persistState(next);
     }
 
