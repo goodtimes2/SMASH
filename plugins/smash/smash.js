@@ -2055,7 +2055,7 @@
               },
               "Settings \u2192 Metadata Providers (Stash-boxes)"
             ),
-            ", or paste it under ",
+            " - the sync reads it from Stash's stash-box configuration. Or, to keep SMASH on its own key, paste one under ",
             h(
               "a",
               {
@@ -2074,7 +2074,7 @@
               },
               "Advanced settings"
             ),
-            " below. The sync task reads it from Stash's stash-box configuration."
+            " below."
           ),
       h(
         "div",
