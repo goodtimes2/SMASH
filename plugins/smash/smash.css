@@ -15,6 +15,21 @@
   --sm-text-muted: #9a9aa2;
 }
 
+/* Credential buttons (Set/Edit on the account header) - filled with the pink
+   accent and white text so they sit with the other controls on the line. */
+.btn.sm-creds-btn {
+  border-color: var(--sm-accent);
+  color: #ffffff;
+  background-color: rgba(209, 75, 168, 0.35);
+}
+
+.btn.sm-creds-btn:hover,
+.btn.sm-creds-btn:focus {
+  border-color: var(--sm-accent);
+  color: #ffffff;
+  background-color: rgba(209, 75, 168, 0.55);
+}
+
 /* ------------------------------------------------------------------ page -- */
 
 .sm-page {
@@ -185,6 +200,22 @@
   margin: 0.2rem 0 0.5rem 1.6rem;
   padding-left: 0.75rem;
   border-left: 2px solid var(--sm-accent-soft);
+}
+
+/* Member-area credentials panel (one login per subscription). Expands from
+   the account card or an entry row, mirroring the notes panel. */
+.sm-account-creds {
+  margin: 0.35rem 0 0.4rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+}
+
+.sm-account-creds .sm-row {
+  margin-bottom: 0.3rem;
+}
+
+.sm-account-creds .sm-hint {
+  margin-top: 0.2rem;
 }
 
 .sm-notes-input {

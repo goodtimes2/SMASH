@@ -3202,6 +3202,114 @@
     );
   }
 
+  /* Member-area credentials panel (one login per subscription). Expands from
+     the account card or an entry row - same idea as the notes panel. Edits
+     save straight to the account; copy buttons work on plain-HTTP Stash
+     through the shared clipboard fallback. */
+  function CredsPanel(props) {
+    var account = props.account;
+    var onPatch = props.onPatch;
+    var Toast = api.hooks.useToast();
+    var pair = useState(false);
+    var showPass = pair[0];
+    var setShowPass = pair[1];
+    var loginUser = String(account.login_user || "").trim();
+    var loginPass = String(account.login_pass || "").trim();
+
+    function copy(kind) {
+      var value = kind === "pass" ? String(account.login_pass || "") : String(account.login_user || "");
+      copyTextToClipboard(value)
+        .then(function () {
+          Toast.success(kind === "pass" ? "Password copied" : "User ID copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - select the text and copy it manually");
+        });
+    }
+
+    return h(
+      "div",
+      { className: "sm-account-creds" },
+      h(
+        "div",
+        { className: "sm-row" },
+        h("span", { className: "sm-small sm-muted", style: { minWidth: "4.6rem" } }, "User ID"),
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "14rem" },
+          placeholder: "user id / e-mail",
+          value: account.login_user || "",
+          onChange: function (event) {
+            onPatch(account.id, { login_user: event.target.value });
+          },
+        }),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !loginUser,
+            title: "Copy the user id to the clipboard",
+            onClick: function () {
+              copy("user");
+            },
+          },
+          "Copy user ID"
+        )
+      ),
+      h(
+        "div",
+        { className: "sm-row" },
+        h("span", { className: "sm-small sm-muted", style: { minWidth: "4.6rem" } }, "Password"),
+        h(Form.Control, {
+          type: showPass ? "text" : "password",
+          className: "sm-small",
+          style: { maxWidth: "12rem" },
+          placeholder: "password",
+          value: account.login_pass || "",
+          onChange: function (event) {
+            onPatch(account.id, { login_pass: event.target.value });
+          },
+        }),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            title: showPass ? "Hide the password" : "Show the password - the mask is display only",
+            onClick: function () {
+              setShowPass(!showPass);
+            },
+          },
+          showPass ? "Hide" : "Show"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !loginPass,
+            title: "Copy the password to the clipboard - it stays hidden on screen",
+            onClick: function () {
+              copy("pass");
+            },
+          },
+          "Copy password"
+        )
+      ),
+      h(
+        "div",
+        { className: "sm-small sm-muted sm-hint" },
+        h("div", null, "Purely for copy & paste - nothing in SMASH requires it. Fill it in only so you can copy the user id and password when the site asks for them."),
+        h("div", null, "One login per subscription, stored in the plugin settings (plain text).")
+      )
+    );
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -3243,6 +3351,12 @@
     var notesOpenState = useState({});
     var notesOpen = notesOpenState[0];
     var setNotesOpen = notesOpenState[1];
+    var credsOpenState = useState(false);
+    var credsOpen = credsOpenState[0];
+    var setCredsOpen = credsOpenState[1];
+    var accountUserId = String(account.login_user || "").trim();
+    var accountPassword = String(account.login_pass || "").trim();
+    var accountHasCreds = !!(accountUserId || accountPassword);
 
     function toggleExpiryEditor(boxId) {
       var next = Object.assign({}, expiryOpen);
@@ -3254,6 +3368,19 @@
       var next = Object.assign({}, notesOpen);
       next[String(boxId)] = !next[String(boxId)];
       setNotesOpen(next);
+    }
+
+    /* One-tap copy of the subscription's login - the member-area credentials
+       every "via member" entry on this account shares. */
+    function copyAccountLogin(kind) {
+      var value = kind === "pass" ? String(account.login_pass || "") : String(account.login_user || "");
+      copyTextToClipboard(value)
+        .then(function () {
+          Toast.success(kind === "pass" ? "Password copied" : "User ID copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - open the login fields and copy manually");
+        });
     }
 
     /* One-tap copy of an entry's notes (works on plain-HTTP Stash too). */
@@ -3599,7 +3726,43 @@
                 isOpen ? "Hide sub-studios" : "Show sub-studios"
               )
             : null,
-          hasNotes
+          accountHasCreds
+            ? h(
+                Fragment,
+                null,
+                accountUserId
+                  ? h(
+                      Button,
+                      {
+                        variant: "secondary",
+                        size: "sm",
+                        className: "sm-small",
+                        title: "Copy the subscription's user id to the clipboard - edit it on the account card",
+                        onClick: function () {
+                          copyAccountLogin("user");
+                        },
+                      },
+                      "Copy ID"
+                    )
+                  : null,
+                accountPassword
+                  ? h(
+                      Button,
+                      {
+                        variant: "secondary",
+                        size: "sm",
+                        className: "sm-small",
+                        title: "Copy the subscription's password to the clipboard - it stays hidden, edit it on the account card",
+                        onClick: function () {
+                          copyAccountLogin("pass");
+                        },
+                      },
+                      "Copy PW"
+                    )
+                  : null
+              )
+            : null,
+          hasNotes && !accountHasCreds
             ? h(
                 Button,
                 {
@@ -3854,6 +4017,81 @@
           },
         }),
         h("span", { className: "sm-grow" }),
+        credsOpen
+          ? h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                title: "Hide the login fields",
+                onClick: function () {
+                  setCredsOpen(false);
+                },
+              },
+              "Close"
+            )
+          : accountHasCreds
+          ? h(
+              Fragment,
+              null,
+              accountUserId
+                ? h(
+                    Button,
+                    {
+                      variant: "secondary",
+                      size: "sm",
+                      className: "sm-small",
+                      title: "Copy the user id to the clipboard",
+                      onClick: function () {
+                        copyAccountLogin("user");
+                      },
+                    },
+                    "Copy user ID"
+                  )
+                : null,
+              accountPassword
+                ? h(
+                    Button,
+                    {
+                      variant: "secondary",
+                      size: "sm",
+                      className: "sm-small",
+                      title: "Copy the password to the clipboard - it stays hidden on screen",
+                      onClick: function () {
+                        copyAccountLogin("pass");
+                      },
+                    },
+                    "Copy password"
+                  )
+                : null,
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small sm-creds-btn",
+                  title: "Edit the login - change the user id or password",
+                  onClick: function () {
+                    setCredsOpen(true);
+                  },
+                },
+                "Edit"
+              )
+            )
+          : h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small sm-creds-btn",
+                title: "Add the subscription's login - the member-area user id and password",
+                onClick: function () {
+                  setCredsOpen(true);
+                },
+              },
+              "Set credentials"
+            ),
         confirmDelete
           ? h(
               Fragment,
@@ -3896,6 +4134,7 @@
               "Delete account"
             )
       ),
+      credsOpen ? h(CredsPanel, { account: account, onPatch: onPatch }) : null,
       h(
         "div",
         { className: "sm-account-lifecycle" },

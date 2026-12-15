@@ -111,6 +111,13 @@ also a **Subscriptions** link in the top navigation).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
    account and the studios you want **Enabled**.
 
+Optionally, give the account a **login** - the member-area user id/password
+you type when a Watch link opens the member site: click **Set credentials**
+on the account card, and the card and every entry row then offer one-tap
+**Copy user ID** / **Copy password** buttons (the password stays hidden
+until you click **Show**). It is only for copying - nothing in SMASH needs
+it - and it is stored in plain text in the plugin settings.
+
 ### Optional: keep the import small while testing
 
 On the same page (or **Settings → Plugins → SMASH**):
