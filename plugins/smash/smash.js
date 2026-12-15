@@ -1658,6 +1658,52 @@
 
   /* ------------------------------------------------------------ nav link -- */
 
+  /* The nav icon: the magician mark (hat, winking play-button eye), inlined
+     so it needs no asset URL and scales with the theme. The gradient id is
+     namespaced so it can't collide with another SVG on the page. */
+  function SmashIcon() {
+    return h(
+      "svg",
+      {
+        className: "sm-nav-icon",
+        viewBox: "0 0 64 64",
+        "aria-hidden": "true",
+        focusable: "false",
+      },
+      h(
+        "defs",
+        null,
+        h(
+          "linearGradient",
+          {
+            id: "smash-icon-g",
+            gradientUnits: "userSpaceOnUse",
+            x1: "10",
+            y1: "20",
+            x2: "54",
+            y2: "62",
+          },
+          h("stop", { offset: "0", stopColor: "#A78BFA" }),
+          h("stop", { offset: "1", stopColor: "#EC4899" })
+        )
+      ),
+      h(
+        "g",
+        { transform: "rotate(-7 32 40)" },
+        h("path", {
+          fill: "#5B21B6",
+          d: "M22 5h20a3 3 0 0 1 3 3v12.5h7.5a2.5 2.5 0 0 1 0 5h-41a2.5 2.5 0 0 1 0-5H19V8a3 3 0 0 1 3-3Z",
+        }),
+        h("path", { fill: "#FBBF24", d: "M19 13h26v4H19Z" }),
+        h("path", {
+          fill: "url(#smash-icon-g)",
+          fillRule: "evenodd",
+          d: "M15.51 27A21 21 0 1 0 48.49 27Z M18 39.5Q24 29 30 39.5Q24 35.5 18 39.5Z M35 34Q35 30.5 38 32.2L46.5 37.2Q49.5 39 46.5 40.8L38 45.8Q35 47.5 35 44Z M22 49Q32 61 43 48.5Q32 54 22 49Z",
+        })
+      )
+    );
+  }
+
   /* Nav link with a dot when a subscription is expired (red) or expiring
      soon (amber). Derived live from the account state. */
   function NavSubscriptionsLink() {
@@ -1700,6 +1746,7 @@
     return h(
       NavLink,
       { to: PLUGIN_ROUTE, className: "nav-link sm-nav-link", title: "StashDB subscription manager" },
+      h(SmashIcon, null),
       "Subscriptions",
       dot
     );

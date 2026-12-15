@@ -530,6 +530,13 @@
   border-radius: 4px;
 }
 
+.sm-nav-icon {
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: 0 0 auto;
+  margin-right: 0.45rem;
+}
+
 .sm-nav-link:hover {
   color: #fff;
   text-decoration: none;
