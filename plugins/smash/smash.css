@@ -180,6 +180,18 @@
   border-left: 2px solid var(--sm-accent-soft);
 }
 
+/* Notes under a top-level entry (logins, renewal info ...). */
+.sm-entry-notes {
+  margin: 0.2rem 0 0.5rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+}
+
+.sm-notes-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
 .sm-child-toggle {
   flex: none;
 }

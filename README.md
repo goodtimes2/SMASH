@@ -314,8 +314,10 @@ coverage per account and studio and stores the summary for the page:
 * Set an **export directory** (Settings → Plugins → SMASH, or the page) and
   the task also writes `smash_missing.{json,csv,txt}` there on every run -
   handy for a script or downloader that polls the file. SMASH never downloads
-  anything itself and stores no credentials; bring your own cookies for tools
-  like yt-dlp.
+  anything itself and uses no credentials of its own; bring your own cookies
+  for tools like yt-dlp. (The optional **Notes** on a studio *are* stored -
+  plain text, in the plugin state - so keep only what you would keep in your
+  Stash config.)
 * The scenes toolbar has a **Missing downloads** toggle backed by the
   `Missing` tag, which the tag task reconciles.
 
