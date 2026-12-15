@@ -2,10 +2,11 @@ name: Deploy repository to Github Pages
 
 on:
   push:
-      paths:
+    paths:
       - 'plugins/**'
-      branches:
+    branches:
       - main
+      - dev
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
@@ -19,19 +20,37 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - name: Checkout
+    - name: Checkout main channel
       uses: actions/checkout@v7
       with:
+        ref: main
+        path: src-main
         fetch-depth: '0'
-    - run: |
-        chmod +x build_site.sh
-        ./build_site.sh _site/${{ github.ref_name }}
+    - name: Checkout dev channel
+      uses: actions/checkout@v7
+      continue-on-error: true
+      with:
+        ref: dev
+        path: src-dev
+        fetch-depth: '0'
+    - name: Build channels
+      # Both channels are rebuilt on every deploy: a dev push must not drop
+      # the main channel from Pages (deploy-pages replaces the whole site).
+      run: |
+        chmod +x src-main/build_site.sh
+        (cd src-main && ./build_site.sh ../_site/main)
+        if [ -f src-dev/build_site.sh ]; then
+          chmod +x src-dev/build_site.sh
+          (cd src-dev && ./build_site.sh ../_site/dev)
+        else
+          echo "No dev branch yet - publishing the main channel only"
+        fi
     - uses: actions/upload-pages-artifact@v5
 
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}main/index.yml
+      url: ${{ steps.deployment.outputs.page_url }}${{ github.ref_name }}/index.yml
     runs-on: ubuntu-latest
     needs: build
     steps:
