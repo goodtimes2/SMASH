@@ -1706,8 +1706,15 @@
   }
 
   function patchMainNav() {
+    /* Append the link to the menu's own children rather than wrapping the
+       whole result in a Fragment. Themes that walk the menu (Sticky's
+       Plugins folder, page order, phone bar) read the patch result's
+       children as the menu items; a wrapper hides every item from them. */
     api.patch.after("MainNavBar.MenuItems", function () {
-      return h(Fragment, null, patchResult(arguments), h(NavSubscriptionsLink, null));
+      var result = patchResult(arguments);
+      var kids = React.Children.toArray(result.props.children);
+      kids.push(h(NavSubscriptionsLink, null));
+      return React.cloneElement(result, undefined, kids);
     });
   }
 
