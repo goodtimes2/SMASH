@@ -1963,6 +1963,70 @@
     var syncTargets = props.syncTargets || [];
     var onSyncTargetChange = props.onSyncTargetChange;
 
+    /* The settings below the sync controls fold into one Advanced section. */
+    var advancedOpenState = useState(false);
+    var advancedOpen = advancedOpenState[0];
+    var setAdvancedOpen = advancedOpenState[1];
+
+    /* Collapsed Advanced hint: what inside is customized / switched off. */
+    var advancedHintParts = [];
+    var advancedHintDetails = [];
+    var customTagLabels = [];
+    [
+      { key: "subscribed_tag_name", label: "Subscribed tag" },
+      { key: "missing_tag_name", label: "Missing download tag" },
+      { key: "locked_tag_name", label: "Locked tag" },
+      { key: "offsite_tag_name", label: "Off-site link tag" },
+      { key: "nolink_tag_name", label: "No link tag" },
+    ].forEach(function (field) {
+      if (String(settings[field.key] || "").trim()) {
+        customTagLabels.push(field.label);
+      }
+    });
+    if (customTagLabels.length) {
+      advancedHintParts.push(customTagLabels.length + " custom");
+      advancedHintDetails.push("custom tag names (" + customTagLabels.join(", ") + ")");
+    }
+    var maxScenes =
+      settings.max_scenes_per_studio != null ? settings.max_scenes_per_studio : DEFAULT_MAX_SCENES;
+    if (maxScenes > 0) {
+      advancedHintParts.push(maxScenes + "/studio");
+      advancedHintDetails.push("import limit of " + maxScenes + " scenes per studio");
+    }
+    var onlyAfter = String(settings.only_after || "").trim();
+    if (onlyAfter) {
+      advancedHintParts.push("after " + onlyAfter);
+      advancedHintDetails.push("only scenes released after " + onlyAfter);
+    }
+    if (String(settings.stash_box_endpoint || "").trim()) {
+      advancedHintParts.push("endpoint override");
+      advancedHintDetails.push("StashDB endpoint override");
+    }
+    if (String(settings.stash_box_api_key || "").trim()) {
+      advancedHintParts.push("API key override");
+      advancedHintDetails.push("StashDB API key override");
+    }
+    if (String(settings.stream_url_rewrites || "").trim()) {
+      var rewriteCount = parseRewriteRules(settings).length;
+      advancedHintParts.push(rewriteCount ? rewriteCount + " rule" + (rewriteCount === 1 ? "" : "s") : "rewrites");
+      advancedHintDetails.push(
+        rewriteCount ? rewriteCount + " stream URL rewrite rule(s)" : "stream URL rewrites set"
+      );
+    }
+    var exportPath = String(settings.export_path || "").trim();
+    if (exportPath) {
+      advancedHintParts.push("exports");
+      advancedHintDetails.push("export directory " + exportPath);
+    }
+    if (settings.tag_scenes === false || String(settings.tag_scenes) === "false") {
+      advancedHintParts.push("tagging off");
+      advancedHintDetails.push("tagging scenes & studios is off");
+    }
+    if (settings.auto_covers === false || String(settings.auto_covers) === "false") {
+      advancedHintParts.push("covers off");
+      advancedHintDetails.push("fetch covers after each sync is off");
+    }
+
     return h(
       Panel,
       { title: "Setup & sync", id: "sm-setup", badge: saving ? "Saving\u2026" : null },
@@ -1982,12 +2046,39 @@
         : h(
             Alert,
             { variant: "warning", className: "sm-small mt-2 mb-2" },
-            "Add your StashDB API key under Settings \u2192 Metadata Providers (Stash-boxes), or paste it in the override below. " +
-              "The sync task reads it from Stash's stash-box configuration."
+            "Add your StashDB API key under ",
+            h(
+              "a",
+              {
+                href: "/settings?tab=metadata-providers",
+                title: "Open Stash's Metadata Providers settings (Stash-boxes)",
+              },
+              "Settings \u2192 Metadata Providers (Stash-boxes)"
+            ),
+            ", or paste it under ",
+            h(
+              "a",
+              {
+                href: "#sm-setup-advanced",
+                title: "Open the Advanced settings section below",
+                onClick: function (event) {
+                  event.preventDefault();
+                  setAdvancedOpen(true);
+                  window.setTimeout(function () {
+                    var element = document.getElementById("sm-setup-advanced");
+                    if (element && element.scrollIntoView) {
+                      element.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }
+                  }, 150);
+                },
+              },
+              "Advanced settings"
+            ),
+            " below. The sync task reads it from Stash's stash-box configuration."
           ),
       h(
         "div",
-        { className: "sm-row mt-2" },
+        { className: "sm-row sm-select-row mt-2" },
         h(
           "label",
           { className: "sm-small sm-muted" },
@@ -1996,7 +2087,7 @@
             Form.Control,
             {
               as: "select",
-              className: "sm-small",
+              className: "sm-small sm-select",
               style: { maxWidth: "17rem" },
               value: syncTarget,
               title: "Limit Sync now, Full sync and Dry run to one studio or network",
@@ -2036,16 +2127,60 @@
           "Fetch covers"
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
-        h(Button, { variant: "link", className: "sm-small", onClick: onReload }, "Reload data")
+        h(
+          Button,
+          {
+            variant: "link",
+            className: "sm-small",
+            title:
+              "Re-reads the plugin settings, accounts and reports from Stash - click after a background task finishes to pull in its results",
+            onClick: onReload,
+          },
+          "Reload data"
+        )
       ),
       h("hr", { className: "sm-divider" }),
       h(
         "div",
-        { className: "sm-row" },
+        { className: "sm-row", id: "sm-setup-advanced" },
         h(
-          "label",
-          { className: "sm-small sm-muted" },
-          "Subscribed tag name",
+          Button,
+          {
+            variant: advancedOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title:
+              "Tag names, import limits, StashDB overrides, stream URL rewrites and the export directory",
+            onClick: function () {
+              setAdvancedOpen(!advancedOpen);
+            },
+          },
+          advancedOpen ? "\u25be Hide advanced settings" : "\u25b8 Show advanced settings"
+        ),
+        advancedOpen
+          ? null
+          : advancedHintParts.length
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-collapse-hint",
+                title: "Customized: " + advancedHintDetails.join("; "),
+              },
+              advancedHintParts.join(" \u00b7 ")
+            )
+          : h("span", { className: "sm-small sm-muted" }, "defaults")
+      ),
+      advancedOpen
+        ? h(
+            Fragment,
+            null,
+            h(
+              "div",
+              { className: "sm-row" },
+              h(
+                "label",
+                { className: "sm-small sm-muted" },
+                "Subscribed tag name",
           h(Form.Control, {
             type: "text",
             className: "sm-small",
@@ -2184,7 +2319,11 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "StashDB overrides (leave empty to use Stash's stash-box configuration):"
+        h(
+          "span",
+          { title: "Leave empty to use Stash's stash-box configuration (Settings \u2192 Metadata Providers)" },
+          "StashDB overrides:"
+        )
       ),
       h(
         "div",
@@ -2213,7 +2352,14 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "Stream URL rewrites (JSON) - route addon networks through your bundle, e.g.:"
+        h(
+          "span",
+          {
+            title:
+              'Route addon networks through your bundle, e.g. [{"match": "addon.example.com", "set_host": "members.example.com"}]',
+          },
+          "Stream URL rewrites (JSON):"
+        )
       ),
       h(Form.Control, {
         as: "textarea",
@@ -2230,7 +2376,14 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "Export directory (server-side) - the export task writes smash_missing.json/.csv/.txt and the known-missing-links outreach files there for external downloaders. Leave empty to disable:"
+        h(
+          "span",
+          {
+            title:
+              "The export task writes smash_missing.json/.csv/.txt and the known-missing-links outreach files there for external downloaders. Leave empty to disable",
+          },
+          "Export directory (server-side):"
+        )
       ),
       h(
         "div",
@@ -2245,7 +2398,9 @@
             onOptionChange({ export_path: event.target.value });
           },
         })
-      ),
+      )
+          )
+        : null,
       report
         ? h(
             "div",
@@ -4280,7 +4435,7 @@
               setMemberOpen(!memberOpen);
             },
           },
-          memberOpen ? "Hide member routing" : "Edit member routing"
+          memberOpen ? "\u25be Hide member routing" : "\u25b8 Edit member routing"
         ),
         memberOpen
           ? null
@@ -4288,7 +4443,7 @@
           ? h(
               "span",
               {
-                className: "sm-small sm-member-routing-hint",
+                className: "sm-small sm-collapse-hint",
                 title:
                   (memberHost
                     ? "Watch links for sites flagged 'via member' open on " + memberHost
@@ -7100,7 +7255,7 @@
       body,
       h(
         "div",
-        { className: "sm-row mt-2" },
+        { className: "sm-row sm-select-row mt-2" },
         h(
           "label",
           { className: "sm-small sm-muted" },
@@ -7109,7 +7264,7 @@
             Form.Control,
             {
               as: "select",
-              className: "sm-small",
+              className: "sm-small sm-select",
               style: { maxWidth: "17rem" },
               value: exportStudio,
               title: "Limit the browser export to one studio (the server-side files always cover everything)",
