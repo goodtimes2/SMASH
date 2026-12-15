@@ -55,11 +55,10 @@ git add plugins/smash/smash.yml
 git commit -m "v$new" -m "$summary"
 git push origin main
 
-# Refresh the stable checkout and the main instance.
-if [ -d ../smash-main ]; then
-  git -C ../smash-main pull --ff-only
-fi
-"$(dirname "$0")/reload-plugins.sh" 9999 || true
+# Instances that install SMASH from a channel pick the release up via
+# Settings -> Plugins -> "Check for updates". The 9999 instance currently
+# follows the dev channel - switch its source URL to the main channel when
+# you want it on stable.
 
 echo
 echo "Pushed. CI will tag v$new, publish the release with generated notes,"

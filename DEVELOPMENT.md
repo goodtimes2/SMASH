@@ -1,13 +1,14 @@
 # Development & releases
 
-SMASH uses two branches and two live Stash instances. The short version:
+SMASH uses two branches, two release channels and two live Stash instances.
+The short version:
 
 | Thing | Where |
 | --- | --- |
 | Integration branch | `dev` - all work lands here first |
 | Release branch | `main` - only touched by a release |
 | Dev instance | Stash on **port 9992**, runs this working folder |
-| Main instance | Stash on **port 9999**, runs `../smash-main` (a worktree checked out to `main`) |
+| Main instance | Stash on **port 9999**, installs SMASH from a channel (currently the dev one) |
 | Dev channel | `https://goodtimes2.github.io/SMASH/dev/index.yml` |
 | Main channel | `https://goodtimes2.github.io/SMASH/main/index.yml` |
 
@@ -31,9 +32,6 @@ pushes. CI then:
   that is the summary of every dev change since the last release;
 - republishes the Pages **main** channel (and refreshes **dev**).
 
-The script also refreshes the stable checkout (`../smash-main`) and reloads
-the 9999 instance, so the main instance runs the release within seconds.
-
 Installed users pick the release up via **Settings -> Plugins -> Check for
 updates** (their source URL points at the main channel).
 
@@ -41,23 +39,29 @@ updates** (their source URL points at the main channel).
 
 - **9992** (dev): bind-mounts `plugins/smash` from this working folder.
   Anything checked out here is what the dev instance runs after a reload.
-- **9999** (main): bind-mounts `../smash-main/plugins/smash` (a worktree of
-  `main`). It never sees dev code until a release updates that worktree.
+- **9999** (main): installs SMASH from a release channel through Stash's
+  plugin sources - currently the **dev** channel, so it tests dev releases
+  on real data. To move it to stable, change the source URL in the
+  `stash-test` project's `config/config.yml` (`plugins.package_sources`) to
+  the main channel and reinstall/update from the Plugins page.
 - Other throwaway test instances (9995, 9996, 9998, 9977) are ad-hoc; point
   them at whatever checkout you are testing.
 
-## If the stable worktree is missing
+## Using a local checkout instead of a channel
+
+To run an instance from a local checkout, mount a worktree into its
+container. For example:
 
 ```bash
 git worktree add ../smash-main main
+# then, in the stash-test compose, mount:
+#   - ../smash-main/plugins/smash:/root/.stash/plugins/smash
 ```
 
 ## Notes for AI sessions
 
 - Develop on the `dev` branch. Test on the dev instance (9992) with
   `scripts/reload-plugins.sh` before calling anything done.
-- Never edit `../smash-main` directly - it follows `main` via the release
-  script.
 - Release notes are generated from commit subjects, so keep them
   user-facing (`covers: ...`, `logins: ...`).
 - `assets/mockups` and `assets/screenshots` are not tracked in git (working
