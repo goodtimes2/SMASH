@@ -601,6 +601,15 @@
   margin-top: 0.6rem;
 }
 
+/* "via <host>" hint shown next to the collapsed Member routing button. */
+.sm-member-routing-hint {
+  color: #9ec5ff;
+  max-width: 26rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sm-chip {
   display: inline-flex;
   align-items: center;

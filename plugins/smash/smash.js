@@ -3355,9 +3355,18 @@
     var credsOpenState = useState(false);
     var credsOpen = credsOpenState[0];
     var setCredsOpen = credsOpenState[1];
+    var memberOpenState = useState(false);
+    var memberOpen = memberOpenState[0];
+    var setMemberOpen = memberOpenState[1];
     var accountUserId = String(account.login_user || "").trim();
     var accountPassword = String(account.login_pass || "").trim();
     var accountHasCreds = !!(accountUserId || accountPassword);
+    var memberHost = String(account.member_host || "").trim();
+    var memberSearchUrl = String(account.search_url || "").trim();
+    var memberRoutingOn = !!(memberHost || memberSearchUrl);
+    var viaMemberCount = entries.filter(function (entry) {
+      return entry && entry.via_member;
+    }).length;
 
     function toggleExpiryEditor(boxId) {
       var next = Object.assign({}, expiryOpen);
@@ -4257,44 +4266,85 @@
         "div",
         { className: "sm-account-lifecycle" },
         h(
-          "span",
+          Button,
           {
-            className: "sm-small sm-muted",
-            title:
-              "Sites flagged 'via member' open their Watch links on this host - the member area of the bundle they are included in",
+            variant: memberOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title: memberOpen
+              ? "Hide the member routing settings"
+              : memberRoutingOn
+              ? "Member routing is on - click to edit the member-area host and search URL"
+              : "Route watch links through the subscription's member area for sites flagged 'via member'",
+            onClick: function () {
+              setMemberOpen(!memberOpen);
+            },
           },
-          "Member area host"
+          memberOpen ? "Hide member routing" : "Edit member routing"
         ),
-        h(Form.Control, {
-          type: "text",
-          className: "sm-small",
-          style: { maxWidth: "18rem" },
-          placeholder: "e.g. members.example.com",
-          value: account.member_host || "",
-          onChange: function (event) {
-            onPatch(account.id, { member_host: event.target.value });
-          },
-        }),
-        h(
-          "span",
-          {
-            className: "sm-small sm-muted",
-            title:
-              "Optional - overrides the default member-site search link (<Member area host>/searchvideos?q={query}) shown in repair boxes for scenes with nothing to suggest. {query} becomes the scene title (URL-encoded).",
-          },
-          "Member search URL"
-        ),
-        h(Form.Control, {
-          type: "text",
-          className: "sm-small",
-          style: { maxWidth: "26rem" },
-          placeholder: "defaults to <member host>/searchvideos?q={query}",
-          value: account.search_url || "",
-          onChange: function (event) {
-            onPatch(account.id, { search_url: event.target.value });
-          },
-        })
+        memberOpen
+          ? null
+          : memberRoutingOn
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-member-routing-hint",
+                title:
+                  (memberHost
+                    ? "Watch links for sites flagged 'via member' open on " + memberHost
+                    : "A custom member search URL is set") +
+                  (viaMemberCount
+                    ? " - " + viaMemberCount + " site(s) flagged 'via member'"
+                    : " - no sites flagged 'via member' yet"),
+              },
+              memberHost ? "via " + memberHost : "custom search URL set"
+            )
+          : h("span", { className: "sm-small sm-muted" }, "not set - watch links open the public site")
       ),
+      memberOpen
+        ? h(
+            "div",
+            { className: "sm-account-lifecycle" },
+            h(
+              "span",
+              {
+                className: "sm-small sm-muted",
+                title:
+                  "Sites flagged 'via member' open their Watch links on this host - the member area of the bundle they are included in",
+              },
+              "Member area host"
+            ),
+            h(Form.Control, {
+              type: "text",
+              className: "sm-small",
+              style: { maxWidth: "18rem" },
+              placeholder: "e.g. members.example.com",
+              value: account.member_host || "",
+              onChange: function (event) {
+                onPatch(account.id, { member_host: event.target.value });
+              },
+            }),
+            h(
+              "span",
+              {
+                className: "sm-small sm-muted",
+                title:
+                  "Optional - overrides the default member-site search link (<Member area host>/searchvideos?q={query}) shown in repair boxes for scenes with nothing to suggest. {query} becomes the scene title (URL-encoded).",
+              },
+              "Member search URL"
+            ),
+            h(Form.Control, {
+              type: "text",
+              className: "sm-small",
+              style: { maxWidth: "26rem" },
+              placeholder: "defaults to <member host>/searchvideos?q={query}",
+              value: account.search_url || "",
+              onChange: function (event) {
+                onPatch(account.id, { search_url: event.target.value });
+              },
+            })
+          )
+        : null,
       status.status === "expired" ? h(RenewPanel, { account: account, boxInfo: boxInfo, status: status }) : null,
       h("div", { className: "sm-entries" }, rows.length ? rows : h("div", { className: "sm-muted sm-small" }, "No studios yet - add one below.")),
       h(AddStudioSection, { account: account, boxInfo: boxInfo, onAdd: function (entry) { onAddEntry(account.id, entry); } })
