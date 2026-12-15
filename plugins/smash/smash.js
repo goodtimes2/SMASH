@@ -77,6 +77,7 @@
   /* Alias under the documented /plugin/ prefix (in-app navigation only). */
   var PLUGIN_ROUTE_ALIAS = "/plugin/smash";
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
+  var TASK_COVERS = "Fetch Cover Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
 
@@ -89,6 +90,7 @@
   var DEFAULT_REMIND_DAYS = 14;
   var DEFAULT_MAX_SCENES = 0;
   var DEFAULT_ENDPOINT = "https://stashdb.org/graphql";
+  var DEFAULT_ACCOUNT_NAME = "New account";
 
   /* ------------------------------------------------------------------ gql -- */
 
@@ -1950,14 +1952,80 @@
     var onOptionChange = props.onOptionChange;
     var onRun = props.onRun;
     var onFullSync = props.onFullSync;
+    var onFetchCovers = props.onFetchCovers;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
     var report = props.report;
+    var coversReport = props.coversReport;
     var syncTarget = props.syncTarget || "";
     var syncTargets = props.syncTargets || [];
     var onSyncTargetChange = props.onSyncTargetChange;
+
+    /* The settings below the sync controls fold into one Advanced section. */
+    var advancedOpenState = useState(false);
+    var advancedOpen = advancedOpenState[0];
+    var setAdvancedOpen = advancedOpenState[1];
+
+    /* Collapsed Advanced hint: what inside is customized / switched off. */
+    var advancedHintParts = [];
+    var advancedHintDetails = [];
+    var customTagLabels = [];
+    [
+      { key: "subscribed_tag_name", label: "Subscribed tag" },
+      { key: "missing_tag_name", label: "Missing download tag" },
+      { key: "locked_tag_name", label: "Locked tag" },
+      { key: "offsite_tag_name", label: "Off-site link tag" },
+      { key: "nolink_tag_name", label: "No link tag" },
+    ].forEach(function (field) {
+      if (String(settings[field.key] || "").trim()) {
+        customTagLabels.push(field.label);
+      }
+    });
+    if (customTagLabels.length) {
+      advancedHintParts.push(customTagLabels.length + " custom");
+      advancedHintDetails.push("custom tag names (" + customTagLabels.join(", ") + ")");
+    }
+    var maxScenes =
+      settings.max_scenes_per_studio != null ? settings.max_scenes_per_studio : DEFAULT_MAX_SCENES;
+    if (maxScenes > 0) {
+      advancedHintParts.push(maxScenes + "/studio");
+      advancedHintDetails.push("import limit of " + maxScenes + " scenes per studio");
+    }
+    var onlyAfter = String(settings.only_after || "").trim();
+    if (onlyAfter) {
+      advancedHintParts.push("after " + onlyAfter);
+      advancedHintDetails.push("only scenes released after " + onlyAfter);
+    }
+    if (String(settings.stash_box_endpoint || "").trim()) {
+      advancedHintParts.push("endpoint override");
+      advancedHintDetails.push("StashDB endpoint override");
+    }
+    if (String(settings.stash_box_api_key || "").trim()) {
+      advancedHintParts.push("API key override");
+      advancedHintDetails.push("StashDB API key override");
+    }
+    if (String(settings.stream_url_rewrites || "").trim()) {
+      var rewriteCount = parseRewriteRules(settings).length;
+      advancedHintParts.push(rewriteCount ? rewriteCount + " rule" + (rewriteCount === 1 ? "" : "s") : "rewrites");
+      advancedHintDetails.push(
+        rewriteCount ? rewriteCount + " stream URL rewrite rule(s)" : "stream URL rewrites set"
+      );
+    }
+    var exportPath = String(settings.export_path || "").trim();
+    if (exportPath) {
+      advancedHintParts.push("exports");
+      advancedHintDetails.push("export directory " + exportPath);
+    }
+    if (settings.tag_scenes === false || String(settings.tag_scenes) === "false") {
+      advancedHintParts.push("tagging off");
+      advancedHintDetails.push("tagging scenes & studios is off");
+    }
+    if (settings.auto_covers === false || String(settings.auto_covers) === "false") {
+      advancedHintParts.push("covers off");
+      advancedHintDetails.push("fetch covers after each sync is off");
+    }
 
     return h(
       Panel,
@@ -1978,12 +2046,39 @@
         : h(
             Alert,
             { variant: "warning", className: "sm-small mt-2 mb-2" },
-            "Add your StashDB API key under Settings \u2192 Metadata Providers (Stash-boxes), or paste it in the override below. " +
-              "The sync task reads it from Stash's stash-box configuration."
+            "Add your StashDB API key under ",
+            h(
+              "a",
+              {
+                href: "/settings?tab=metadata-providers",
+                title: "Open Stash's Metadata Providers settings (Stash-boxes)",
+              },
+              "Settings \u2192 Metadata Providers (Stash-boxes)"
+            ),
+            " - the sync reads it from Stash's stash-box configuration. Or, to keep SMASH on its own key, paste one under ",
+            h(
+              "a",
+              {
+                href: "#sm-setup-advanced",
+                title: "Open the Advanced settings section below",
+                onClick: function (event) {
+                  event.preventDefault();
+                  setAdvancedOpen(true);
+                  window.setTimeout(function () {
+                    var element = document.getElementById("sm-setup-advanced");
+                    if (element && element.scrollIntoView) {
+                      element.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }
+                  }, 150);
+                },
+              },
+              "Advanced settings"
+            ),
+            " below."
           ),
       h(
         "div",
-        { className: "sm-row mt-2" },
+        { className: "sm-row sm-select-row mt-2" },
         h(
           "label",
           { className: "sm-small sm-muted" },
@@ -1992,7 +2087,7 @@
             Form.Control,
             {
               as: "select",
-              className: "sm-small",
+              className: "sm-small sm-select",
               style: { maxWidth: "17rem" },
               value: syncTarget,
               title: "Limit Sync now, Full sync and Dry run to one studio or network",
@@ -2020,17 +2115,72 @@
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onReconcile }, "Apply subscription tags"),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onDryRun }, "Dry run"),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Fetch covers for imported scenes missing one - rate-limited and resumable (continues where it left off). Runs automatically after each sync.",
+            onClick: onFetchCovers,
+          },
+          "Fetch covers"
+        ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
-        h(Button, { variant: "link", className: "sm-small", onClick: onReload }, "Reload data")
+        h(
+          Button,
+          {
+            variant: "link",
+            className: "sm-small",
+            title:
+              "Re-reads the plugin settings, accounts and reports from Stash - click after a background task finishes to pull in its results",
+            onClick: onReload,
+          },
+          "Reload data"
+        )
       ),
       h("hr", { className: "sm-divider" }),
       h(
         "div",
-        { className: "sm-row" },
+        { className: "sm-row", id: "sm-setup-advanced" },
         h(
-          "label",
-          { className: "sm-small sm-muted" },
-          "Subscribed tag name",
+          Button,
+          {
+            variant: advancedOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title:
+              "Tag names, import limits, StashDB overrides, stream URL rewrites and the export directory",
+            onClick: function () {
+              setAdvancedOpen(!advancedOpen);
+            },
+          },
+          advancedOpen ? "\u25be Hide advanced settings" : "\u25b8 Show advanced settings"
+        ),
+        advancedOpen
+          ? null
+          : advancedHintParts.length
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-collapse-hint",
+                title: "Customized: " + advancedHintDetails.join("; "),
+              },
+              advancedHintParts.join(" \u00b7 ")
+            )
+          : h("span", { className: "sm-small sm-muted" }, "defaults")
+      ),
+      advancedOpen
+        ? h(
+            Fragment,
+            null,
+            h(
+              "div",
+              { className: "sm-row" },
+              h(
+                "label",
+                { className: "sm-small sm-muted" },
+                "Subscribed tag name",
           h(Form.Control, {
             type: "text",
             className: "sm-small",
@@ -2143,6 +2293,19 @@
               onOptionChange({ tag_scenes: event.target.checked });
             },
           })
+        ),
+        h(
+          "div",
+          { className: "form-check" },
+          h(Form.Check, {
+            type: "switch",
+            id: "sm-auto-covers",
+            label: "Fetch covers after each sync",
+            checked: settings.auto_covers !== false && String(settings.auto_covers) !== "false",
+            onChange: function (event) {
+              onOptionChange({ auto_covers: event.target.checked });
+            },
+          })
         )
       ),
       h(
@@ -2156,7 +2319,11 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "StashDB overrides (leave empty to use Stash's stash-box configuration):"
+        h(
+          "span",
+          { title: "Leave empty to use Stash's stash-box configuration (Settings \u2192 Metadata Providers)" },
+          "StashDB overrides:"
+        )
       ),
       h(
         "div",
@@ -2185,7 +2352,14 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "Stream URL rewrites (JSON) - route addon networks through your bundle, e.g.:"
+        h(
+          "span",
+          {
+            title:
+              'Route addon networks through your bundle, e.g. [{"match": "addon.example.com", "set_host": "members.example.com"}]',
+          },
+          "Stream URL rewrites (JSON):"
+        )
       ),
       h(Form.Control, {
         as: "textarea",
@@ -2202,7 +2376,14 @@
       h(
         "div",
         { className: "sm-row sm-small sm-muted" },
-        "Export directory (server-side) - the export task writes smash_missing.json/.csv/.txt and the known-missing-links outreach files there for external downloaders. Leave empty to disable:"
+        h(
+          "span",
+          {
+            title:
+              "The export task writes smash_missing.json/.csv/.txt and the known-missing-links outreach files there for external downloaders. Leave empty to disable",
+          },
+          "Export directory (server-side):"
+        )
       ),
       h(
         "div",
@@ -2217,7 +2398,9 @@
             onOptionChange({ export_path: event.target.value });
           },
         })
-      ),
+      )
+          )
+        : null,
       report
         ? h(
             "div",
@@ -2241,6 +2424,23 @@
                   ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + "."
                   : "")
             )
+          )
+        : null,
+      coversReport
+        ? h(
+            "div",
+            { className: "mt-2 sm-small sm-muted" },
+            "Covers: +" +
+              (coversReport.fetched || 0) +
+              " fetched, " +
+              (coversReport.no_image || 0) +
+              " without a StashDB image, " +
+              (coversReport.failed || 0) +
+              " failed - " +
+              (coversReport.remaining || 0) +
+              " still missing (last run " +
+              (coversReport.finished_at || "?") +
+              ")"
           )
         : null
     );
@@ -3158,6 +3358,114 @@
     );
   }
 
+  /* Member-area credentials panel (one login per subscription). Expands from
+     the account card or an entry row - same idea as the notes panel. Edits
+     save straight to the account; copy buttons work on plain-HTTP Stash
+     through the shared clipboard fallback. */
+  function CredsPanel(props) {
+    var account = props.account;
+    var onPatch = props.onPatch;
+    var Toast = api.hooks.useToast();
+    var pair = useState(false);
+    var showPass = pair[0];
+    var setShowPass = pair[1];
+    var loginUser = String(account.login_user || "").trim();
+    var loginPass = String(account.login_pass || "").trim();
+
+    function copy(kind) {
+      var value = kind === "pass" ? String(account.login_pass || "") : String(account.login_user || "");
+      copyTextToClipboard(value)
+        .then(function () {
+          Toast.success(kind === "pass" ? "Password copied" : "User ID copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - select the text and copy it manually");
+        });
+    }
+
+    return h(
+      "div",
+      { className: "sm-account-creds" },
+      h(
+        "div",
+        { className: "sm-row" },
+        h("span", { className: "sm-small sm-muted", style: { minWidth: "4.6rem" } }, "User ID"),
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "14rem" },
+          placeholder: "user id / e-mail",
+          value: account.login_user || "",
+          onChange: function (event) {
+            onPatch(account.id, { login_user: event.target.value });
+          },
+        }),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !loginUser,
+            title: "Copy the user id to the clipboard",
+            onClick: function () {
+              copy("user");
+            },
+          },
+          "Copy user ID"
+        )
+      ),
+      h(
+        "div",
+        { className: "sm-row" },
+        h("span", { className: "sm-small sm-muted", style: { minWidth: "4.6rem" } }, "Password"),
+        h(Form.Control, {
+          type: showPass ? "text" : "password",
+          className: "sm-small",
+          style: { maxWidth: "12rem" },
+          placeholder: "password",
+          value: account.login_pass || "",
+          onChange: function (event) {
+            onPatch(account.id, { login_pass: event.target.value });
+          },
+        }),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            title: showPass ? "Hide the password" : "Show the password - the mask is display only",
+            onClick: function () {
+              setShowPass(!showPass);
+            },
+          },
+          showPass ? "Hide" : "Show"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !loginPass,
+            title: "Copy the password to the clipboard - it stays hidden on screen",
+            onClick: function () {
+              copy("pass");
+            },
+          },
+          "Copy password"
+        )
+      ),
+      h(
+        "div",
+        { className: "sm-small sm-muted sm-hint" },
+        h("div", null, "Purely for copy & paste - nothing in SMASH requires it. Fill it in only so you can copy the user id and password when the site asks for them."),
+        h("div", null, "One login per subscription, stored in the plugin settings (plain text).")
+      )
+    );
+  }
+
   function AccountCard(props) {
     var account = props.account;
     var boxInfo = props.boxInfo;
@@ -3199,6 +3507,21 @@
     var notesOpenState = useState({});
     var notesOpen = notesOpenState[0];
     var setNotesOpen = notesOpenState[1];
+    var credsOpenState = useState(false);
+    var credsOpen = credsOpenState[0];
+    var setCredsOpen = credsOpenState[1];
+    var memberOpenState = useState(false);
+    var memberOpen = memberOpenState[0];
+    var setMemberOpen = memberOpenState[1];
+    var accountUserId = String(account.login_user || "").trim();
+    var accountPassword = String(account.login_pass || "").trim();
+    var accountHasCreds = !!(accountUserId || accountPassword);
+    var memberHost = String(account.member_host || "").trim();
+    var memberSearchUrl = String(account.search_url || "").trim();
+    var memberRoutingOn = !!(memberHost || memberSearchUrl);
+    var viaMemberCount = entries.filter(function (entry) {
+      return entry && entry.via_member;
+    }).length;
 
     function toggleExpiryEditor(boxId) {
       var next = Object.assign({}, expiryOpen);
@@ -3210,6 +3533,19 @@
       var next = Object.assign({}, notesOpen);
       next[String(boxId)] = !next[String(boxId)];
       setNotesOpen(next);
+    }
+
+    /* One-tap copy of the subscription's login - the member-area credentials
+       every "via member" entry on this account shares. */
+    function copyAccountLogin(kind) {
+      var value = kind === "pass" ? String(account.login_pass || "") : String(account.login_user || "");
+      copyTextToClipboard(value)
+        .then(function () {
+          Toast.success(kind === "pass" ? "Password copied" : "User ID copied");
+        })
+        .catch(function () {
+          Toast.error("Could not copy - open the login fields and copy manually");
+        });
     }
 
     /* One-tap copy of an entry's notes (works on plain-HTTP Stash too). */
@@ -3555,7 +3891,43 @@
                 isOpen ? "Hide sub-studios" : "Show sub-studios"
               )
             : null,
-          hasNotes
+          accountHasCreds
+            ? h(
+                Fragment,
+                null,
+                accountUserId
+                  ? h(
+                      Button,
+                      {
+                        variant: "secondary",
+                        size: "sm",
+                        className: "sm-small",
+                        title: "Copy the subscription's user id to the clipboard - edit it on the account card",
+                        onClick: function () {
+                          copyAccountLogin("user");
+                        },
+                      },
+                      "Copy ID"
+                    )
+                  : null,
+                accountPassword
+                  ? h(
+                      Button,
+                      {
+                        variant: "secondary",
+                        size: "sm",
+                        className: "sm-small",
+                        title: "Copy the subscription's password to the clipboard - it stays hidden, edit it on the account card",
+                        onClick: function () {
+                          copyAccountLogin("pass");
+                        },
+                      },
+                      "Copy PW"
+                    )
+                  : null
+              )
+            : null,
+          hasNotes && !accountHasCreds
             ? h(
                 Button,
                 {
@@ -3810,6 +4182,81 @@
           },
         }),
         h("span", { className: "sm-grow" }),
+        credsOpen
+          ? h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                title: "Hide the login fields",
+                onClick: function () {
+                  setCredsOpen(false);
+                },
+              },
+              "Close"
+            )
+          : accountHasCreds
+          ? h(
+              Fragment,
+              null,
+              accountUserId
+                ? h(
+                    Button,
+                    {
+                      variant: "secondary",
+                      size: "sm",
+                      className: "sm-small",
+                      title: "Copy the user id to the clipboard",
+                      onClick: function () {
+                        copyAccountLogin("user");
+                      },
+                    },
+                    "Copy user ID"
+                  )
+                : null,
+              accountPassword
+                ? h(
+                    Button,
+                    {
+                      variant: "secondary",
+                      size: "sm",
+                      className: "sm-small",
+                      title: "Copy the password to the clipboard - it stays hidden on screen",
+                      onClick: function () {
+                        copyAccountLogin("pass");
+                      },
+                    },
+                    "Copy password"
+                  )
+                : null,
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small sm-creds-btn",
+                  title: "Edit the login - change the user id or password",
+                  onClick: function () {
+                    setCredsOpen(true);
+                  },
+                },
+                "Edit"
+              )
+            )
+          : h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small sm-creds-btn",
+                title: "Add the subscription's login - the member-area user id and password",
+                onClick: function () {
+                  setCredsOpen(true);
+                },
+              },
+              "Set credentials"
+            ),
         confirmDelete
           ? h(
               Fragment,
@@ -3852,6 +4299,7 @@
               "Delete account"
             )
       ),
+      credsOpen ? h(CredsPanel, { account: account, onPatch: onPatch }) : null,
       h(
         "div",
         { className: "sm-account-lifecycle" },
@@ -3973,44 +4421,85 @@
         "div",
         { className: "sm-account-lifecycle" },
         h(
-          "span",
+          Button,
           {
-            className: "sm-small sm-muted",
-            title:
-              "Sites flagged 'via member' open their Watch links on this host - the member area of the bundle they are included in",
+            variant: memberOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title: memberOpen
+              ? "Hide the member routing settings"
+              : memberRoutingOn
+              ? "Member routing is on - click to edit the member-area host and search URL"
+              : "Route watch links through the subscription's member area for sites flagged 'via member'",
+            onClick: function () {
+              setMemberOpen(!memberOpen);
+            },
           },
-          "Member area host"
+          memberOpen ? "\u25be Hide member routing" : "\u25b8 Edit member routing"
         ),
-        h(Form.Control, {
-          type: "text",
-          className: "sm-small",
-          style: { maxWidth: "18rem" },
-          placeholder: "e.g. members.example.com",
-          value: account.member_host || "",
-          onChange: function (event) {
-            onPatch(account.id, { member_host: event.target.value });
-          },
-        }),
-        h(
-          "span",
-          {
-            className: "sm-small sm-muted",
-            title:
-              "Optional - overrides the default member-site search link (<Member area host>/searchvideos?q={query}) shown in repair boxes for scenes with nothing to suggest. {query} becomes the scene title (URL-encoded).",
-          },
-          "Member search URL"
-        ),
-        h(Form.Control, {
-          type: "text",
-          className: "sm-small",
-          style: { maxWidth: "26rem" },
-          placeholder: "defaults to <member host>/searchvideos?q={query}",
-          value: account.search_url || "",
-          onChange: function (event) {
-            onPatch(account.id, { search_url: event.target.value });
-          },
-        })
+        memberOpen
+          ? null
+          : memberRoutingOn
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-collapse-hint",
+                title:
+                  (memberHost
+                    ? "Watch links for sites flagged 'via member' open on " + memberHost
+                    : "A custom member search URL is set") +
+                  (viaMemberCount
+                    ? " - " + viaMemberCount + " site(s) flagged 'via member'"
+                    : " - no sites flagged 'via member' yet"),
+              },
+              memberHost ? "via " + memberHost : "custom search URL set"
+            )
+          : h("span", { className: "sm-small sm-muted" }, "not set - watch links open the public site")
       ),
+      memberOpen
+        ? h(
+            "div",
+            { className: "sm-account-lifecycle" },
+            h(
+              "span",
+              {
+                className: "sm-small sm-muted",
+                title:
+                  "Sites flagged 'via member' open their Watch links on this host - the member area of the bundle they are included in",
+              },
+              "Member area host"
+            ),
+            h(Form.Control, {
+              type: "text",
+              className: "sm-small",
+              style: { maxWidth: "18rem" },
+              placeholder: "e.g. members.example.com",
+              value: account.member_host || "",
+              onChange: function (event) {
+                onPatch(account.id, { member_host: event.target.value });
+              },
+            }),
+            h(
+              "span",
+              {
+                className: "sm-small sm-muted",
+                title:
+                  "Optional - overrides the default member-site search link (<Member area host>/searchvideos?q={query}) shown in repair boxes for scenes with nothing to suggest. {query} becomes the scene title (URL-encoded).",
+              },
+              "Member search URL"
+            ),
+            h(Form.Control, {
+              type: "text",
+              className: "sm-small",
+              style: { maxWidth: "26rem" },
+              placeholder: "defaults to <member host>/searchvideos?q={query}",
+              value: account.search_url || "",
+              onChange: function (event) {
+                onPatch(account.id, { search_url: event.target.value });
+              },
+            })
+          )
+        : null,
       status.status === "expired" ? h(RenewPanel, { account: account, boxInfo: boxInfo, status: status }) : null,
       h("div", { className: "sm-entries" }, rows.length ? rows : h("div", { className: "sm-muted sm-small" }, "No studios yet - add one below.")),
       h(AddStudioSection, { account: account, boxInfo: boxInfo, onAdd: function (entry) { onAddEntry(account.id, entry); } })
@@ -6766,7 +7255,7 @@
       body,
       h(
         "div",
-        { className: "sm-row mt-2" },
+        { className: "sm-row sm-select-row mt-2" },
         h(
           "label",
           { className: "sm-small sm-muted" },
@@ -6775,7 +7264,7 @@
             Form.Control,
             {
               as: "select",
-              className: "sm-small",
+              className: "sm-small sm-select",
               style: { maxWidth: "17rem" },
               value: exportStudio,
               title: "Limit the browser export to one studio (the server-side files always cover everything)",
@@ -7081,7 +7570,7 @@
 
     function addAccount() {
       var next = JSON.parse(JSON.stringify(pluginState));
-      next.accounts.push({ id: uid("acc_"), name: "New account", enabled: true, studios: [] });
+      next.accounts.push({ id: uid("acc_"), name: DEFAULT_ACCOUNT_NAME, enabled: true, studios: [] });
       persistState(next);
     }
 
@@ -7109,6 +7598,21 @@
         return;
       }
       target.studios = (target.studios || []).concat([entry]);
+      /* An account that still carries its default (or a blank) name picks up
+         the name of the site/network that was just added. Grid child
+         overrides (the parent network is already in the account) are not
+         site additions and don't rename it. */
+      var addedName = (entry.name || "").trim();
+      var currentName = (target.name || "").trim();
+      var isChildOverride =
+        entry.kind === "child" &&
+        entry.parent_box_id &&
+        target.studios.some(function (existing) {
+          return String(existing.box_id) === String(entry.parent_box_id);
+        });
+      if (addedName && !isChildOverride && (!currentName || currentName === DEFAULT_ACCOUNT_NAME)) {
+        target.name = addedName;
+      }
       persistState(next);
     }
 
@@ -7333,6 +7837,15 @@
       }
     }
 
+    var coversReport = null;
+    if (typeof settings.covers_report === "string" && settings.covers_report.trim()) {
+      try {
+        coversReport = JSON.parse(settings.covers_report);
+      } catch (e) {
+        coversReport = null;
+      }
+    }
+
     var content = [];
 
     if (loading) {
@@ -7363,6 +7876,7 @@
           boxInfo: boxInfo,
           saving: saving,
           report: report,
+          coversReport: coversReport,
           syncTarget: effectiveSyncTarget,
           syncTargets: syncTargets,
           onSyncTargetChange: setSyncTarget,
@@ -7376,6 +7890,9 @@
               effectiveSyncTarget ? { full: "true", target: effectiveSyncTarget } : { full: "true" },
               syncNote
             );
+          },
+          onFetchCovers: function () {
+            queueTask(TASK_COVERS, {});
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});

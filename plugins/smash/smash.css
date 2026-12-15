@@ -15,6 +15,21 @@
   --sm-text-muted: #9a9aa2;
 }
 
+/* Credential buttons (Set/Edit on the account header) - filled with the pink
+   accent and white text so they sit with the other controls on the line. */
+.btn.sm-creds-btn {
+  border-color: var(--sm-accent);
+  color: #ffffff;
+  background-color: rgba(209, 75, 168, 0.35);
+}
+
+.btn.sm-creds-btn:hover,
+.btn.sm-creds-btn:focus {
+  border-color: var(--sm-accent);
+  color: #ffffff;
+  background-color: rgba(209, 75, 168, 0.55);
+}
+
 /* ------------------------------------------------------------------ page -- */
 
 .sm-page {
@@ -75,6 +90,28 @@
 
 .sm-row + .sm-row {
   margin-top: 0.6rem;
+}
+
+/* Rows with a labeled select next to buttons: line the buttons up with the
+   select itself, not with the label text above it. The label's default
+   bottom margin would otherwise push the select up against the buttons. */
+.sm-select-row {
+  align-items: flex-end;
+}
+
+.sm-select-row label {
+  margin-bottom: 0;
+}
+
+/* Explicit caret for selects - the theme strips the native one. */
+.sm-select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23343a40' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e");
+  background-repeat: no-repeat;
+  background-position: right 0.55rem center;
+  background-size: 14px 14px;
+  padding-right: 2rem;
 }
 
 .sm-grow {
@@ -185,6 +222,22 @@
   margin: 0.2rem 0 0.5rem 1.6rem;
   padding-left: 0.75rem;
   border-left: 2px solid var(--sm-accent-soft);
+}
+
+/* Member-area credentials panel (one login per subscription). Expands from
+   the account card or an entry row, mirroring the notes panel. */
+.sm-account-creds {
+  margin: 0.35rem 0 0.4rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+}
+
+.sm-account-creds .sm-row {
+  margin-bottom: 0.3rem;
+}
+
+.sm-account-creds .sm-hint {
+  margin-top: 0.2rem;
 }
 
 .sm-notes-input {
@@ -568,6 +621,16 @@
   gap: 0.6rem;
   flex-wrap: wrap;
   margin-top: 0.6rem;
+}
+
+/* "in use" hint next to a collapsed settings button (member routing,
+   advanced settings) - shows the configured value at a glance. */
+.sm-collapse-hint {
+  color: #9ec5ff;
+  max-width: 26rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sm-chip {

@@ -111,6 +111,13 @@ also a **Subscriptions** link in the top navigation).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
    account and the studios you want **Enabled**.
 
+Optionally, give the account a **login** - the member-area user id/password
+you type when a Watch link opens the member site: click **Set credentials**
+on the account card, and the card and every entry row then offer one-tap
+**Copy user ID** / **Copy password** buttons (the password stays hidden
+until you click **Show**). It is only for copying - nothing in SMASH needs
+it - and it is stored in plain text in the plugin settings.
+
 ### Optional: keep the import small while testing
 
 On the same page (or **Settings → Plugins → SMASH**):
@@ -123,8 +130,10 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
 Four more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
-`No link tag`) and the server-side `Export directory` live in the same
-settings list - see [Expiry, coverage & prospects](#6-expiry-coverage--prospects).
+`No link tag`), the server-side `Export directory` and the
+`Fetch covers after each sync` switch live in the same settings list - see
+[Expiry, coverage & prospects](#6-expiry-coverage--prospects) and
+[Covers](#covers).
 
 ## 4. Run the sync
 
@@ -136,6 +145,9 @@ Either click **Sync now** on the plugin page, or go to
   every enabled subscription. Handy for re-importing a single studio after
   adding it, or after changing the import limit for one target.
 * **Dry run** logs everything it would do without writing to Stash.
+* **Fetch covers** downloads the cover images for imported scenes that are
+  missing one - rate-limited, resumable, and queued automatically after every
+  sync (see [Covers](#covers)).
 * **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
   import).
 * Task logs are available under **Settings → Tasks → Logs**.
@@ -149,12 +161,17 @@ python3 ~/.stash/plugins/smash/smash.py --mode status
 python3 ~/.stash/plugins/smash/smash.py --mode sync --target <studio-id>
 # syncs only that studio/network (the id is the value of the Sync dropdown)
 
+python3 ~/.stash/plugins/smash/smash.py --mode covers
+# fetches the covers missing from imported scenes (resumable)
+
 python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-exports
 # writes smash_missing.{json,csv,txt}; changes nothing in your library
 ```
 
-After the task finishes, open **Scenes**: the newly imported metadata-only
-scenes have covers, performers, tags, studios and the `Subscribed` tag.
+After the sync finishes, open **Scenes**: the newly imported metadata-only
+scenes have performers, tags, studios and the `Subscribed` tag. Covers arrive
+right after, from the automatic **Fetch Cover Images** pass - it starts as
+soon as the sync task ends.
 
 ### Incremental sync
 
@@ -179,6 +196,25 @@ a full retry next run).
   (default 60/min - the rate StashDB's
   [API rules](https://discourse.stashapp.cc/t/rules-for-api-access/21336)
   ask for, so access is not at risk).
+
+### Covers
+
+Cover images are fetched by the separate **Fetch Cover Images** task, not
+during the import: a sync run stays local and fast, and the (much slower)
+cover downloads are rate-limited to the same StashDB requests/min budget.
+
+* After every sync finishes, the sync queues **Fetch Cover Images**
+  automatically, so you don't have to run anything by hand. Turn that off
+  with `Fetch covers after each sync` on the plugin page (or under
+  **Settings → Plugins → SMASH**) to fetch covers only when you ask.
+* The pass is resumable: it recomputes the missing set from your library each
+  run, so stopping it (or a failed download) costs nothing - the next run
+  continues where the last one stopped, and scenes that already have a cover
+  are skipped.
+* Only metadata-only scenes with a StashDB link are touched. Scenes with
+  local files keep their own screenshots.
+* The page shows the last run's result next to the sync buttons ("Covers: +N
+  fetched ..."), and the **Fetch covers** button starts a pass yourself.
 
 ### Optional: route addon networks through your bundle
 
@@ -453,10 +489,12 @@ plugins/smash/
   `updated` timestamp (seeded from `last_sync_report` after an upgrade) and
   the fetch stops as soon as it walks past it; `--full`, a new subscription
   or a missing/invalid watermark falls back to a full catalog walk.
-* New scenes are created fileless with `sceneCreate` (cover downloaded and
-  passed as a data URI); existing scenes are enriched additively - titles,
-  details, dates, URLs, performers and tags are never cleared, and scenes
-  with local files keep their user-edited metadata.
+* New scenes are created fileless with `sceneCreate` - the sync writes no
+  covers. The covers pass recomputes the missing set with Stash's
+  `is_missing` filter and fills each scene's `cover_image` from StashDB
+  (throttled to the stash-box rate limit); existing scenes are enriched
+  additively - titles, details, dates, URLs, performers and tags are never
+  cleared, and scenes with local files keep their user-edited metadata.
 * `Subscribed`, `Sub: <account>` and `Missing` tags are reconciled with
   `bulkSceneUpdate` / `bulkStudioUpdate` after every sync; the `Locked` tag
   follows the account expiry state, and a local-studio → account map
@@ -481,7 +519,8 @@ plugins/smash/
 
 | Task | Mode | Description |
 | --- | --- | --- |
-| Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags |
+| Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags (queues the covers pass at the end) |
+| Fetch Cover Images | `covers` | Download covers for imported scenes missing one (rate-limited, resumable; queued automatically after each sync) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
