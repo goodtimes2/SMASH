@@ -1727,6 +1727,49 @@
     );
   }
 
+  /* The enabled sync targets for the "Sync:" dropdown, in the same shape the
+     server collects them: enabled networks/studios, with children covered by
+     an enabled parent left out (they sync with the network). */
+  function syncTargetOptions(state) {
+    var options = [];
+    var seen = {};
+    var accounts = ((state && state.accounts) || []).filter(function (account) {
+      return account && account.enabled !== false;
+    });
+    var multiAccount = accounts.length > 1;
+    accounts.forEach(function (account) {
+      var entries = (account.studios || []).filter(function (entry) {
+        return entry && entry.box_id && entry.enabled !== false;
+      });
+      var enabledParents = {};
+      entries.forEach(function (entry) {
+        if (entry.kind === "parent") {
+          enabledParents[String(entry.box_id)] = true;
+        }
+      });
+      entries.forEach(function (entry) {
+        var network = entry.kind === "parent";
+        if (!network && entry.parent_box_id && enabledParents[String(entry.parent_box_id)]) {
+          return; // covered by the enabled network
+        }
+        var id = String(entry.box_id);
+        if (seen[id]) {
+          return;
+        }
+        seen[id] = true;
+        var label = (entry.name || id) + (network ? " (network)" : "");
+        if (multiAccount) {
+          label += " \u2014 " + ((account.name || "").trim() || "Subscription");
+        }
+        options.push({ id: id, label: label });
+      });
+    });
+    options.sort(function (a, b) {
+      return a.label.localeCompare(b.label);
+    });
+    return options;
+  }
+
   function OptionsPanel(props) {
     var settings = props.settings;
     var boxInfo = props.boxInfo;
@@ -1739,6 +1782,9 @@
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
     var report = props.report;
+    var syncTarget = props.syncTarget || "";
+    var syncTargets = props.syncTargets || [];
+    var onSyncTargetChange = props.onSyncTargetChange;
 
     return h(
       Panel,
@@ -1765,6 +1811,28 @@
       h(
         "div",
         { className: "sm-row mt-2" },
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Sync: ",
+          h(
+            Form.Control,
+            {
+              as: "select",
+              className: "sm-small",
+              style: { maxWidth: "17rem" },
+              value: syncTarget,
+              title: "Limit Sync now, Full sync and Dry run to one studio or network",
+              onChange: function (event) {
+                onSyncTargetChange(event.target.value);
+              },
+            },
+            h("option", { value: "" }, "All studios"),
+            syncTargets.map(function (target) {
+              return h("option", { key: target.id, value: target.id }, target.label);
+            })
+          )
+        ),
         h(Button, { variant: "primary", className: "sm-small", onClick: onRun }, "Sync now"),
         h(
           Button,
@@ -6538,6 +6606,9 @@
     var reloadState = useState(0);
     var reloadFlag = reloadState[0];
     var setReloadFlag = reloadState[1];
+    var syncTargetState = useState("");
+    var syncTarget = syncTargetState[0];
+    var setSyncTarget = syncTargetState[1];
 
     useEffect(function () {
       var cancelled = false;
@@ -6829,11 +6900,16 @@
         });
     }
 
-    function queueTask(taskName, argsMap) {
+    function queueTask(taskName, argsMap, note) {
       runPluginTask(taskName, argsMap)
         .then(function (result) {
           var jobId = result && result.data ? result.data.runPluginTask : null;
-          Toast.success("Task queued" + (jobId ? " (job " + jobId + ")" : "") + " - follow it under Settings \u2192 Tasks");
+          Toast.success(
+            "Task queued" +
+              (note ? " for " + note : "") +
+              (jobId ? " (job " + jobId + ")" : "") +
+              " - follow it under Settings \u2192 Tasks"
+          );
         })
         .catch(function (err) {
           Toast.error(String(err && err.message ? err.message : err));
@@ -6863,6 +6939,15 @@
     } else if (loadError) {
       content.push(h(Alert, { variant: "danger", key: "error" }, "Could not load plugin configuration: " + loadError));
     } else {
+      var syncTargets = syncTargetOptions(pluginState);
+      var selectedTarget = null;
+      syncTargets.forEach(function (target) {
+        if (target.id === syncTarget) {
+          selectedTarget = target;
+        }
+      });
+      var effectiveSyncTarget = selectedTarget ? selectedTarget.id : "";
+      var syncNote = selectedTarget ? selectedTarget.label : "";
       content.push(
         h(OptionsPanel, {
           key: "options",
@@ -6870,18 +6955,29 @@
           boxInfo: boxInfo,
           saving: saving,
           report: report,
+          syncTarget: effectiveSyncTarget,
+          syncTargets: syncTargets,
+          onSyncTargetChange: setSyncTarget,
           onOptionChange: onOptionChange,
           onRun: function () {
-            queueTask(TASK_SYNC, {});
+            queueTask(TASK_SYNC, effectiveSyncTarget ? { target: effectiveSyncTarget } : {}, syncNote);
           },
           onFullSync: function () {
-            queueTask(TASK_SYNC, { full: "true" });
+            queueTask(
+              TASK_SYNC,
+              effectiveSyncTarget ? { full: "true", target: effectiveSyncTarget } : { full: "true" },
+              syncNote
+            );
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
           },
           onDryRun: function () {
-            queueTask(TASK_SYNC, { dry_run: "true" });
+            queueTask(
+              TASK_SYNC,
+              effectiveSyncTarget ? { dry_run: "true", target: effectiveSyncTarget } : { dry_run: "true" },
+              syncNote
+            );
           },
           onCreateTag: onCreateTag,
           onReload: function () {

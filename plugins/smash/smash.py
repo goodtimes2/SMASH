@@ -1936,6 +1936,7 @@ class SyncOptions:
     mode: str = "sync"
     dry_run: bool = False
     full: bool = False  # ignore stored watermarks and walk the whole catalog
+    only_target: Optional[str] = None  # sync only this studio/network (StashDB box id)
     limit: int = 0  # max scenes per studio per run; 0 = no limit
     only_after: Optional[str] = None
     subscribed_tag_name: str = "Subscribed"
@@ -1972,6 +1973,9 @@ class SyncOptions:
         options.dry_run = bool(cli.dry_run) or cls._as_bool(task_args.get("dry_run"), False)
 
         options.full = bool(cli.full) or cls._as_bool(task_args.get("full"), False)
+
+        target_raw = cli.target or task_args.get("target") or ""
+        options.only_target = str(target_raw).strip() or None
 
         limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
         try:
@@ -3982,6 +3986,14 @@ class SyncEngine:
 
     def run_sync(self) -> Dict[str, Any]:
         targets = collect_targets(self.state)
+        if self.options.only_target:
+            wanted = self.options.only_target
+            targets = [target for target in targets if target["box_id"] == wanted]
+            if not targets:
+                raise ApiError(
+                    f"No enabled subscription matches {wanted}. Pick a studio from the "
+                    "sync dropdown, or clear it to sync every enabled subscription."
+                )
         if not targets:
             raise ApiError(
                 "No enabled subscriptions found. Open "
@@ -4386,6 +4398,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--full", action="store_true",
                         help="Ignore stored sync watermarks and walk the whole StashDB catalog for "
                              "every target (watermarks still advance afterwards).")
+    parser.add_argument("--target", default=None,
+                        help="Sync only the subscription with this StashDB studio id (box id).")
     parser.add_argument("--limit", type=int, default=None,
                         help="Max scenes per studio per run (0 = no limit). Defaults to the plugin setting.")
     parser.add_argument("--after", default=None, help="Only scenes released after YYYY-MM-DD.")
