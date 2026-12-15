@@ -77,6 +77,7 @@
   /* Alias under the documented /plugin/ prefix (in-app navigation only). */
   var PLUGIN_ROUTE_ALIAS = "/plugin/smash";
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
+  var TASK_COVERS = "Fetch Cover Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
 
@@ -1950,11 +1951,13 @@
     var onOptionChange = props.onOptionChange;
     var onRun = props.onRun;
     var onFullSync = props.onFullSync;
+    var onFetchCovers = props.onFetchCovers;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
     var report = props.report;
+    var coversReport = props.coversReport;
     var syncTarget = props.syncTarget || "";
     var syncTargets = props.syncTargets || [];
     var onSyncTargetChange = props.onSyncTargetChange;
@@ -2020,6 +2023,17 @@
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onReconcile }, "Apply subscription tags"),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onDryRun }, "Dry run"),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Fetch covers for imported scenes missing one - rate-limited and resumable (continues where it left off). Runs automatically after each sync.",
+            onClick: onFetchCovers,
+          },
+          "Fetch covers"
+        ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
         h(Button, { variant: "link", className: "sm-small", onClick: onReload }, "Reload data")
       ),
@@ -2143,6 +2157,19 @@
               onOptionChange({ tag_scenes: event.target.checked });
             },
           })
+        ),
+        h(
+          "div",
+          { className: "form-check" },
+          h(Form.Check, {
+            type: "switch",
+            id: "sm-auto-covers",
+            label: "Fetch covers after each sync",
+            checked: settings.auto_covers !== false && String(settings.auto_covers) !== "false",
+            onChange: function (event) {
+              onOptionChange({ auto_covers: event.target.checked });
+            },
+          })
         )
       ),
       h(
@@ -2241,6 +2268,23 @@
                   ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + "."
                   : "")
             )
+          )
+        : null,
+      coversReport
+        ? h(
+            "div",
+            { className: "mt-2 sm-small sm-muted" },
+            "Covers: +" +
+              (coversReport.fetched || 0) +
+              " fetched, " +
+              (coversReport.no_image || 0) +
+              " without a StashDB image, " +
+              (coversReport.failed || 0) +
+              " failed - " +
+              (coversReport.remaining || 0) +
+              " still missing (last run " +
+              (coversReport.finished_at || "?") +
+              ")"
           )
         : null
     );
@@ -7333,6 +7377,15 @@
       }
     }
 
+    var coversReport = null;
+    if (typeof settings.covers_report === "string" && settings.covers_report.trim()) {
+      try {
+        coversReport = JSON.parse(settings.covers_report);
+      } catch (e) {
+        coversReport = null;
+      }
+    }
+
     var content = [];
 
     if (loading) {
@@ -7363,6 +7416,7 @@
           boxInfo: boxInfo,
           saving: saving,
           report: report,
+          coversReport: coversReport,
           syncTarget: effectiveSyncTarget,
           syncTargets: syncTargets,
           onSyncTargetChange: setSyncTarget,
@@ -7376,6 +7430,9 @@
               effectiveSyncTarget ? { full: "true", target: effectiveSyncTarget } : { full: "true" },
               syncNote
             );
+          },
+          onFetchCovers: function () {
+            queueTask(TASK_COVERS, {});
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});

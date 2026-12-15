@@ -15,6 +15,12 @@ Modes
 -----
 sync      Import/update metadata-only scenes from StashDB for every enabled
           subscription and keep the subscription tags in sync.
+covers    Fetch the cover images missing from imported (metadata-only)
+          scenes in a separate, resumable pass. The sync itself writes no
+          covers; this task finds scenes without one and downloads them from
+          StashDB, staying inside the same requests/min budget. The sync
+          queues this task automatically after it finishes, unless the
+          "Fetch covers after each sync" setting is off.
 reconcile Only reconcile the subscription tags (no StashDB import): the
           Subscribed tag, per-account "Sub: <name>" tags, the Missing tag
           (subscribed scenes without a local file) and the Locked tag
@@ -71,6 +77,28 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SESSION_TIMEOUT = 60
 
 DEFAULT_REMIND_DAYS = 14
+
+# Covers pass tuning (task mode "covers").
+# Below this many missing covers, resolving each scene with findScene(id) is
+# the cheapest strategy; above it, walking the subscribed targets' catalogs
+# (100 scenes per request) usually resolves everything in a few requests.
+COVERS_FINDSCENE_LIMIT = 100
+# Image downloads share the StashDB request budget with the resolution
+# queries. A slightly wider gap than the configured 60/rpm keeps the task a
+# little under the limit even with timer jitter (~57/min at the default).
+COVERS_IMAGE_MIN_INTERVAL = 1.05
+COVERS_TIMEOUT = 25
+COVERS_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+COVERS_PROGRESS_EVERY = 25
+# Progress/report settings written by the covers pass (the UI shows the last
+# pending count; the sweep itself needs no queue).
+COVERS_REPORT_SETTING = "covers_report"
+# Plugin task queued by the sync when the covers pass should run right after
+# it (must match the task name in smash.yml).
+COVERS_TASK_NAME = "Fetch Cover Images"
+# Safety cap on the StashDB page walks the covers pass uses to resolve a
+# large missing set; beyond this the rest is resolved one by one.
+COVERS_WALK_PAGE_CAP = 300
 
 # Hosts that serve scene *metadata* rather than the scene itself. When a
 # scene has several URLs, these are pushed to the end so the watch button
@@ -854,6 +882,22 @@ mutation SM_SceneUpdate($input: SceneUpdateInput!) {
 }
 """
 
+M_RUN_PLUGIN_TASK = """
+mutation SM_RunPluginTask($plugin_id: ID!, $task_name: String!, $args_map: Map) {
+  runPluginTask(plugin_id: $plugin_id, task_name: $task_name, args_map: $args_map)
+}
+"""
+
+Q_JOB_QUEUE = """
+query SM_JobQueue {
+  jobQueue {
+    id
+    status
+    description
+  }
+}
+"""
+
 Q_SCENES_PAGE = """
 query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
   findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
@@ -873,6 +917,21 @@ query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!
       studio {
         id
         name
+      }
+    }
+  }
+}
+"""
+
+Q_SCENES_PAGE_COVERS = """
+query SM_ScenesPageCovers($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      stash_ids {
+        endpoint
+        stash_id
       }
     }
   }
@@ -1011,6 +1070,31 @@ query SM_BoxScenes($input: SceneQueryInput!) {{
 }}
 """
 
+
+BOX_QUERY_SCENE_IMAGES = """
+query SM_BoxSceneImages($id: ID!) {
+  findScene(id: $id) {
+    id
+    images {
+      url
+    }
+  }
+}
+"""
+
+BOX_QUERY_SCENE_IMAGE_PAGE = """
+query SM_BoxSceneImagePage($input: SceneQueryInput!) {
+  queryScenes(input: $input) {
+    count
+    scenes {
+      id
+      images {
+        url
+      }
+    }
+  }
+}
+"""
 
 BOX_QUERY_STUDIOS_V1 = """
 query SM_BoxStudios($term: String!, $page: Int!, $per_page: Int!) {
@@ -1522,10 +1606,36 @@ class StashClient(GraphQLClient):
         result = self.gql(M_SCENE_UPDATE, {"input": request})
         return result.get("sceneUpdate") or {}
 
+    # ---------------------------------------------------------- job queue --
+
+    def job_queue(self) -> List[Dict[str, Any]]:
+        """Current Stash job queue (empty when the Jobs feature is off)."""
+        data = self.gql(Q_JOB_QUEUE)
+        jobs = data.get("jobQueue") or []
+        return [job for job in jobs if isinstance(job, dict)]
+
+    def run_plugin_task(self, task_name: str, args_map: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """Queue one of this plugin's tasks on the Stash server.
+
+        Returns the queued job id as text, or None when Stash did not accept
+        the request. Used by the sync to chain the covers pass.
+        """
+        data = self.gql(
+            M_RUN_PLUGIN_TASK,
+            {"plugin_id": PLUGIN_ID, "task_name": task_name, "args_map": args_map or {}},
+        )
+        job_id = data.get("runPluginTask")
+        return None if job_id is None else str(job_id)
+
     # ------------------------------------------------------------- pages --
 
     def scenes_page(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
         data = self.gql(Q_SCENES_PAGE, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
+    def scenes_page_covers(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
+        """Scene page with the fields the covers pass needs (stash_ids)."""
+        data = self.gql(Q_SCENES_PAGE_COVERS, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
         return data.get("findScenes") or {"count": 0, "scenes": []}
 
     def studios_page(self, studio_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
@@ -1603,31 +1713,43 @@ class StashBoxClient(GraphQLClient):
         self.studio_query_variant = 0
         self.sub_studios_variant = 0
 
-    def gql(self, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        wait = self.min_interval - (time.monotonic() - self._last_request_at)
+    def throttle(self, extra_interval: float = 0.0) -> None:
+        """Sleep until the next StashDB request slot and claim it.
+
+        Shared by the GraphQL calls and the covers task's image downloads so
+        one run never exceeds the configured requests/min across both. The
+        optional ``extra_interval`` widens the gap for callers that want to
+        sit a little under the budget (e.g. image fetches).
+        """
+        interval = max(self.min_interval, extra_interval)
+        wait = interval - (time.monotonic() - self._last_request_at)
         if wait > 0:
             time.sleep(wait)
         self._last_request_at = time.monotonic()
+
+    def gql(self, query: str, variables: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.throttle()
         return super().gql(query, variables)
 
     # ------------------------------------------------------------- scenes --
 
     def query_scenes(self, input_obj: Dict[str, Any]) -> Dict[str, Any]:
+        # The sync no longer needs scene images - the covers pass fetches them
+        # in its own rate-limited run - so the variants only degrade over
+        # release_date / urls / updated. ``build_box_scenes_query`` keeps the
+        # include_images parameter for callers that do need them.
         variants = [
-            (True, True, True, True),
-            (False, True, True, True),
-            (False, False, True, True),
-            (False, False, False, True),
-            (False, False, False, False),
+            (True, True, True),
+            (False, True, True),
+            (False, False, True),
+            (False, False, False),
         ]
         last_error: Optional[Exception] = None
 
         while self.scene_variant < len(variants):
-            include_release_date, urls_are_objects, include_images, include_updated = variants[
-                self.scene_variant
-            ]
+            include_release_date, urls_are_objects, include_updated = variants[self.scene_variant]
             query = build_box_scenes_query(
-                include_release_date, urls_are_objects, include_images, include_updated
+                include_release_date, urls_are_objects, False, include_updated
             )
             try:
                 data = self.gql(query, {"input": input_obj})
@@ -1640,16 +1762,12 @@ class StashBoxClient(GraphQLClient):
                     self.scene_variant = 1
                     log_debug("StashDB schema has no release_date field; falling back to 'date'")
                     continue
-                if "images" in message and include_images:
-                    self.scene_variant = 3
-                    log_debug("StashDB schema has no scene images; omitting cover lookups")
-                    continue
                 if "urls" in lowered and urls_are_objects:
                     self.scene_variant = 2
                     log_debug("StashDB schema returns scene urls as plain strings; adapting query")
                     continue
                 if "updated" in lowered and "updated_at" not in lowered and include_updated:
-                    self.scene_variant = 4
+                    self.scene_variant = 3
                     log_info(
                         "StashDB schema has no scene 'updated' field; incremental sync "
                         "will fall back to full walks"
@@ -1657,6 +1775,31 @@ class StashBoxClient(GraphQLClient):
                     continue
                 raise
         raise ApiError(f"Unable to query StashDB scenes: {last_error}")
+
+    def scene_images(self, scene_id: str) -> List[str]:
+        """Image URLs of one stash-box scene (findScene), oldest first.
+
+        Used by the covers pass to resolve a small missing set cheaply.
+        A schema without scene images resolves to an empty list.
+        """
+        try:
+            data = self.gql(BOX_QUERY_SCENE_IMAGES, {"id": scene_id})
+        except GraphQLResponseError as exc:
+            if "images" in str(exc).lower():
+                log_debug("StashDB schema has no scene images; covers cannot be resolved")
+                return []
+            raise
+        scene = data.get("findScene") or {}
+        return [
+            str(image["url"])
+            for image in scene.get("images") or []
+            if isinstance(image, dict) and image.get("url")
+        ]
+
+    def scene_image_page(self, input_obj: Dict[str, Any]) -> Dict[str, Any]:
+        """One queryScenes page of scene ids + image URLs (covers pass)."""
+        data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
+        return data.get("queryScenes") or {"count": 0, "scenes": []}
 
     # ------------------------------------------------------------ studios --
 
@@ -1964,6 +2107,7 @@ class SyncOptions:
     nolink_tag_name: str = "No link"
     export_path: str = ""
     tag_enabled: bool = True
+    auto_covers: bool = True  # chain the "Fetch Cover Images" task after a sync
     max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
     box_page_size: int = 100  # stash-box max page size
     url_rewrites: List[Dict[str, Any]] = field(default_factory=list)
@@ -1996,6 +2140,10 @@ class SyncOptions:
         options.only_target = str(target_raw).strip() or None
 
         limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
+        if options.mode == "covers":
+            # Covers mode: only an explicit limit caps the run. The sync's
+            # per-studio import setting must not throttle cover fetching.
+            limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", 0)
         try:
             options.limit = int(limit_raw)
         except (TypeError, ValueError):
@@ -2048,6 +2196,10 @@ class SyncOptions:
         options.url_rewrites = parse_url_rewrites(settings.get("stream_url_rewrites"))
         if cls._as_bool(task_args.get("no_tags"), False):
             options.tag_enabled = False
+
+        options.auto_covers = cls._as_bool(settings.get("auto_covers"), True)
+        if "auto_covers" in task_args:
+            options.auto_covers = cls._as_bool(task_args.get("auto_covers"), options.auto_covers)
 
         scene_arg = task_args.get("scene_id")
         options.submit_scene_id = str(scene_arg).strip() if scene_arg else None
@@ -2326,7 +2478,6 @@ class SyncEngine:
 
         self._studio_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
         self._performer_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
-        self._cover_cache: Dict[str, Optional[str]] = {}
         # Member-area host of the target currently being processed (set in
         # run_target when the entry is flagged "via member").
         self._active_member_host: Optional[str] = None
@@ -2350,6 +2501,10 @@ class SyncEngine:
             "scenes_tagged": 0,
             "scenes_untagged": 0,
             "studios_tagged": 0,
+            "covers_missing": 0,
+            "covers_fetched": 0,
+            "covers_failed": 0,
+            "covers_no_image": 0,
         }
         self.target_reports: List[Dict[str, Any]] = []
 
@@ -2499,29 +2654,37 @@ class SyncEngine:
             self.stats["errors"] += 1
             return None
 
-    def download_cover(self, url: str) -> Optional[str]:
-        """Download a cover image and return it as a base64 data URI."""
-        if url in self._cover_cache:
-            return self._cover_cache[url]
-        data_uri: Optional[str] = None
+    @staticmethod
+    def fetch_cover_data_uri(session: requests.Session, url: str) -> Optional[str]:
+        """Download one cover over ``session`` and return a base64 data URI.
+
+        Returns None on any failure (HTTP error, non-image body, empty or
+        oversized payload) so the caller counts and skips the scene instead
+        of aborting the run.
+        """
         try:
-            response = requests.get(
-                url,
-                timeout=25,
-                headers={"User-Agent": USER_AGENT},
-            )
-            if response.status_code == 200 and response.content and len(response.content) <= 10 * 1024 * 1024:
-                content_type = (response.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
-                if not content_type.startswith("image/"):
-                    content_type = "image/jpeg"
-                encoded = base64.b64encode(response.content).decode("ascii")
-                data_uri = f"data:{content_type};base64,{encoded}"
-            else:
-                log_debug(f"Cover download failed for {url} (HTTP {response.status_code})")
+            response = session.get(url, timeout=COVERS_TIMEOUT)
         except requests.RequestException as exc:
             log_debug(f"Cover download failed for {url}: {exc}")
-        self._cover_cache[url] = data_uri
-        return data_uri
+            return None
+        if response.status_code != 200:
+            log_debug(f"Cover download failed for {url} (HTTP {response.status_code})")
+            return None
+        content = response.content or b""
+        if not content or len(content) > COVERS_MAX_IMAGE_BYTES:
+            log_debug(
+                f"Cover download failed for {url} ({len(content)} bytes; empty or over the "
+                f"{COVERS_MAX_IMAGE_BYTES // (1024 * 1024)} MB cap)"
+            )
+            return None
+        content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type and not content_type.startswith("image/"):
+            log_debug(f"Cover download failed for {url} (not an image: {content_type})")
+            return None
+        if not content_type:
+            content_type = "image/jpeg"
+        encoded = base64.b64encode(content).decode("ascii")
+        return f"data:{content_type};base64,{encoded}"
 
     # ------------------------------------------------------ scene import --
 
@@ -2584,11 +2747,11 @@ class SyncEngine:
             payload["performer_ids"] = performer_ids
         if tag_ids:
             payload["tag_ids"] = tag_ids
-        if box_scene.get("cover_url"):
-            cover = self.download_cover(box_scene["cover_url"])
-            if cover:
-                payload["cover_image"] = cover
 
+        # Covers are deliberately not downloaded here: scene creation is now
+        # pure-local (fast imports). The separate "Fetch Cover Images" task
+        # finds scenes without a cover and fetches them inside the StashDB
+        # request budget.
         try:
             self.stash.create_scene(payload)
         except ApiError as exc:
@@ -4026,6 +4189,225 @@ class SyncEngine:
             except ApiError as exc:
                 log_warning(f"Could not store updated sub-studio lists: {exc}")
 
+    # ------------------------------------------------------------ covers --
+
+    def _covers_missing_scenes(self) -> List[Tuple[str, str]]:
+        """(local scene id, StashDB scene id) for imported scenes without a cover.
+
+        Scoped to metadata-only scenes linked to the active stash-box endpoint
+        (only those can resolve a StashDB image). Scenes with a local file keep
+        their own screenshots, and scenes without a StashDB link are skipped.
+        """
+        scene_filter = {
+            "is_missing": "cover",
+            "file_count": {"value": 0, "modifier": "EQUALS"},
+            "stash_id_endpoint": {"endpoint": self.endpoint, "stash_id": "", "modifier": "NOT_NULL"},
+        }
+        missing: List[Tuple[str, str]] = []
+        seen: Set[str] = set()
+        page = 1
+        while page <= 400:
+            block = self.stash.scenes_page_covers(scene_filter, page, 500)
+            scenes = block.get("scenes") or []
+            if not scenes:
+                break
+            for scene in scenes:
+                scene_id = str(scene.get("id") or "")
+                box_id = ""
+                for entry in scene.get("stash_ids") or []:
+                    if str(entry.get("endpoint") or "") == self.endpoint:
+                        box_id = str(entry.get("stash_id") or "")
+                        break
+                if scene_id and box_id and box_id not in seen:
+                    seen.add(box_id)
+                    missing.append((scene_id, box_id))
+            if page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+        return missing
+
+    def _walk_target_cover_pages(self, unresolved: Set[str], resolved: Dict[str, List[str]]) -> Set[str]:
+        """Resolve cover URLs by walking each subscribed target's catalog.
+
+        A large missing set is mostly scenes imported by the enabled
+        subscriptions, so walking those catalogs (newest releases first, 100
+        scenes per request) resolves it in far fewer requests than one
+        findScene per scene. Stops early once only COVERS_FINDSCENE_LIMIT ids
+        are left (the caller resolves those individually). Returns the
+        unresolved ids.
+        """
+        targets = collect_targets(self.state)
+        if not targets:
+            return unresolved
+        pages = 0
+        for target in targets:
+            if len(unresolved) <= COVERS_FINDSCENE_LIMIT:
+                break
+            base_input: Dict[str, Any] = {
+                "direction": "DESC",
+                "sort": "DATE",
+                "per_page": self.options.box_page_size,
+            }
+            if target["kind"] == "network":
+                base_input["parentStudio"] = target["box_id"]
+            else:
+                base_input["studios"] = {"value": [target["box_id"]], "modifier": "EQUALS"}
+            page = 1
+            total = 0
+            while len(unresolved) > COVERS_FINDSCENE_LIMIT and page <= COVERS_WALK_PAGE_CAP:
+                input_obj = dict(base_input)
+                input_obj["page"] = page
+                result = self.box.scene_image_page(input_obj)
+                scenes = result.get("scenes") or []
+                total = result.get("count") or total
+                if not scenes:
+                    break
+                for scene in scenes:
+                    box_id = str(scene.get("id") or "")
+                    if box_id in unresolved:
+                        resolved[box_id] = [
+                            str(image["url"])
+                            for image in scene.get("images") or []
+                            if isinstance(image, dict) and image.get("url")
+                        ]
+                        unresolved.discard(box_id)
+                pages += 1
+                page += 1
+                if page * self.options.box_page_size >= total:
+                    break
+                if pages % 20 == 0:
+                    log_info(
+                        f"Covers: {len(resolved)} scene image URL(s) resolved so far "
+                        f"({len(unresolved)} to go)"
+                    )
+            log_debug(
+                f"{target['name']}: covers walk done - {len(resolved)} resolved, "
+                f"{len(unresolved)} still to look up"
+            )
+        if unresolved:
+            log_debug(f"Covers: {len(unresolved)} scene(s) not found in the target walks; resolving individually")
+        return unresolved
+
+    def _resolve_cover_urls(self, box_ids: Sequence[str]) -> Dict[str, List[str]]:
+        """Map StashDB scene id -> image URLs (an empty list means none there)."""
+        resolved: Dict[str, List[str]] = {}
+        unresolved = set(box_ids)
+        if len(unresolved) > COVERS_FINDSCENE_LIMIT:
+            log_info(
+                f"Covers: resolving {len(unresolved)} scene image URL(s), starting with "
+                "walks of the subscribed catalogs"
+            )
+            unresolved = self._walk_target_cover_pages(unresolved, resolved)
+        for position, box_id in enumerate(sorted(unresolved), start=1):
+            resolved[box_id] = self.box.scene_images(box_id)
+            if position % COVERS_PROGRESS_EVERY == 0:
+                log_info(f"Covers: resolved {position}/{len(unresolved)} remaining scene image URL(s)")
+        return resolved
+
+    def _finish_covers(
+        self, *, fetched: int, failed: int, no_image: int, total_missing: int, started: float
+    ) -> Dict[str, Any]:
+        """Store the covers report setting and build the task result."""
+        remaining = max(total_missing - fetched, 0)
+        report = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "missing": total_missing,
+            "fetched": fetched,
+            "failed": failed,
+            "no_image": no_image,
+            "remaining": remaining,
+            "duration_s": round(time.monotonic() - started, 1),
+        }
+        self.stats["covers_fetched"] = fetched
+        self.stats["covers_failed"] = failed
+        self.stats["covers_no_image"] = no_image
+        if self.options.dry_run:
+            log_debug(f"DRY RUN - not storing the covers report: {json.dumps(report)}")
+        else:
+            try:
+                self.stash.save_plugin_setting(COVERS_REPORT_SETTING, json.dumps(report))
+            except ApiError as exc:
+                log_warning(f"Could not store the covers report: {exc}")
+        result = dict(report)
+        result.pop("finished_at")
+        return result
+
+    def run_covers(self) -> Dict[str, Any]:
+        """Fetch StashDB cover images for metadata-only scenes missing one.
+
+        The missing set is recomputed from the local database on every run, so
+        the pass is resumable: covers already stored drop out and an
+        interrupted run continues where it stopped. StashDB requests (image
+        resolution and image downloads) share the configured requests/min
+        budget through the stash-box throttle.
+        """
+        if self.box is None:
+            raise ApiError(
+                "No StashDB endpoint/API key available. Configure StashDB under "
+                "Settings -> Metadata Providers, or set the overrides on the "
+                f"SMASH page ({PLUGIN_PAGE})."
+            )
+
+        started = time.monotonic()
+        missing = self._covers_missing_scenes()
+        total_missing = len(missing)
+        self.stats["covers_missing"] = total_missing
+        max_fetch = self.options.limit or 0
+        if max_fetch:
+            missing = missing[:max_fetch]
+
+        if not missing:
+            log_info("Covers: every imported scene already has a cover; nothing to do")
+            return self._finish_covers(fetched=0, failed=0, no_image=0, total_missing=total_missing, started=started)
+
+        if self.options.dry_run:
+            images = self._resolve_cover_urls([box_id for _, box_id in missing])
+            no_image = sum(1 for urls in images.values() if not urls)
+            log_info(f"DRY RUN: would fetch {len(missing) - no_image} cover(s); {no_image} scene(s) have no image on StashDB")
+            result = self._finish_covers(fetched=0, failed=0, no_image=no_image, total_missing=total_missing, started=started)
+            result["would_fetch"] = len(missing) - no_image
+            return result
+
+        log_info(f"Covers: {len(missing)} scene(s) missing a cover, resolving StashDB images ...")
+        images = self._resolve_cover_urls([box_id for _, box_id in missing])
+
+        session = requests.Session()
+        session.headers.update({"User-Agent": USER_AGENT})
+        fetched = failed = no_image = 0
+        total = len(missing)
+        for position, (scene_id, box_id) in enumerate(missing, start=1):
+            urls = images.get(box_id) or []
+            if not urls:
+                no_image += 1
+            else:
+                self.box.throttle(COVERS_IMAGE_MIN_INTERVAL)
+                data_uri = self.fetch_cover_data_uri(session, urls[0])
+                if data_uri is None:
+                    failed += 1
+                else:
+                    try:
+                        self.stash.update_scene(scene_id, {"cover_image": data_uri})
+                        fetched += 1
+                    except ApiError as exc:
+                        failed += 1
+                        log_warning(f"Could not store the cover for scene {scene_id}: {exc}")
+            if position % COVERS_PROGRESS_EVERY == 0 or position == total:
+                log_info(
+                    f"Covers: {position}/{total} processed "
+                    f"({fetched} fetched, {no_image} without image, {failed} failed)"
+                )
+                log_progress(position / total)
+        return self._finish_covers(fetched=fetched, failed=failed, no_image=no_image, total_missing=total_missing, started=started)
+
+    def _covers_task_queued(self) -> bool:
+        """True when a covers task is already queued or running on the server."""
+        try:
+            jobs = self.stash.job_queue()
+        except ApiError as exc:
+            log_debug(f"Could not inspect the job queue: {exc}")
+            return False
+        return any(COVERS_TASK_NAME in str(job.get("description") or "") for job in jobs)
+
     def run_sync(self) -> Dict[str, Any]:
         targets = collect_targets(self.state)
         if self.options.only_target:
@@ -4100,6 +4482,36 @@ class SyncEngine:
                 self.run_export()
             except ApiError as exc:
                 log_warning(f"Coverage refresh after sync failed: {exc}")
+
+        # Chain the covers pass so imported scenes get their covers without a
+        # second manual step: queue the "Fetch Cover Images" task on the Stash
+        # server (tasks are serialized, so it starts right after this one). If
+        # queueing is unavailable, run the pass inline instead.
+        if self.options.auto_covers and not self.options.dry_run:
+            if self._covers_task_queued():
+                log_info(f"'{COVERS_TASK_NAME}' is already queued or running; not queueing it again")
+            else:
+                job_id: Optional[str] = None
+                try:
+                    job_id = self.stash.run_plugin_task(COVERS_TASK_NAME)
+                except ApiError as exc:
+                    log_warning(
+                        f"Could not queue the '{COVERS_TASK_NAME}' task ({exc}); "
+                        "running the covers pass inline instead"
+                    )
+                if job_id:
+                    log_info(f"Queued '{COVERS_TASK_NAME}' as job {job_id}; it runs after this task")
+                else:
+                    log_info("Running the covers pass inline ...")
+                    try:
+                        covers = self.run_covers()
+                    except ApiError as exc:
+                        log_warning(f"Cover fetch failed: {exc}")
+                    else:
+                        log_info(
+                            f"Covers: {covers['fetched']} fetched, {covers['no_image']} without an "
+                            f"image, {covers['failed']} failed; {covers['remaining']} still missing"
+                        )
 
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
@@ -4434,7 +4846,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "reconcile", "export", "status", "submit"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -4443,7 +4855,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target", default=None,
                         help="Sync only the subscription with this StashDB studio id (box id).")
     parser.add_argument("--limit", type=int, default=None,
-                        help="Max scenes per studio per run (0 = no limit). Defaults to the plugin setting.")
+                        help="Max scenes per studio per run (in covers mode: max covers fetched per run; "
+                             "0 = no limit). Defaults to the plugin setting.")
     parser.add_argument("--after", default=None, help="Only scenes released after YYYY-MM-DD.")
     parser.add_argument("--tag-name", dest="tag_name", default=None,
                         help="Name of the 'Subscribed' tag. Defaults to the plugin setting.")
@@ -4563,6 +4976,28 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         return "\n".join(lines)
 
+    if mode == "covers":
+        missing = result.get("missing", 0)
+        if not missing:
+            lines.append(f"{prefix}Covers: every imported scene already has a cover; nothing to do.")
+        elif options.dry_run:
+            lines.append(
+                f"{prefix}Covers: {missing} scene(s) missing a cover; would fetch "
+                f"{result.get('would_fetch', 0)}, {result.get('no_image', 0)} have no StashDB image."
+            )
+        else:
+            lines.append(
+                f"{prefix}Covers: {missing} scene(s) were missing a cover; "
+                f"{result.get('fetched', 0)} fetched, {result.get('no_image', 0)} without a "
+                f"StashDB image, {result.get('failed', 0)} failed."
+            )
+            remaining = result.get("remaining", 0)
+            if remaining:
+                lines.append(
+                    f"  {remaining} still missing - re-run this task (or let the next sync continue)."
+                )
+        return "\n".join(lines)
+
     if engine is not None:
         stats = engine.stats
         lines.append(
@@ -4579,6 +5014,11 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 "Tag reconcile: "
                 f"+{tag_report['tagged_scenes']}/-{tag_report['untagged_scenes']} scene(s), "
                 f"+{tag_report['tagged_studios']}/-{tag_report['untagged_studios']} studio(s)."
+            )
+        if stats.get("covers_missing"):
+            lines.append(
+                f"Covers (ran inline): {stats['covers_fetched']} fetched, "
+                f"{stats['covers_no_image']} without a StashDB image, {stats['covers_failed']} failed."
             )
         for target in result.get("targets") or []:
             if target.get("error"):
@@ -4617,13 +5057,18 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "status", "export", "submit"):
+    if mode in ("sync", "covers", "status", "export", "submit"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
                 "No StashDB API key configured. Set one under Settings -> Metadata "
                 "Providers -> Stash-boxes, or in the override fields on the "
                 f"SMASH page ({PLUGIN_PAGE})."
+            )
+        elif not api_key and mode == "covers":
+            log_warning(
+                "No StashDB API key configured; cover images cannot be resolved. "
+                "Set one under Settings -> Metadata Providers -> Stash-boxes."
             )
         elif not api_key and mode == "export":
             log_warning(
@@ -4662,6 +5107,9 @@ def main(argv: Sequence[str]) -> int:
     try:
         if mode == "sync":
             result = engine.run_sync()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "covers":
+            result = engine.run_covers()
             summary = format_summary(mode, options, engine, result)
         elif mode == "reconcile":
             result = engine.run_reconcile()
