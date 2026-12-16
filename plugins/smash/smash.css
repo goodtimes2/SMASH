@@ -380,6 +380,50 @@
   cursor: pointer;
 }
 
+.sm-child-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The per-sub-studio studio-page link toggle ("link - custom" when a
+   URL is set) and its small editor under the row. */
+.sm-child-link {
+  flex: none;
+  border: 0;
+  padding: 0 0.15rem;
+  background: none;
+  color: #7fb3ff;
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.sm-child-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.sm-child-link.sm-child-link-set {
+  color: #ffc266;
+  opacity: 1;
+}
+
+.sm-child-link.sm-muted {
+  color: var(--sm-text-muted);
+}
+
+.sm-child-link-editor {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.1rem 0 0.3rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
+}
+
 /* --------------------------------------------------------------- search -- */
 
 .sm-tabs {

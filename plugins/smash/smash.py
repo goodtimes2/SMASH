@@ -54,7 +54,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 try:
     import requests
@@ -1473,6 +1473,26 @@ class StashClient(GraphQLClient):
         studio["urls"] = clean
         self.ensure_studio_index().add(studio)
 
+    def ensure_studio_url(self, studio: Dict[str, Any], url: str) -> bool:
+        """Append one URL to a studio's list, unless it is already there.
+
+        Existing URLs are kept in order and never replaced; only the new one
+        is added (the whole list is written back, as studioUpdate works that
+        way). Returns True when the studio was updated.
+        """
+        clean = str(url or "").strip()
+        if not clean:
+            return False
+        current = [
+            str(existing).strip()
+            for existing in studio.get("urls") or []
+            if str(existing).strip()
+        ]
+        if any(existing.rstrip("/") == clean.rstrip("/") for existing in current):
+            return False
+        self.update_studio_urls(studio, current + [clean])
+        return True
+
     def create_studio(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         result = self.gql(M_STUDIO_CREATE, {"input": payload})
         studio = result.get("studioCreate") or {}
@@ -2013,6 +2033,32 @@ def box_studio_urls(box_studio: Optional[Dict[str, Any]]) -> List[str]:
     return urls
 
 
+def studio_name_slug(name: str) -> str:
+    """Site slug for a studio name: letters and digits only.
+
+    Sub-sites of a bundle filter on the site's domain name (e.g.
+    ``adultprime.com/studios/videos?website=Damntight``), which is the
+    studio name with the spaces and punctuation dropped; the sites match it
+    without regard to case.
+    """
+    return re.sub(r"[^0-9A-Za-z]", "", name or "")
+
+
+def render_studio_url_template(template: str, name: str) -> Optional[str]:
+    """Fill a studio-page URL template's placeholders for one studio.
+
+    ``{name}`` becomes the URL-encoded studio name and ``{slug}`` the name
+    with the spaces and punctuation dropped (also URL-encoded). Returns
+    None when the template or name is empty, or nothing usable comes out.
+    """
+    if not template or not name:
+        return None
+    url = template.replace("{name}", quote(name, safe="")).replace(
+        "{slug}", quote(studio_name_slug(name), safe="")
+    )
+    return url.strip() or None
+
+
 # --------------------------------------------------------------------------
 # Options & state
 # --------------------------------------------------------------------------
@@ -2394,6 +2440,16 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
         account_name = (account.get("name") or "").strip() or "Subscription"
         entries = [e for e in (account.get("studios") or []) if isinstance(e, dict) and e.get("box_id")]
         enabled_parents = {str(e["box_id"]) for e in entries if e.get("kind") == "parent" and e.get("enabled")}
+        # Per-studio page-link overrides (account -> {box_id: url}); win over
+        # the account's studio_url_template for that studio.
+        studio_links = account.get("studio_links")
+        overrides: Dict[str, str] = {}
+        if isinstance(studio_links, dict):
+            for box_id, url in studio_links.items():
+                clean = str(url or "").strip()
+                if str(box_id or "").strip() and clean:
+                    overrides[str(box_id)] = clean
+        template = str(account.get("studio_url_template") or "").strip() or None
 
         for entry in entries:
             if not entry.get("enabled"):
@@ -2406,7 +2462,13 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                 continue
             seen.add(key)
             excluded: List[str] = []
+            # The studios this target covers (itself + a network's sub-studios)
+            # are the ones that get the account's studio-page link.
+            covered: Set[str] = {str(entry["box_id"])}
             if kind == "parent":
+                for child in entry.get("children") or []:
+                    if isinstance(child, dict) and child.get("box_id"):
+                        covered.add(str(child["box_id"]))
                 excluded = [
                     str(child.get("box_id"))
                     for child in entries
@@ -2430,6 +2492,9 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     "child_count": len(entry.get("children") or []),
                     "via_member": bool(entry.get("via_member")),
                     "member_host": str(account.get("member_host") or "").strip() or None,
+                    "studio_url_template": template,
+                    "studio_url_overrides": overrides,
+                    "covered_box_ids": covered,
                 }
             )
     return targets
@@ -2481,6 +2546,12 @@ class SyncEngine:
         # Member-area host of the target currently being processed (set in
         # run_target when the entry is flagged "via member").
         self._active_member_host: Optional[str] = None
+        # Studio-page link settings of the account being processed: a URL
+        # template plus per-studio overrides, applied to the URLs of the
+        # studios the target covers.
+        self._active_studio_url_template: Optional[str] = None
+        self._active_studio_url_overrides: Dict[str, str] = {}
+        self._active_covered_box_ids: Set[str] = set()
 
         # Incremental sync state: per-target StashDB watermarks + the last
         # saved report (used to seed watermarks after an upgrade).
@@ -2517,7 +2588,12 @@ class SyncEngine:
         box_id = str(box_studio["id"])
         cache_key = (self.endpoint, box_id)
         if cache_key in self._studio_id_cache:
-            return self._studio_id_cache[cache_key]
+            cached = self._studio_id_cache[cache_key]
+            if cached:
+                node = self.stash.ensure_studio_index().by_id.get(str(cached))
+                if node is not None:
+                    self._link_studio_page(node, box_id, str(box_studio.get("name") or ""))
+            return cached
 
         index = self.stash.ensure_studio_index()
         local = index.find_by_stash_id(self.endpoint, box_id)
@@ -2579,12 +2655,40 @@ class SyncEngine:
                 if box_urls:
                     self.stash.update_studio_urls(local, box_urls)
 
+            self._link_studio_page(local, box_id, (box_studio.get("name") or "").strip())
+
         local_id = str(local["id"])
         self._studio_id_cache[cache_key] = local_id
         name = (local.get("name") or "").strip()
         if name:
             index.by_name.setdefault(name.casefold(), local)
         return local_id
+
+    def _link_studio_page(self, local: Dict[str, Any], box_id: str, name: str) -> None:
+        """Add the account's studio-page link to a local studio's URLs.
+
+        The link is the account's studio URL template with the studio name
+        filled in, for the studios the current target covers, or a per-studio
+        override from the account's ``studio_links`` map. Existing URLs are
+        kept and a link that is already there is not added twice.
+        """
+        if self.options.dry_run or not local:
+            return
+        url = self._active_studio_url_overrides.get(box_id)
+        if not url:
+            if not self._active_studio_url_template or box_id not in self._active_covered_box_ids:
+                return
+            url = render_studio_url_template(
+                self._active_studio_url_template,
+                name or str(local.get("name") or ""),
+            )
+        if not url:
+            return
+        try:
+            if self.stash.ensure_studio_url(local, url):
+                log_debug(f"Studio page link for '{local.get('name')}': {url}")
+        except ApiError as exc:
+            log_warning(f"Could not add the studio page link to '{local.get('name')}': {exc}")
 
     def resolve_performer(self, box_performer: Dict[str, Any]) -> Optional[str]:
         performer_id = str(box_performer.get("id") or "")
@@ -3046,6 +3150,13 @@ class SyncEngine:
             target.get("member_host") if target.get("via_member") else None
         )
 
+        # The account's studio-page link settings: applied to the studios
+        # this target covers (the entry itself and, for a network, its
+        # sub-studios) as they get resolved.
+        self._active_studio_url_template = target.get("studio_url_template") or None
+        self._active_studio_url_overrides = dict(target.get("studio_url_overrides") or {})
+        self._active_covered_box_ids = set(target.get("covered_box_ids") or {target["box_id"]})
+
         # Ensure the target studio itself exists locally (so its page shows up
         # and children can link to it).
         target_studio: Dict[str, Any] = {"id": target["box_id"], "name": target["name"]}
@@ -3055,6 +3166,16 @@ class SyncEngine:
                 "name": target.get("parent_name") or target["parent_box_id"],
             }
         self.resolve_studio(target_studio)
+
+        # Give the studios this target covers - and any with an override -
+        # their page link even when no scene resolves them this run (an
+        # already-imported sub-studio is never looked up again otherwise).
+        # Only studios that exist locally are touched; none are created.
+        index = self.stash.ensure_studio_index()
+        for covered_id in set(self._active_covered_box_ids) | set(self._active_studio_url_overrides):
+            node = index.find_by_stash_id(self.endpoint, covered_id)
+            if node is not None:
+                self._link_studio_page(node, covered_id, str(node.get("name") or ""))
 
         fetch = self.fetch_box_scenes(target)
         scenes = fetch.scenes

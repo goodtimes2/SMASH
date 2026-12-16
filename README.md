@@ -28,6 +28,10 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
+- **Studio pages link back.**
+  Each covered studio's page in Stash carries a link to its page on the
+  bundle site (a URL template with the studio name/slug, plus per-studio
+  overrides).
 - **Coverage reports and missing-download exports.**
   See how much of each subscription you have locally and export the missing
   list (JSON/CSV/TXT) from the page.
@@ -257,6 +261,26 @@ written as `example.com` matches `www.example.com`), so no rule editing is
 needed when StashDB mixes the two forms. Beyond `set_host` you can use
 `add_query` (extra query parameters), `path_replace` (as above) or `target`
 to send a match to one fixed URL (e.g. an addon's browse page).
+
+### Optional: link each studio back to its page on the bundle site
+
+On a network whose sub-sites live under one site (e.g.
+`example.com/studios/videos?website=Damntight`), **Studio page URL** on the
+account adds a link to the main account to each covered studio's **URLs**
+list in Stash - so the studio page itself links back to the site. The
+template takes two placeholders:
+
+- `{name}` - the studio name, URL-encoded;
+- `{slug}` - the name with the spaces and punctuation dropped, which is the
+  sub-site slug form these sites filter on (case-insensitive). For example,
+  `https://example.com/studios/videos?website={slug}` becomes
+  `...?website=Damntight` for DamnTight and `...?website=4KCFNM` for 4K CFNM.
+
+It applies at the next sync, to the entry's own studio and - for a network -
+its sub-studios; existing URLs are kept and the link is never added twice.
+A sub-studio whose site slug does not match its name can be fixed from the
+network's sub-studio grid: its **link** button opens a small editor for that
+one studio (empty clears the override and the template is used again).
 
 ## 5. Test the smart launcher
 

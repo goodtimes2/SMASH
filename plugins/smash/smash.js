@@ -1064,6 +1064,33 @@
     return null;
   }
 
+  /* URL-encode like Python's urllib.parse.quote(value, safe="") - used for
+     the template placeholders so the page shows exactly what the sync adds
+     (encodeURIComponent leaves !'()* alone, quote does not). */
+  function quoteLikePython(value) {
+    return encodeURIComponent(value).replace(/[!'()*]/g, function (ch) {
+      return "%" + ch.charCodeAt(0).toString(16).toUpperCase();
+    });
+  }
+
+  /* The studio-page link for a studio from an account's URL template:
+     {name} is the studio name, {slug} the name with the spaces and
+     punctuation dropped (the sub-site slug form). Empty when no template
+     or name is set. Mirrors render_studio_url_template in smash.py. */
+  function studioPageUrlFor(template, name) {
+    var cleanTemplate = String(template || "").trim();
+    var cleanName = String(name || "").trim();
+    if (!cleanTemplate || !cleanName) {
+      return "";
+    }
+    var slug = cleanName.replace(/[^0-9A-Za-z]/g, "");
+    return cleanTemplate
+      .split("{name}")
+      .join(quoteLikePython(cleanName))
+      .split("{slug}")
+      .join(quoteLikePython(slug));
+  }
+
   function studioHostsFor(shared, studioId) {
     if (!shared || !studioId) {
       return null;
@@ -3513,15 +3540,45 @@
     var memberOpenState = useState(false);
     var memberOpen = memberOpenState[0];
     var setMemberOpen = memberOpenState[1];
+    var studioLinkOpenState = useState(false);
+    var studioLinkOpen = studioLinkOpenState[0];
+    var setStudioLinkOpen = studioLinkOpenState[1];
+    var childLinkOpenState = useState({});
+    var childLinkOpen = childLinkOpenState[0];
+    var setChildLinkOpen = childLinkOpenState[1];
     var accountUserId = String(account.login_user || "").trim();
     var accountPassword = String(account.login_pass || "").trim();
     var accountHasCreds = !!(accountUserId || accountPassword);
     var memberHost = String(account.member_host || "").trim();
     var memberSearchUrl = String(account.search_url || "").trim();
     var memberRoutingOn = !!(memberHost || memberSearchUrl);
+    var studioUrlTemplate = String(account.studio_url_template || "").trim();
+    var studioLinks =
+      account.studio_links && typeof account.studio_links === "object" ? account.studio_links : {};
     var viaMemberCount = entries.filter(function (entry) {
       return entry && entry.via_member;
     }).length;
+
+    /* Per-studio page-link override (account.studio_links[boxId]). An empty
+       value clears the override and the template's link is used again. */
+    function setStudioLink(boxId, value) {
+      var next = Object.assign({}, studioLinks);
+      var key = String(boxId);
+      var clean = String(value || "").trim();
+      if (clean) {
+        next[key] = clean;
+      } else {
+        delete next[key];
+      }
+      onPatch(account.id, { studio_links: next });
+    }
+
+    function toggleChildLinkEditor(boxId) {
+      var key = String(boxId);
+      var next = Object.assign({}, childLinkOpen);
+      next[key] = !next[key];
+      setChildLinkOpen(next);
+    }
 
     function toggleExpiryEditor(boxId) {
       var next = Object.assign({}, expiryOpen);
@@ -3753,18 +3810,68 @@
 
       var childRows = visibleChildren.map(function (child) {
         var checked = childChecked(child);
+        var childBoxId = String(child.box_id);
+        var overrideUrl = String(studioLinks[childBoxId] || "").trim();
+        var defaultUrl = studioPageUrlFor(account.studio_url_template, child.name);
+        var effectiveUrl = overrideUrl || defaultUrl;
+        var linkOpen = !!childLinkOpen[childBoxId];
         return h(
-          "div",
-          { className: "sm-child-row", key: child.box_id },
-          h(Form.Check, {
-            type: "checkbox",
-            id: "sm-child-" + account.id + "-" + child.box_id,
-            checked: checked,
-            onChange: function (event) {
-              toggleChild(entry, child, event.target.checked);
-            },
-          }),
-          h("span", null, child.name)
+          Fragment,
+          { key: child.box_id },
+          h(
+            "div",
+            { className: "sm-child-row" },
+            h(Form.Check, {
+              type: "checkbox",
+              id: "sm-child-" + account.id + "-" + child.box_id,
+              checked: checked,
+              onChange: function (event) {
+                toggleChild(entry, child, event.target.checked);
+              },
+            }),
+            h("span", { className: "sm-child-name" }, child.name),
+            h("span", { className: "sm-grow" }),
+            h(
+              "button",
+              {
+                type: "button",
+                className:
+                  "sm-child-link" + (overrideUrl ? " sm-child-link-set" : effectiveUrl ? "" : " sm-muted"),
+                title: linkOpen
+                  ? "Hide the studio page link editor"
+                  : effectiveUrl
+                  ? "Studio page link: " + effectiveUrl
+                  : "No studio page link yet - set a Studio page URL on the account, or paste one here",
+                onClick: function () {
+                  toggleChildLinkEditor(child.box_id);
+                },
+              },
+              linkOpen ? "\u25be link" : overrideUrl ? "\u25b8 link \u00b7 custom" : "\u25b8 link"
+            )
+          ),
+          linkOpen
+            ? h(
+                "div",
+                { className: "sm-child-link-editor" },
+                h(Form.Control, {
+                  type: "text",
+                  className: "sm-small",
+                  style: { maxWidth: "34rem" },
+                  placeholder: defaultUrl ? "empty uses " + defaultUrl : "https://\u2026",
+                  value: overrideUrl,
+                  onChange: function (event) {
+                    setStudioLink(child.box_id, event.target.value);
+                  },
+                }),
+                h(
+                  "span",
+                  { className: "sm-small sm-muted" },
+                  defaultUrl
+                    ? "empty = the account template's link"
+                    : "empty = no link from the account (no template set)"
+                )
+              )
+            : null
         );
       });
 
@@ -4496,6 +4603,66 @@
               value: account.search_url || "",
               onChange: function (event) {
                 onPatch(account.id, { search_url: event.target.value });
+              },
+            })
+          )
+        : null,
+      h(
+        "div",
+        { className: "sm-account-lifecycle" },
+        h(
+          Button,
+          {
+            variant: studioLinkOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title: studioLinkOpen
+              ? "Hide the studio page link settings"
+              : studioUrlTemplate
+              ? "Studio page links are on - click to edit the URL template"
+              : "Add a link to each studio's page on this account's site, in its URLs list in Stash",
+            onClick: function () {
+              setStudioLinkOpen(!studioLinkOpen);
+            },
+          },
+          studioLinkOpen ? "\u25be Hide studio page link" : "\u25b8 Edit studio page link"
+        ),
+        studioLinkOpen
+          ? null
+          : studioUrlTemplate
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-collapse-hint",
+                title:
+                  "Added to the URLs of every studio this account covers (a network's sub-studios included) by the next sync. Override a single sub-studio with its 'link' button. " +
+                  studioUrlTemplate,
+              },
+              studioUrlTemplate
+            )
+          : h("span", { className: "sm-small sm-muted" }, "not set - studio pages keep their StashDB links")
+      ),
+      studioLinkOpen
+        ? h(
+            "div",
+            { className: "sm-account-lifecycle" },
+            h(
+              "span",
+              {
+                className: "sm-small sm-muted",
+                title:
+                  "Added to the URLs list of every studio this account covers (a network's sub-studios included) by the next sync. {name} becomes the studio name; {slug} the name without spaces or punctuation, the sub-site slug form (e.g. https://adultprime.com/studios/videos?website={slug}).",
+              },
+              "Studio page URL"
+            ),
+            h(Form.Control, {
+              type: "text",
+              className: "sm-small",
+              style: { maxWidth: "34rem" },
+              placeholder: "e.g. https://example.com/studios/videos?website={slug}",
+              value: account.studio_url_template || "",
+              onChange: function (event) {
+                onPatch(account.id, { studio_url_template: event.target.value });
               },
             })
           )
