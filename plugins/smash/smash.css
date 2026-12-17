@@ -139,13 +139,13 @@
   border-radius: 10px;
   background: var(--sm-panel-bg-2);
   padding: 0.9rem 1rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0.75rem;
 }
 
 .sm-account-header {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.6rem;
   flex-wrap: wrap;
 }
 
@@ -157,7 +157,9 @@
   font-size: 1.05rem;
   font-weight: 600;
   padding: 0.15rem 0.4rem;
-  min-width: 10rem;
+  flex: 0 1 auto;
+  width: 18rem;
+  min-width: 7rem;
 }
 
 .sm-account-name-input:hover,
@@ -165,6 +167,22 @@
   border-color: var(--sm-border);
   outline: none;
   background: rgba(255, 255, 255, 0.04);
+}
+
+.sm-account-summary,
+.sm-account-collapse-btn {
+  flex: 0 0 auto;
+}
+
+/* Collapsed: keep only the header row. The settings, studio list and add-site
+   search fold away; the sub-studio lists inside them keep their own state, so
+   expanding an account never forces a network's sub-studios open. */
+.sm-account-collapsed {
+  padding: 0.55rem 0.9rem;
+}
+
+.sm-account-collapsed > *:not(.sm-account-header) {
+  display: none;
 }
 
 .sm-entries {

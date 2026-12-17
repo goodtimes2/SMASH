@@ -1961,7 +1961,9 @@
         "h2",
         null,
         props.title,
-        props.badge ? h(Badge, { variant: "secondary", className: "ml-2" }, props.badge) : null
+        props.badge ? h(Badge, { variant: "secondary", className: "ml-2" }, props.badge) : null,
+        props.actions ? h("span", { className: "sm-grow" }) : null,
+        props.actions || null
       ),
       props.children
     );
@@ -3071,6 +3073,31 @@
     }
   }
 
+  /* Accounts folded down to their header row (UI preference, per browser).
+     The panel's "Collapse all / Expand all" and each card's Collapse button
+     write here. A collapsed account keeps its settings and sub-studio lists
+     exactly as they were, so expanding never forces a network's sub-studios
+     open. */
+  var COLLAPSED_ACCOUNTS_KEY = "smash.collapsedAccounts";
+
+  function readCollapsedAccounts() {
+    try {
+      var raw = window.localStorage.getItem(COLLAPSED_ACCOUNTS_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function writeCollapsedAccounts(list) {
+    try {
+      window.localStorage.setItem(COLLAPSED_ACCOUNTS_KEY, JSON.stringify(list));
+    } catch (e) {
+      /* ignore - UI preference only */
+    }
+  }
+
   /* Small UI preferences that survive a refresh (localStorage, per browser):
      which network sub-studio lists are collapsed, which panels' groups are
      open, and such. */
@@ -3542,6 +3569,8 @@
     var onSetChildren = props.onSetChildren;
     var onAddSubSite = props.onAddSubSite;
     var onPatchEntry = props.onPatchEntry;
+    var collapsed = !!props.collapsed;
+    var onToggleCollapse = props.onToggleCollapse;
     var Toast = api.hooks.useToast();
 
     var entries = account.studios || [];
@@ -4304,7 +4333,7 @@
 
     return h(
       "div",
-      { className: "sm-account" },
+      { className: "sm-account" + (collapsed ? " sm-account-collapsed" : "") },
       h(
         "div",
         { className: "sm-account-header" },
@@ -4317,6 +4346,19 @@
             onPatch(account.id, { name: event.target.value });
           },
         }),
+        collapsed
+          ? h(
+              "span",
+              {
+                className: "sm-small sm-muted sm-account-summary",
+                title: "Shown while collapsed - expand the account to edit it",
+              },
+              statusLabel(status) +
+                " \u00b7 " +
+                visibleEntries.length +
+                (visibleEntries.length === 1 ? " site" : " sites")
+            )
+          : null,
         h(Form.Check, {
           type: "switch",
           id: "sm-account-" + account.id,
@@ -4327,6 +4369,24 @@
           },
         }),
         h("span", { className: "sm-grow" }),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small sm-account-collapse-btn",
+            title: collapsed
+              ? "Expand this account - its settings and studio list are unchanged"
+              : "Collapse this account to its header row",
+            "aria-expanded": collapsed ? "false" : "true",
+            onClick: function () {
+              if (onToggleCollapse) {
+                onToggleCollapse(!collapsed);
+              }
+            },
+          },
+          collapsed ? "Expand" : "Collapse"
+        ),
         credsOpen
           ? h(
               Button,
@@ -7757,6 +7817,10 @@
     var syncTargetState = useState("");
     var syncTarget = syncTargetState[0];
     var setSyncTarget = syncTargetState[1];
+    /* Accounts folded to their header row (UI preference, per browser). */
+    var collapsedAccountsState = useState(readCollapsedAccounts());
+    var collapsedAccounts = collapsedAccountsState[0];
+    var setCollapsedAccounts = collapsedAccountsState[1];
 
     useEffect(function () {
       var cancelled = false;
@@ -7831,6 +7895,31 @@
         return account.id !== accountId;
       });
       persistState(next);
+    }
+
+    /* Collapse/expand one account (its title-line button) or every account
+       (the panel's "Collapse all / Expand all"). Sub-studio lists are never
+       touched - a network keeps whatever "Show sub-studios" state it had. */
+    function setAccountCollapsed(accountId, collapsed) {
+      var key = String(accountId);
+      var next = collapsedAccounts.filter(function (id) {
+        return id !== key;
+      });
+      if (collapsed) {
+        next.push(key);
+      }
+      setCollapsedAccounts(next);
+      writeCollapsedAccounts(next);
+    }
+
+    function setAllAccountsCollapsed(collapsed) {
+      var next = collapsed
+        ? (pluginState.accounts || []).map(function (account) {
+            return String(account.id);
+          })
+        : [];
+      setCollapsedAccounts(next);
+      writeCollapsedAccounts(next);
     }
 
     function addEntry(accountId, entry) {
@@ -8184,10 +8273,37 @@
         );
       }
 
+      var accountList = pluginState.accounts || [];
+      var allAccountsCollapsed =
+        accountList.length > 0 &&
+        accountList.every(function (account) {
+          return collapsedAccounts.indexOf(String(account.id)) !== -1;
+        });
+
       content.push(
         h(
           Panel,
-          { key: "accounts", title: "Subscription accounts", badge: (pluginState.accounts || []).length + " account(s)" },
+          {
+            key: "accounts",
+            title: "Subscription accounts",
+            badge: (pluginState.accounts || []).length + " account(s)",
+            actions: (pluginState.accounts || []).length
+              ? h(
+                  Button,
+                  {
+                    variant: "secondary",
+                    size: "sm",
+                    title: allAccountsCollapsed
+                      ? "Expand every account to its full settings and studio list"
+                      : "Collapse every account to its header row",
+                    onClick: function () {
+                      setAllAccountsCollapsed(!allAccountsCollapsed);
+                    },
+                  },
+                  allAccountsCollapsed ? "Expand all" : "Collapse all"
+                )
+              : null,
+          },
           h(
             "div",
             { className: "sm-subtitle sm-small" },
@@ -8200,6 +8316,10 @@
               key: account.id,
               account: account,
               boxInfo: boxInfo,
+              collapsed: collapsedAccounts.indexOf(String(account.id)) !== -1,
+              onToggleCollapse: function (value) {
+                setAccountCollapsed(account.id, value);
+              },
               onPatch: patchAccount,
               onRemove: removeAccount,
               onAddEntry: addEntry,

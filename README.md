@@ -115,6 +115,12 @@ also a **Subscriptions** link in the top navigation).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
    account and the studios you want **Enabled**.
 
+Long lists of accounts fold down: the **Collapse** button on an account's
+title line folds it to its header row, and the **Subscription accounts** panel
+has a **Collapse all / Expand all** control. Collapsing only hides an
+account's settings and studio list - a network's sub-studio grid keeps
+whatever open/closed state it had.
+
 Optionally, give the account a **login** - the member-area user id/password
 you type when a Watch link opens the member site: click **Set credentials**
 on the account card, and the card and every entry row then offer one-tap
