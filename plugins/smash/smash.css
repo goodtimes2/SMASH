@@ -1114,6 +1114,14 @@ a.sm-coverage-link:hover {
   font-size: 0.76rem;
 }
 
+/* The scene's release year next to its title - muted so it reads as a
+   filter aid, not part of the title the site searches for. */
+.sm-repair-year {
+  font-weight: 400;
+  color: var(--sm-text-muted);
+  font-size: 0.76rem;
+}
+
 .sm-repair-old {
   color: var(--sm-text-muted);
   font-size: 0.74rem;

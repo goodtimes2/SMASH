@@ -141,7 +141,7 @@
 
   /* Scenes carrying a tag within one studio (for the link-check report). */
   var TAG_STUDIO_SCENES_DOC = gql(
-    "query SM_TagStudioScenes($tagId: ID!, $studioId: ID!, $depth: Int!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 }, studios: { value: [$studioId], modifier: INCLUDES, depth: $depth } }, filter: { page: $page, per_page: 500 }) { count scenes { id title urls files { id } performers { id name } stash_ids { endpoint stash_id } studio { id name } } } }"
+    "query SM_TagStudioScenes($tagId: ID!, $studioId: ID!, $depth: Int!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 }, studios: { value: [$studioId], modifier: INCLUDES, depth: $depth } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } stash_ids { endpoint stash_id } studio { id name } } } }"
   );
 
   /* Fresh scene details (performers + their cross-site ids, release date) for
@@ -901,6 +901,14 @@
     return scene && Array.isArray(scene.urls) ? scene.urls.filter(Boolean) : [];
   }
 
+  /* The release year from Stash's date field ("2013-05-14" or "2013" ->
+     "2013"). Shown on the repair box's lines so the site's search results
+     are easy to filter by year. Empty when no date is set. */
+  function sceneYear(scene) {
+    var match = /^(\d{4})/.exec(String((scene && scene.date) || "").trim());
+    return match ? match[1] : "";
+  }
+
   /* Metadata aggregator hosts (mirrors METADATA_URL_HOSTS in smash.py). */
   var METADATA_URL_HOSTS = ["theporndb.net", "data18.com", "iafd.com"];
 
@@ -1015,8 +1023,11 @@
 
   /* The member-site search URL for a scene, from the account that owns its
      studio: the account's "Member search URL" template with {query} replaced
-     by the URL-encoded scene title. Null when no template is set. */
-  function memberSearchUrlFor(scene, shared) {
+     by the URL-encoded search term - the scene title by default, or one
+     passed in (e.g. a performer's name). Null when no template is set - and
+     for an explicit term, when the template has no {query} slot to search
+     with. */
+  function memberSearchUrlFor(scene, shared, query) {
     if (!scene || !shared) {
       return null;
     }
@@ -1056,12 +1067,39 @@
         }
         template = host.replace(/\/+$/, "") + "/searchvideos?q={query}";
       }
-      var title = String(scene.title || "").trim();
-      return template.indexOf("{query}") !== -1
-        ? template.split("{query}").join(encodeURIComponent(title))
-        : template;
+      if (template.indexOf("{query}") === -1) {
+        /* No {query} slot: the template can only open itself, which is fine
+           for the scene's own link but cannot search for a specific term. */
+        return query == null ? template : null;
+      }
+      var term = query == null ? String(scene.title || "").trim() : String(query).trim();
+      return template.split("{query}").join(encodeURIComponent(term));
     }
     return null;
+  }
+
+  /* One member-site search link per performer, on the same site the scene's
+     own search link uses ("individual links per performer") - a title search
+     often misses, a performer search usually finds the page. Empty when no
+     performer resolves, or when the site's search URL cannot take a term. */
+  function performerSearchLinksFor(scene, shared) {
+    var links = [];
+    ((scene && scene.performers) || []).forEach(function (performer, index) {
+      var name = String((performer && performer.name) || "").trim();
+      if (!name) {
+        return;
+      }
+      var url = memberSearchUrlFor(scene, shared, name);
+      if (!url) {
+        return;
+      }
+      links.push({
+        key: "perf-search-" + (performer.id != null ? performer.id : index),
+        name: name,
+        url: url,
+      });
+    });
+    return links;
   }
 
   /* URL-encode like Python's urllib.parse.quote(value, safe="") - used for
@@ -6101,8 +6139,19 @@
         var candidates = repairCandidates(scene, shared);
         var suggested = candidates.length ? candidates[0] : null;
         /* The member-site search is offered on every box - any suggestion
-           can turn out dead (legacy domains, moved pages). */
+           can turn out dead (legacy domains, moved pages). The same site
+           gets one search link per performer, and the release year rides
+           along on the title and search lines so the site's results are
+           easy to filter for a human. */
         var searchUrl = memberSearchUrlFor(scene, shared);
+        var performerSearches = performerSearchLinksFor(scene, shared);
+        var year = sceneYear(scene);
+        var searchLabel =
+          "Search the member site for \u201c" +
+          (scene.title || "this title") +
+          "\u201d" +
+          (year ? " (" + year + ")" : "") +
+          " \u2197";
         /* Scene + performer names link to their Stash pages. */
         var performerNodes = (scene.performers || [])
           .filter(function (performer) {
@@ -6147,6 +6196,16 @@
                 },
                 scene.title || "Untitled scene"
               ),
+              year
+                ? h(
+                    "span",
+                    {
+                      className: "sm-repair-year",
+                      title: "Released " + String(scene.date || year).trim(),
+                    },
+                    " (" + year + ")"
+                  )
+                : null,
               performerNodes.length
                 ? h("span", { className: "sm-repair-performers" }, " \u00b7 ", performerNodes)
                 : null
@@ -6315,7 +6374,7 @@
                       rel: "noopener noreferrer",
                       title: "Open the member site's search for this scene's title in a new tab",
                     },
-                    "Search the member site for \u201c" + (scene.title || "this title") + "\u201d \u2197"
+                    searchLabel
                   ),
                   " and paste the correct URL above."
                 )
@@ -6333,9 +6392,34 @@
                       rel: "noopener noreferrer",
                       title: "Open the member site's search for this scene's title in a new tab",
                     },
-                    "Search the member site for \u201c" + (scene.title || "this title") + "\u201d \u2197"
+                    searchLabel
                   ),
                   " - paste the scene's URL above when it turns up."
+                )
+              : null,
+            performerSearches.length
+              ? h(
+                  "div",
+                  { className: "sm-repair-alt" },
+                  "Search the member site for a performer: ",
+                  performerSearches.map(function (link, index) {
+                    return h(
+                      "span",
+                      { key: link.key },
+                      index ? " \u00b7 " : "",
+                      h(
+                        "a",
+                        {
+                          href: link.url,
+                          target: "_blank",
+                          rel: "noopener noreferrer",
+                          title:
+                            "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
+                        },
+                        link.name + " \u2197"
+                      )
+                    );
+                  })
                 )
               : null,
             !suggested && !searchUrl

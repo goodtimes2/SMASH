@@ -239,7 +239,10 @@ to `<Member area host>/searchvideos?q={query}` - so
 Brazzers-style member sites work with no setup; sites that search
 differently can override the template here. `{query}` becomes the
 URL-encoded scene title, and if the account has no member host the studio's
-rewrite-rule member route is used instead.
+rewrite-rule member route is used instead. The same template also powers the
+repair box's per-performer search links - one link per performer, `{query}`
+becoming the performer's name - so a scene whose title search comes up empty
+can be found through any of its performers.
 
 **The precise way (JSON):** use **Stream URL rewrites** for edge cases
 (custom paths, query parameters, multiple hosts). These rules take
@@ -420,7 +423,11 @@ route to:
   alternative. Every repair box also offers a **Search the member site for
   "…"** link (default `<member host>/searchvideos?q={query}`, overridable
   per account) - any suggestion can turn out dead, so you can find the
-  current page and paste its URL back. Saving writes the URL back to the
+  current page and paste its URL back. Next to it sits one search link per
+  performer on that same site (the template with the performer's name as
+  `{query}`) for the scenes whose title search misses, and the scene's
+  release year is shown on the repair title and search lines so results are
+  easy to filter. Saving writes the URL back to the
   scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops
   the scene from the list.
