@@ -467,6 +467,12 @@ route to:
   `missing_scenes_*` / `restore_request_*` names, so a forwarded file does
   not reveal the plugin). The ticks only affect the panel's exports - the
   export task's server-side files still cover every entry.
+* **Silence a sub-site** - a studio row's **Silence** action hides the
+  sub-site's *current* scenes from the lists and counts (per studio and
+  host) without touching the scenes or their tags - anything that appears
+  later still shows up. Silenced sub-sites stay visible in a **Silenced**
+  block at the bottom of the panel (scene count + silenced date) with a
+  **Restore** action.
 * **Cleanup** - a fileless scene can be **deleted** straight from the list
   (with a confirmation). A future full sync can re-import it while it still
   exists on StashDB, so treat it as tidying rather than permanent removal.

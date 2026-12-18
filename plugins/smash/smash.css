@@ -1241,6 +1241,11 @@ a.sm-coverage-link:hover {
   color: #9cd6a8;
 }
 
+/* Silenced sub-sites: their current scenes are hidden until restored. */
+.sm-linkcheck-silenced .num {
+  color: var(--sm-text-muted);
+}
+
 .sm-known-export {
   display: flex;
   align-items: center;

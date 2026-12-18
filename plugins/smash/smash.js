@@ -5156,6 +5156,31 @@
         knownMissingByScene[String(entry.scene_id)] = entry;
       }
     });
+    /* Silenced sub-sites: the scenes a sub-site had when it was silenced are
+       hidden from the lists and counts; scenes that appear later still show
+       up, and the Silenced block restores any time. */
+    var silencedState = useState(null);
+    var silencedOverride = silencedState[0];
+    var setSilencedOverride = silencedState[1];
+    var silencedEntries = silencedOverride !== null ? silencedOverride : parseJsonList(settings.silenced_links);
+    var silencingState = useState("");
+    var silencingStudio = silencingState[0];
+    var setSilencingStudio = silencingState[1];
+    var silencedOpenState = useState(false);
+    var silencedOpen = silencedOpenState[0];
+    var setSilencedOpen = silencedOpenState[1];
+    var silencedSceneList = [];
+    silencedEntries.forEach(function (record) {
+      ((record && record.scenes) || []).forEach(function (scene) {
+        if (scene && scene.id != null) {
+          silencedSceneList.push({ record: record, scene: scene });
+        }
+      });
+    });
+    var silencedByScene = {};
+    silencedSceneList.forEach(function (item) {
+      silencedByScene[String(item.scene.id)] = true;
+    });
 
     /* Keep the panel's collapse state across refreshes. */
     useEffect(function () {
@@ -5397,9 +5422,52 @@
       }
     }
 
+    /* Silenced sub-sites: same counting rules again, from the stored scene
+       ids (per record, with network rollups). */
+    function silencedSceneCount() {
+      return silencedSceneList.length;
+    }
+
+    function silencedGroupCount(kind) {
+      return silencedSceneList.filter(function (item) {
+        return item.scene.group === kind;
+      }).length;
+    }
+
+    function silencedStateCount(state) {
+      return silencedSceneList.filter(function (item) {
+        return item.scene.state === state;
+      }).length;
+    }
+
+    function silencedRecordMatchesStudio(record, studio) {
+      if (entryMatchesStudio({ studio_id: record && record.studio_id }, studio)) {
+        return true;
+      }
+      /* A silenced network covers its sub-studios' rows too. */
+      return !!(
+        record &&
+        record.studio_id != null &&
+        studio.group_id != null &&
+        String(studio.group_id) === String(record.studio_id)
+      );
+    }
+
+    function silencedCountFor(kind, studio) {
+      return silencedSceneList.filter(function (item) {
+        return item.scene.group === kind && silencedRecordMatchesStudio(item.record, studio);
+      }).length;
+    }
+
     function displayCount(kind, studio) {
       var raw = kind === "offsite" ? studio.offsite || 0 : studio.no_link || 0;
-      return Math.max(0, raw - knownMissingCountFor(kind, studio) - droppedCountFor(kind, studio));
+      return Math.max(
+        0,
+        raw -
+          knownMissingCountFor(kind, studio) -
+          droppedCountFor(kind, studio) -
+          silencedCountFor(kind, studio)
+      );
     }
 
     /* Host chips include the known-missing scenes; subtract them so the
@@ -5428,6 +5496,18 @@
           return;
         }
         var host = hostOfUrl(dropped.url || "");
+        if (host && counts[host]) {
+          counts[host] -= 1;
+          if (counts[host] <= 0) {
+            delete counts[host];
+          }
+        }
+      });
+      silencedSceneList.forEach(function (item) {
+        if (item.scene.group !== "offsite" || !silencedRecordMatchesStudio(item.record, studio)) {
+          return;
+        }
+        var host = item.scene.host;
         if (host && counts[host]) {
           counts[host] -= 1;
           if (counts[host] <= 0) {
@@ -5521,6 +5601,122 @@
       updateKnownMissingList(next);
       setKnownMissingSceneSelected(sceneId, true);
       Toast.success('"' + (title || "Scene") + '" is back in the broken links list.');
+    }
+
+    /* --- Silenced sub-sites: hide the scenes a sub-site has right now from
+       the lists and counts. The record keeps those scene ids, so scenes that
+       appear later still show up; the Silenced block restores any time. */
+
+    function updateSilencedList(next) {
+      setSilencedOverride(next);
+      saveSettingsPatch({ silenced_links: JSON.stringify(next) }).catch(function (err) {
+        Toast.error("Could not save the silenced sub-sites: " + (err && err.message ? err.message : err));
+      });
+    }
+
+    function silenceStudio(studio) {
+      if (!studio || studio.id == null || silencingStudio) {
+        return;
+      }
+      var studioId = String(studio.id);
+      var tags = [];
+      if (offsiteTag && offsiteTag.id) {
+        tags.push(offsiteTag.id);
+      }
+      if (nolinkTag && nolinkTag.id) {
+        tags.push(nolinkTag.id);
+      }
+      if (!tags.length) {
+        Toast.error(
+          'Nothing to silence yet - the "Off-site link" / "No link" tags do not exist. Run the sync or tag task first.'
+        );
+        return;
+      }
+      setSilencingStudio(studioId);
+      var collected = [];
+      var seen = {};
+      var chain = Promise.resolve();
+      tags.forEach(function (tagId) {
+        chain = chain
+          .then(function () {
+            var rows = [];
+            function fetchPage(page) {
+              return getClient()
+                .query({
+                  query: TAG_STUDIO_SCENES_DOC,
+                  variables: { tagId: tagId, studioId: studioId, depth: -1, page: page },
+                  fetchPolicy: "network-only",
+                })
+                .then(function (result) {
+                  var block = (result.data && result.data.findScenes) || {};
+                  var scenes = block.scenes || [];
+                  rows = rows.concat(scenes);
+                  if (scenes.length && page * 500 < (block.count || 0)) {
+                    return fetchPage(page + 1);
+                  }
+                  return rows;
+                });
+            }
+            return fetchPage(1);
+          })
+          .then(function (rows) {
+            rows.forEach(function (scene) {
+              var sceneId = String(scene.id);
+              if (seen[sceneId]) {
+                return;
+              }
+              seen[sceneId] = true;
+              var state = sceneLinkState(scene, shared);
+              if (state.state !== "archived" && state.state !== "external" && state.state !== "no_link") {
+                return;
+              }
+              collected.push({
+                id: sceneId,
+                group: state.state === "no_link" ? "nolink" : "offsite",
+                state: state.state,
+                host: state.host || "",
+              });
+            });
+          });
+      });
+      chain
+        .then(function () {
+          setSilencingStudio("");
+          if (!collected.length) {
+            Toast.error("Nothing to silence - no current scenes carry the link tags for this sub-site.");
+            return;
+          }
+          var record = {
+            studio_id: studioId,
+            studio: studio.name || "",
+            silenced_at: new Date().toISOString(),
+            scenes: collected,
+          };
+          var next = silencedEntries.filter(function (existing) {
+            return !existing || String(existing.studio_id) !== studioId;
+          });
+          next.push(record);
+          updateSilencedList(next);
+          Toast.success(
+            "Silenced " +
+              collected.length +
+              " current scene(s) for " +
+              (studio.name || "this sub-site") +
+              " - new scenes still show up; restore any time in the Silenced block below."
+          );
+        })
+        .catch(function (err) {
+          setSilencingStudio("");
+          Toast.error("Could not silence the sub-site: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function restoreSilenced(studioId, name) {
+      var next = silencedEntries.filter(function (entry) {
+        return !entry || String(entry.studio_id) !== String(studioId);
+      });
+      updateSilencedList(next);
+      Toast.success('"' + (name || "The sub-site") + '" is back in the broken links lists.');
     }
 
     /* Fresh scene details (performers, release date) for the outreach
@@ -6596,7 +6792,8 @@
         0,
         (isOffsite ? totals.offsite || 0 : totals.no_link || 0) -
           knownMissingGroupCount(kind) -
-          droppedGroupCount(kind)
+          droppedGroupCount(kind) -
+          silencedGroupCount(kind)
       );
       if (!count) {
         return null;
@@ -6615,14 +6812,20 @@
                 formatCount(
                   Math.max(
                     0,
-                    (totals.offsite_archived || 0) - knownMissingStateCount("archived") - droppedStateCount("archived")
+                    (totals.offsite_archived || 0) -
+                      knownMissingStateCount("archived") -
+                      droppedStateCount("archived") -
+                      silencedStateCount("archived")
                   )
                 ) +
                   " archived \u00b7 " +
                   formatCount(
                     Math.max(
                       0,
-                      (totals.offsite_external || 0) - knownMissingStateCount("external") - droppedStateCount("external")
+                      (totals.offsite_external || 0) -
+                        knownMissingStateCount("external") -
+                        droppedStateCount("external") -
+                        silencedStateCount("external")
                     )
                   ) +
                   " external"
@@ -6827,14 +7030,30 @@
                   },
                   isOpen ? "Hide scenes" : "Show scenes"
                 )
-              : null
+              : null,
+            h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small",
+                disabled: !!silencingStudio,
+                title:
+                  "Silence this " +
+                  (isNetwork ? "network's" : "sub-site's") +
+                  " current scenes - they drop out of the lists and counts until restored; scenes that appear later still show up.",
+                onClick: function () {
+                  silenceStudio(studio);
+                },
+              },
+              silencingStudio === studioId ? "Silencing\u2026" : "Silence"
+            )
           ),
         ];
         if (showScenes && isOpen) {
           if (list) {
             var visibleScenes = list.filter(function (scene) {
               var visibleId = String(scene.id);
-              return !knownMissingByScene[visibleId] && !droppedScenes[visibleId];
+              return !knownMissingByScene[visibleId] && !droppedScenes[visibleId] && !silencedByScene[visibleId];
             });
             if (visibleScenes.length) {
               visibleScenes.forEach(function (scene) {
@@ -7127,6 +7346,97 @@
       return rows;
     }
 
+    /* The Silenced block: sub-sites whose current scenes were silenced.
+       Collapsed by default; expanded it lists the records with a restore. */
+    function silencedBlock() {
+      if (!silencedEntries.length) {
+        return null;
+      }
+      var sorted = silencedEntries.slice().sort(function (a, b) {
+        var nameA = String((a && a.studio) || "").toLowerCase();
+        var nameB = String((b && b.studio) || "").toLowerCase();
+        return nameA < nameB ? -1 : nameA > nameB ? 1 : 0;
+      });
+      var totalScenes = silencedSceneCount();
+      var rows = [
+        h(
+          "div",
+          { key: "silenced-head", className: "sm-linkcheck-head sm-linkcheck-silenced" },
+          h("span", { className: "name" }, "\uD83D\uDD07 Silenced"),
+          h(
+            "span",
+            { className: "num" },
+            formatCount(totalScenes) + (totalScenes === 1 ? " scene" : " scenes")
+          ),
+          h("span", { className: "sm-small sm-muted" }, "hidden until restored - new scenes still show up"),
+          h("span", { className: "sm-grow" }),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "sm-studios-toggle sm-small",
+              onClick: function () {
+                setSilencedOpen(!silencedOpen);
+              },
+            },
+            silencedOpen ? "Hide list" : "Show list"
+          )
+        ),
+      ];
+      if (!silencedOpen) {
+        return rows;
+      }
+      sorted.forEach(function (record) {
+        var studioId = String((record && record.studio_id) || "");
+        var name = (record && record.studio) || "Unknown sub-site";
+        var count = ((record && record.scenes) || []).length;
+        var silencedDate = String((record && record.silenced_at) || "").slice(0, 10);
+        var studioRef = { id: studioId, name: name };
+        rows.push(
+          h(
+            "div",
+            { key: "silenced-" + studioId, className: "sm-coverage-row sm-coverage-child" },
+            studioId
+              ? h(
+                  "a",
+                  {
+                    href: studioScenesUrl(studioRef),
+                    className: "sm-coverage-name sm-coverage-link",
+                    title: "Open this studio's scenes in Stash",
+                    onClick: function (event) {
+                      event.preventDefault();
+                      history.push(studioScenesUrl(studioRef));
+                    },
+                  },
+                  name
+                )
+              : h("span", { className: "sm-coverage-name" }, name),
+            h(
+              "span",
+              { className: "sm-small" },
+              h("b", null, formatCount(count)),
+              " scene" + (count === 1 ? "" : "s")
+            ),
+            silencedDate ? h("span", { className: "sm-small sm-muted" }, "silenced " + silencedDate) : null,
+            h("span", { className: "sm-grow" }),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small",
+                title: "Put these scenes back in the broken links lists",
+                onClick: function () {
+                  restoreSilenced(studioId, name);
+                },
+              },
+              "Restore"
+            )
+          )
+        );
+      });
+      return rows;
+    }
+
     var allExpanded = !!(openGroups.offsite || openGroups.nolink);
     var catalog = totals.subscribed || 0;
     var queuePending = 0;
@@ -7276,19 +7586,28 @@
       : null;
     var knownOffsiteShown = Math.max(
       0,
-      (totals.offsite || 0) - knownMissingGroupCount("offsite") - droppedGroupCount("offsite")
+      (totals.offsite || 0) -
+        knownMissingGroupCount("offsite") -
+        droppedGroupCount("offsite") -
+        silencedGroupCount("offsite")
     );
     var knownArchivedShown = Math.max(
       0,
-      (totals.offsite_archived || 0) - knownMissingStateCount("archived") - droppedStateCount("archived")
+      (totals.offsite_archived || 0) -
+        knownMissingStateCount("archived") -
+        droppedStateCount("archived") -
+        silencedStateCount("archived")
     );
     var knownExternalShown = Math.max(
       0,
-      (totals.offsite_external || 0) - knownMissingStateCount("external") - droppedStateCount("external")
+      (totals.offsite_external || 0) -
+        knownMissingStateCount("external") -
+        droppedStateCount("external") -
+        silencedStateCount("external")
     );
     var knownNoLinkShown = Math.max(
       0,
-      (totals.no_link || 0) - knownMissingGroupCount("nolink") - droppedGroupCount("nolink")
+      (totals.no_link || 0) - knownMissingGroupCount("nolink") - droppedGroupCount("nolink") - silencedGroupCount("nolink")
     );
     return h(
       "div",
@@ -7322,6 +7641,7 @@
       groupBlock("offsite"),
       groupBlock("nolink"),
       knownMissingBlock(),
+      silencedBlock(),
       submitLine,
       pendingRows
     );
@@ -7355,9 +7675,12 @@
     }
 
     var knownMissingCount = parseJsonList(settings.known_missing_links).length;
+    var silencedCount = parseJsonList(settings.silenced_links).reduce(function (sum, record) {
+      return sum + ((record && record.scenes) || []).length;
+    }, 0);
     var total = Math.max(
       0,
-      (totals.offsite || 0) + (totals.no_link || 0) - knownMissingCount - droppedBadgeCount
+      (totals.offsite || 0) + (totals.no_link || 0) - knownMissingCount - droppedBadgeCount - silencedCount
     );
     var catalog = totals.subscribed || 0;
     return h(
