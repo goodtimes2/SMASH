@@ -476,9 +476,9 @@ route to:
   export task's server-side files still cover every entry.
 * **Silence a sub-site** - a studio row's **Silence** action opens a
   confirmation box instead of hiding anything right away: it names the
-  current count it would silence and carries the panel's usual **verify**
-  gate - open the studio's scenes in Stash with **verify ↗** and the green
-  **Silence** button unlocks, **Cancel** closes the box untouched.
+  current count it would silence and offers **verify ↗** to open the
+  studio's scenes in Stash and check them first (optional - **Silence**
+  works right away); **Cancel** closes the box untouched.
   Confirming hides the sub-site's *current* scenes from the lists and
   counts (per studio and host) without touching the scenes or their tags -
   anything that appears later still shows up. Silenced sub-sites stay

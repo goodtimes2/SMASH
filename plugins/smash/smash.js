@@ -18,8 +18,9 @@
  *   - manager-page coverage reports (downloaded vs subscribed) with
  *     browser exports of the missing-scene list,
  *   - a "Broken or missing links" report with in-place repair, silenced
- *     sub-sites (verify-and-confirm), known missing links (kept for a
- *     studio outreach export) and verified StashDB URL edits, and
+ *     sub-sites (a confirm box with an optional verify), known missing
+ *     links (kept for a studio outreach export) and verified StashDB URL
+ *     edits, and
  *   - "Worth it?" stats for prospective subscriptions: StashDB catalog size,
  *     recent release pace, local coverage and an approximate missing count.
  *
@@ -5201,8 +5202,8 @@
     var silencedOpen = silencedOpenState[0];
     var setSilencedOpen = silencedOpenState[1];
     /* The Silence box: the studio row (and group) whose Silence action is
-       open for confirmation. The verify gate lives here - nothing is
-       hidden until the box's Silence button is pressed. */
+       open for confirmation. Nothing is hidden until the box's Silence
+       button is pressed. */
     var silenceDraftState = useState(null);
     var silenceDraft = silenceDraftState[0];
     var setSilenceDraft = silenceDraftState[1];
@@ -5814,10 +5815,11 @@
       Toast.success('"' + (name || "The sub-site") + '" is back in the broken links lists.');
     }
 
-    /* The Silence confirmation box under a studio row: what silence does, the
-       verify gate (opening the studio's scenes unlocks it - the repair box's
-       pattern) and the Silence / Cancel pair. The row's Silence action opens
-       the box; nothing is hidden until the box's Silence button fires. */
+    /* The Silence confirmation box under a studio row: what silence does,
+       the optional verify link (opening the studio's scenes marks the box
+       verified so you know the scenes were checked) and the Silence /
+       Cancel pair. The row's Silence action opens the box; nothing is
+       hidden until the box's Silence button fires. */
     function silenceBox(studio, isNetwork, count) {
       var draft = silenceDraft;
       if (!draft) {
@@ -5858,7 +5860,7 @@
               title:
                 "Open this " +
                 (isNetwork ? "network's" : "sub-site's") +
-                " scenes in Stash and check the links - the Silence button unlocks once opened (nothing is hidden yet)",
+                " scenes in Stash to check the links before silencing (optional - nothing is hidden until you press Silence)",
               onClick: function () {
                 setSilenceDraft({ studioId: studioId, kind: draft.kind, name: draft.name, verified: true });
               },
@@ -5869,8 +5871,8 @@
             "span",
             { className: "sm-small sm-muted" },
             verified
-              ? "Verified - the Silence button is unlocked."
-              : "Open the scenes with verify \u2197 first - Silence stays locked until you do."
+              ? "Verified - the scenes were opened; Silence when ready."
+              : "Optional: open the scenes with verify \u2197 to check them before silencing."
           )
         ),
         h(
@@ -5879,14 +5881,13 @@
           h(
             Button,
             {
-              variant: verified ? "success" : "secondary",
+              variant: "success",
               size: "sm",
-              disabled: busy || !verified,
-              title: verified
-                ? "Hide the " +
-                  (isNetwork ? "network's" : "sub-site's") +
-                  " current broken/missing links - Restore brings them back from the Silenced block"
-                : "Locked until verified - open the scenes with verify \u2197 first, then this unlocks",
+              disabled: busy,
+              title:
+                "Hide the " +
+                (isNetwork ? "network's" : "sub-site's") +
+                " current broken/missing links - Restore brings them back from the Silenced block",
               onClick: function () {
                 silenceStudio(studio);
               },
@@ -7353,7 +7354,7 @@
                   ? "Close the Silence box without hiding anything"
                   : "Silence this " +
                     (isNetwork ? "network's" : "sub-site's") +
-                    " current scenes - a box opens to verify them first; confirming drops them out of the lists and counts until restored.",
+                    " current scenes - a confirm box opens first (verify the scenes inside if you want); confirming drops them out of the lists and counts until restored.",
                 onClick: function () {
                   if (draftOpen) {
                     setSilenceDraft(null);
