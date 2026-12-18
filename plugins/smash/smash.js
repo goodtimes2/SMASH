@@ -1609,6 +1609,20 @@
     var link = sceneLinkState(scene, shared);
     var offsite = !expired && (link.state === "archived" || link.state === "external");
     var offsiteArchived = link.state === "archived";
+    /* The top level the scene streams from: the network/subscription entry
+       that covers the studio (a Perfect 18 scene streams from Adult Prime),
+       falling back to the account name. */
+    var studioName = studioLabel(scene);
+    var topLevel =
+      access && !expired
+        ? (access.entry && access.entry.name) || (access.account && access.account.name) || ""
+        : "";
+    /* The studio's page on the member site, from the account's studio URL
+       template - only accounts that set one offer it. */
+    var studioPageUrl =
+      access && !expired && access.account && scene.studio && scene.studio.name
+        ? studioPageUrlFor(access.account.studio_url_template, scene.studio.name)
+        : "";
     /* Off-site: open the first usable (non-metadata) URL - the one named. */
     var watchTarget = offsite ? siteUrls(urls)[0] || primary : primary;
     return h(
@@ -1619,7 +1633,13 @@
         { className: "sm-watch-panel-inner" },
         expired
           ? h("div", { className: "sm-watch-kicker" }, "Subscription expired - payment required to stream")
-          : h("div", { className: "sm-watch-kicker" }, "No local file attached - streaming from your subscription"),
+          : h(
+              "div",
+              { className: "sm-watch-kicker" },
+              topLevel
+                ? "No local file attached - streaming from " + topLevel
+                : "No local file attached - streaming from your subscription"
+            ),
         h("h4", { className: "sm-watch-title" }, scene.title || "Untitled scene"),
         expired
           ? h(
@@ -1658,10 +1678,12 @@
             ? offsiteArchived
               ? "Open archived copy"
               : "Open external link"
-            : "Watch on " + studioLabel(scene),
+            : topLevel && studioName.toLowerCase() !== topLevel.toLowerCase()
+            ? "Watch " + studioName + " on " + topLevel
+            : "Watch on " + studioName,
           h("span", { className: "sm-arrow" }, " \u2197")
         ),
-        urls.length > 1
+        urls.length > 1 || studioPageUrl
           ? h(
               "div",
               { className: "sm-watch-alt-links" },
@@ -1679,7 +1701,30 @@
                   },
                   "Alternate link " + (index + 2) + " \u2197"
                 );
-              })
+              }),
+              studioPageUrl
+                ? h(
+                    "a",
+                    {
+                      key: "studio-page",
+                      href: studioPageUrl,
+                      target: "_blank",
+                      rel: "noopener noreferrer",
+                      title:
+                        "Open the " +
+                        studioName +
+                        " studio page on " +
+                        (topLevel || "the site") +
+                        " - the site this scene streams from",
+                    },
+                    studioName +
+                      " studio" +
+                      (topLevel && studioName.toLowerCase() !== topLevel.toLowerCase()
+                        ? " on " + topLevel
+                        : "") +
+                      " \u2197"
+                  )
+                : null
             )
           : null
       )

@@ -296,8 +296,12 @@ one studio (empty clears the override and the template is used again).
 * **Scene cards** - fileless scenes show a **"Stream on `<Studio>`"** badge;
   clicking it opens the official scene page directly.
 * **Scene page (no local file)** - the missing-video player area is overlaid
-  with a big **"Watch on `<Studio>` ↗"** button that opens `scene.urls[0]` in
-  a new tab (`stream with your active subscription`).
+  with a big **"Watch `<Studio>` on `<Network>` ↗"** button that opens
+  `scene.urls[0]` in a new tab (`stream with your active subscription`). The
+  kicker names the network the scene streams from (a Perfect 18 scene says
+  Adult Prime), and when the account sets a **Studio page URL template** the
+  overlay also links the studio's own page on the member site
+  (**"`<Studio>` studio on `<Network>` ↗"**).
 * **Scene page (local file attached)** - Stash's player works exactly as
   usual, and a small **"Open on `<Studio>` ↗"** chip appears next to the
   scene actions.
