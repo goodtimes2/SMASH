@@ -1302,6 +1302,13 @@ a.sm-coverage-link:hover {
   color: var(--sm-text-muted);
 }
 
+/* The Silence confirmation under a studio row: the repair box's shape in the
+   warning ambers it guards, with the same verify gate on its action. */
+.sm-silence-box {
+  background: rgba(255, 194, 102, 0.05);
+  border-color: rgba(255, 194, 102, 0.35);
+}
+
 .sm-known-export {
   display: flex;
   align-items: center;

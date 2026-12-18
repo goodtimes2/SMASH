@@ -17,9 +17,9 @@
  *     subscription is expired or expiring,
  *   - manager-page coverage reports (downloaded vs subscribed) with
  *     browser exports of the missing-scene list,
- *   - a "Broken or missing links" report with in-place repair, known
- *     missing links (kept for a studio outreach export) and verified
- *     StashDB URL edits, and
+ *   - a "Broken or missing links" report with in-place repair, silenced
+ *     sub-sites (verify-and-confirm), known missing links (kept for a
+ *     studio outreach export) and verified StashDB URL edits, and
  *   - "Worth it?" stats for prospective subscriptions: StashDB catalog size,
  *     recent release pace, local coverage and an approximate missing count.
  *
@@ -5200,6 +5200,12 @@
     var silencedOpenState = useState(false);
     var silencedOpen = silencedOpenState[0];
     var setSilencedOpen = silencedOpenState[1];
+    /* The Silence box: the studio row (and group) whose Silence action is
+       open for confirmation. The verify gate lives here - nothing is
+       hidden until the box's Silence button is pressed. */
+    var silenceDraftState = useState(null);
+    var silenceDraft = silenceDraftState[0];
+    var setSilenceDraft = silenceDraftState[1];
     var silencedSceneList = [];
     silencedEntries.forEach(function (record) {
       ((record && record.scenes) || []).forEach(function (scene) {
@@ -5769,6 +5775,7 @@
       chain
         .then(function () {
           setSilencingStudio("");
+          setSilenceDraft(null);
           if (!collected.length) {
             Toast.error("Nothing to silence - no current scenes carry the link tags for this sub-site.");
             return;
@@ -5794,6 +5801,7 @@
         })
         .catch(function (err) {
           setSilencingStudio("");
+          setSilenceDraft(null);
           Toast.error("Could not silence the sub-site: " + (err && err.message ? err.message : err));
         });
     }
@@ -5804,6 +5812,102 @@
       });
       updateSilencedList(next);
       Toast.success('"' + (name || "The sub-site") + '" is back in the broken links lists.');
+    }
+
+    /* The Silence confirmation box under a studio row: what silence does, the
+       verify gate (opening the studio's scenes unlocks it - the repair box's
+       pattern) and the Silence / Cancel pair. The row's Silence action opens
+       the box; nothing is hidden until the box's Silence button fires. */
+    function silenceBox(studio, isNetwork, count) {
+      var draft = silenceDraft;
+      if (!draft) {
+        return null;
+      }
+      var studioId = String(studio.id);
+      var busy = String(silencingStudio) === studioId;
+      var verified = !!draft.verified;
+      return h(
+        "div",
+        { key: "silence-" + studioId, className: "sm-repair-box sm-silence-box" },
+        h(
+          "div",
+          { className: "sm-repair-title" },
+          isNetwork
+            ? "Silence the " + (studio.name || "network") + " network?"
+            : "Silence \u201c" + (studio.name || "this sub-site") + "\u201d?"
+        ),
+        h(
+          "div",
+          { className: "sm-repair-old" },
+          "Silencing hides its current broken/missing links (" +
+            formatCount(count) +
+            " in this list) from the lists and counts. Nothing touches the scenes or their tags - scenes that appear later still show up, and ",
+          h("b", null, "Restore"),
+          " in the Silenced block brings them back any time."
+        ),
+        h(
+          "div",
+          { className: "sm-repair-input-row" },
+          h(
+            "a",
+            {
+              className: "sm-linkcheck-open",
+              href: studioScenesUrl(studio),
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title:
+                "Open this " +
+                (isNetwork ? "network's" : "sub-site's") +
+                " scenes in Stash and check the links - the Silence button unlocks once opened (nothing is hidden yet)",
+              onClick: function () {
+                setSilenceDraft({ studioId: studioId, kind: draft.kind, name: draft.name, verified: true });
+              },
+            },
+            "verify \u2197"
+          ),
+          h(
+            "span",
+            { className: "sm-small sm-muted" },
+            verified
+              ? "Verified - the Silence button is unlocked."
+              : "Open the scenes with verify \u2197 first - Silence stays locked until you do."
+          )
+        ),
+        h(
+          "div",
+          { className: "sm-repair-input-row" },
+          h(
+            Button,
+            {
+              variant: verified ? "success" : "secondary",
+              size: "sm",
+              disabled: busy || !verified,
+              title: verified
+                ? "Hide the " +
+                  (isNetwork ? "network's" : "sub-site's") +
+                  " current broken/missing links - Restore brings them back from the Silenced block"
+                : "Locked until verified - open the scenes with verify \u2197 first, then this unlocks",
+              onClick: function () {
+                silenceStudio(studio);
+              },
+            },
+            busy ? "Silencing\u2026" : "Silence"
+          ),
+          h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              disabled: busy,
+              title: "Close the box without hiding anything",
+              onClick: function () {
+                setSilenceDraft(null);
+              },
+            },
+            "Cancel"
+          )
+        )
+      );
     }
 
     /* Fresh scene details (performers, release date) for the outreach
@@ -7183,6 +7287,7 @@
           ownCount = countOf(studio) - childrenCount;
         }
         var showScenes = !isNetwork || ownCount > 0;
+        var draftOpen = !!(silenceDraft && silenceDraft.studioId === studioId && silenceDraft.kind === kind);
         var cacheKey = sceneKey(tagId, studioId, depth);
         var list = scenesByStudio[cacheKey];
         var studioRows = [
@@ -7244,18 +7349,26 @@
                 type: "button",
                 className: "sm-studios-toggle sm-small",
                 disabled: !!silencingStudio,
-                title:
-                  "Silence this " +
-                  (isNetwork ? "network's" : "sub-site's") +
-                  " current scenes - they drop out of the lists and counts until restored; scenes that appear later still show up.",
+                title: draftOpen
+                  ? "Close the Silence box without hiding anything"
+                  : "Silence this " +
+                    (isNetwork ? "network's" : "sub-site's") +
+                    " current scenes - a box opens to verify them first; confirming drops them out of the lists and counts until restored.",
                 onClick: function () {
-                  silenceStudio(studio);
+                  if (draftOpen) {
+                    setSilenceDraft(null);
+                  } else {
+                    setSilenceDraft({ studioId: studioId, kind: kind, name: studio.name || "", verified: false });
+                  }
                 },
               },
-              silencingStudio === studioId ? "Silencing\u2026" : "Silence"
+              silencingStudio === studioId ? "Silencing\u2026" : draftOpen ? "Cancel" : "Silence"
             )
           ),
         ];
+        if (draftOpen) {
+          studioRows.push(silenceBox(studio, isNetwork, countOf(studio)));
+        }
         if (showScenes && isOpen) {
           if (list) {
             var visibleScenes = list.filter(function (scene) {

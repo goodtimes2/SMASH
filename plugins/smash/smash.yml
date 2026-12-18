@@ -184,11 +184,11 @@ settings:
   silenced_links:
     displayName: Silenced sub-sites (JSON, managed by the UI)
     description: >-
-      Sub-sites silenced from the "Broken or missing links" panel: the
-      scenes they had at the time are hidden from the lists and counts (the
-      scenes and tags are untouched). Scenes that appear later still show
-      up; the panel's "Silenced" block lists the records with a restore
-      action. Managed by the UI.
+      Sub-sites confirmed from the "Broken or missing links" panel's
+      verify-and-confirm Silence action: the scenes they had at the time are
+      hidden from the lists and counts (the scenes and tags are untouched).
+      Scenes that appear later still show up; the panel's "Silenced" block
+      lists the records with a restore action. Managed by the UI.
     type: STRING
   stashdb_submissions:
     displayName: StashDB submissions report (JSON, managed by the task)
