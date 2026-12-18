@@ -166,9 +166,10 @@ settings:
     displayName: Pending StashDB submissions (JSON, managed by the UI)
     description: >-
       Repairs saved from the "Broken or missing links" panel without
-      submitting to StashDB yet (the scene + the public URL to submit). The
-      panel shows them with a "Submit all" action that moves them into the
-      submission queue. Managed by the UI.
+      submitting to StashDB yet (the scene + the public URL to submit).
+      Shown in the panel's "StashDB updates" box at the top, where
+      "Submit verified" moves the ticked ones into the submission queue.
+      Managed by the UI.
     type: STRING
   known_missing_links:
     displayName: Known missing links (JSON, managed by the UI)

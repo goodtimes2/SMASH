@@ -145,9 +145,10 @@
   );
 
   /* Fresh scene details (performers + their cross-site ids, release date) for
-     the known-missing-links studio outreach export. */
+     the known-missing-links studio outreach export and the StashDB pending
+     rows (which link each performer to their Stash page). */
   var SCENES_BY_IDS_DOC = gql(
-    "query SM_ScenesByIds($ids: [Int!], $page: Int!) { findScenes(scene_ids: $ids, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls performers { name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } } } }"
+    "query SM_ScenesByIds($ids: [Int!], $page: Int!) { findScenes(scene_ids: $ids, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls performers { id name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } } } }"
   );
 
   /* Single-scene fallback for the outreach export (older schemas without the
@@ -5144,6 +5145,17 @@
     var pendingListOverride = pendingListState[0];
     var setPendingListOverride = pendingListState[1];
     var pendingEntries = pendingListOverride !== null ? pendingListOverride : parseJsonList(settings.stashdb_pending);
+    /* Live scene details (title, year, performers) for the pending rows - the
+       stored record only carries the scene id and title. */
+    var pendingSceneInfoState = useState({});
+    var pendingSceneInfo = pendingSceneInfoState[0];
+    var setPendingSceneInfo = pendingSceneInfoState[1];
+    var pendingIdsKey = pendingEntries
+      .map(function (entry) {
+        return entry && entry.scene_id != null ? String(entry.scene_id) : "";
+      })
+      .filter(Boolean)
+      .join(",");
     var knownMissingState = useState(null);
     var knownMissingOverride = knownMissingState[0];
     var setKnownMissingOverride = knownMissingState[1];
@@ -5208,6 +5220,54 @@
     useEffect(function () {
       writeUiPref("linkOpenGroups", openGroups);
     }, [openGroups]);
+
+    /* Fetch the pending scenes once per id set; the rows fall back to the
+       stored title until the details arrive (or if the fetch fails). */
+    useEffect(function () {
+      var missing = (pendingIdsKey ? pendingIdsKey.split(",") : []).filter(function (id) {
+        return !pendingSceneInfo[id];
+      });
+      var numeric = [];
+      missing.forEach(function (id) {
+        var parsed = parseInt(id, 10);
+        if (!isNaN(parsed)) {
+          numeric.push(parsed);
+        }
+      });
+      if (!numeric.length) {
+        return undefined;
+      }
+      var cancelled = false;
+      getClient()
+        .query({
+          query: SCENES_BY_IDS_DOC,
+          variables: { ids: numeric, page: 1 },
+          fetchPolicy: "network-only",
+        })
+        .then(function (result) {
+          if (cancelled) {
+            return;
+          }
+          var block = (result.data && result.data.findScenes) || {};
+          var found = {};
+          (block.scenes || []).forEach(function (scene) {
+            found[String(scene.id)] = scene;
+          });
+          setPendingSceneInfo(function (prev) {
+            var next = Object.assign({}, prev);
+            missing.forEach(function (id) {
+              next[String(id)] = found[String(id)] || null;
+            });
+            return next;
+          });
+        })
+        .catch(function () {
+          /* Keep the stored title as the fallback. */
+        });
+      return function () {
+        cancelled = true;
+      };
+    }, [pendingIdsKey]);
 
     if (!hasData) {
       return null;
@@ -5608,6 +5668,14 @@
       updateKnownMissingList(next);
       setKnownMissingSceneSelected(sceneId, true);
       setRepair(null);
+      /* The page is gone - there is nothing left to submit, so any pending
+         StashDB record for the scene goes with it. */
+      var pendingNext = pendingEntries.filter(function (pending) {
+        return pending && String(pending.scene_id) !== sceneId;
+      });
+      if (pendingNext.length !== pendingEntries.length) {
+        updatePendingList(pendingNext);
+      }
       Toast.success(
         "Marked as a known missing link - the scene left the list; see Known missing links below for the studio outreach export."
       );
@@ -6206,14 +6274,21 @@
             recordPendingStashDb(scene, publicUrl);
             pendingRecorded = true;
           }
+          var fromPending = !!(repair && repair.fromPending);
           if (state.state !== "ok") {
-            Toast.success("Link saved (it is still not on the studio's sites, so the scene stays listed)");
+            Toast.success(
+              fromPending
+                ? "Link saved locally (it is still not on the studio's sites, so the StashDB record was left unchanged)"
+                : "Link saved (it is still not on the studio's sites, so the scene stays listed)"
+            );
           } else if (pendingRecorded) {
             Toast.success(
-              "Link repaired - the scene left the off-site list. StashDB update recorded as pending - open and verify it in the panel to submit."
+              fromPending
+                ? "Link updated - the StashDB submission now carries the new URL; re-verify it in the StashDB updates box."
+                : "Link repaired - the scene left the off-site list. StashDB update recorded as pending - verify and submit it from the StashDB updates box at the top of the panel."
             );
           } else {
-            Toast.success("Link repaired - the scene left the off-site list");
+            Toast.success(fromPending ? "Link updated" : "Link repaired - the scene left the off-site list");
           }
         })
         .catch(function (err) {
@@ -6268,6 +6343,9 @@
         Toast.error("StashDB submission skipped - no stash-box id for this scene.");
         return;
       }
+      /* The pending list without this scene - filled by the first step below
+         and read by the next one, so it lives in the function scope. */
+      var pending = [];
       readConfiguration()
         .then(function (configuration) {
           var settingsNow = extractSettings(configuration);
@@ -6289,7 +6367,7 @@
             queued_at: new Date().toISOString(),
           });
           /* Submitting now - drop any pending record for the scene. */
-          var pending = parseJsonList(settingsNow.stashdb_pending).filter(function (entry) {
+          pending = parseJsonList(settingsNow.stashdb_pending).filter(function (entry) {
             return entry && String(entry.scene_id) !== String(scene.id);
           });
           return saveSettingsPatch({
@@ -6298,6 +6376,8 @@
           });
         })
         .then(function () {
+          /* Submitting now - the scene's pending row goes right away. */
+          setPendingListOverride(pending);
           return runPluginTask("Submit StashDB Updates", {});
         })
         .then(function () {
@@ -6319,10 +6399,13 @@
       if (!ref || !publicUrl) {
         return;
       }
+      /* The new pending list - filled by the first step below and shown by
+         the next one, so it lives in the function scope. */
+      var pending = [];
       readConfiguration()
         .then(function (configuration) {
           var settingsNow = extractSettings(configuration);
-          var pending = parseJsonList(settingsNow.stashdb_pending).filter(function (entry) {
+          pending = parseJsonList(settingsNow.stashdb_pending).filter(function (entry) {
             return entry && String(entry.scene_id) !== String(scene.id);
           });
           pending.push({
@@ -6333,6 +6416,11 @@
             verified: false,
           });
           return saveSettingsPatch({ stashdb_pending: JSON.stringify(pending) });
+        })
+        .then(function () {
+          /* Show the new pending row right away - the panel's settings
+             snapshot only refreshes on a page reload otherwise. */
+          setPendingListOverride(pending);
         })
         .catch(function (err) {
           Toast.error(
@@ -6357,6 +6445,50 @@
         return entry;
       });
       updatePendingList(next);
+    }
+
+    /* Open the repair box for a scene from the StashDB updates inbox. The
+       scene has left the lists when it was saved, so the inbox row is the
+       only way back to its repair box. The live scene details (URLs, studio,
+       performers) come from the inbox fetch; if they are not in yet, fetch
+       them now so the box starts from the scene's real URLs. */
+    function openPendingRepair(entry) {
+      var sceneId = String(entry.scene_id);
+      function open(scene) {
+        var candidates = repairCandidates(scene, shared);
+        var current = siteUrls(sceneUrls(scene))[0] || "";
+        setRepair({
+          sceneId: sceneId,
+          /* Unlike a list scene, this one already has the saved link as its
+             first URL - when no candidate is derived, start from it so the
+             box edits what is there instead of an empty field. */
+          value: candidates.length ? candidates[0].url : current,
+          keep: true,
+          verified: false,
+          busy: false,
+          /* The scene can still sit in a list too (the tag task has not
+             caught up) - the flag keeps the box from opening twice. */
+          fromPending: true,
+        });
+      }
+      var info = pendingSceneInfo[sceneId];
+      if (info) {
+        open(info);
+        return;
+      }
+      fetchKnownMissingScenes([sceneId]).then(function (scenesById) {
+        var scene = scenesById[sceneId];
+        if (!scene) {
+          Toast.error("Could not load this scene from Stash - check it on its scene page instead.");
+          return;
+        }
+        setPendingSceneInfo(function (prev) {
+          var next = Object.assign({}, prev);
+          next[sceneId] = scene;
+          return next;
+        });
+        open(scene);
+      });
     }
 
     /* The gate: only entries the human marked verified are submitted; the
@@ -6423,6 +6555,344 @@
       }
       updatePendingList([]);
       Toast.success("Pending StashDB submissions discarded");
+    }
+
+    /* The repair box for a scene - opened from the scene rows in the
+       lists and from the StashDB updates inbox, where the scene has left
+       the lists and the box is the only way to correct its link. */
+    function repairBox(scene) {
+      var sceneId = String(scene.id);
+      var scenePageUrl = window.location.origin + "/scenes/" + sceneId;
+      var site = siteUrls(sceneUrls(scene));
+      var candidates = repairCandidates(scene, shared);
+      var suggested = candidates.length ? candidates[0] : null;
+      /* The member-site search is offered on every box - any suggestion
+         can turn out dead (legacy domains, moved pages). The same site
+         gets one search link per performer, and the release year rides
+         along on the title and search lines so the site's results are
+         easy to filter for a human. */
+      var searchUrl = memberSearchUrlFor(scene, shared);
+      /* Site searches often miss a title because of its punctuation - a
+         trailing "!" is enough. Offer the same search again with the
+         special characters dropped whenever that changes the term. */
+      var plainTitle = searchTermWithoutSpecialChars(scene.title);
+      var plainSearchUrl = plainTitle ? memberSearchUrlFor(scene, shared, plainTitle) : null;
+      var performerSearches = performerSearchLinksFor(scene, shared);
+      var year = sceneYear(scene);
+      var searchLabel =
+        "Search the member site for \u201c" +
+        (scene.title || "this title") +
+        "\u201d" +
+        (year ? " (" + year + ")" : "") +
+        " \u2197";
+      var plainSearchLabel =
+        "\u201c" + plainTitle + "\u201d" + (year ? " (" + year + ")" : "") + " \u2197";
+      /* Scene + performer names link to their Stash pages. */
+      var performerNodes = (scene.performers || [])
+        .filter(function (performer) {
+          return performer && performer.name;
+        })
+        .map(function (performer, index) {
+          return h(
+            "span",
+            { key: "repair-perf-" + (performer.id || index) },
+            index ? ", " : "",
+            performer.id
+              ? h(
+                  "a",
+                  {
+                    className: "sm-linkcheck-title-link",
+                    href: window.location.origin + "/performers/" + performer.id,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this performer in Stash",
+                  },
+                  performer.name
+                )
+              : performer.name
+          );
+        });
+      return (
+        h(
+          "div",
+          { key: "repair-" + sceneId, className: "sm-repair-box" },
+          h(
+            "div",
+            { className: "sm-repair-title" },
+            "Repair link - ",
+            h(
+              "a",
+              {
+                className: "sm-linkcheck-title-link",
+                href: scenePageUrl,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                title: "Open this scene in Stash",
+              },
+              scene.title || "Untitled scene"
+            ),
+            year
+              ? h(
+                  "span",
+                  {
+                    className: "sm-repair-year",
+                    title: "Released " + String(scene.date || year).trim(),
+                  },
+                  " (" + year + ")"
+                )
+              : null,
+            performerNodes.length
+              ? h("span", { className: "sm-repair-performers" }, " \u00b7 ", performerNodes)
+              : null
+          ),
+          h("div", { className: "sm-repair-old" }, "Old: ", h("code", null, site.join("  ") || "(no link)")),
+          suggested
+            ? h(
+                "div",
+                { className: "sm-repair-label" },
+                suggested.inferred
+                  ? "Suggested - this studio's member route (from your \"" + suggested.routeMatch + "\" rule)"
+                  : "Suggested - " + (suggested.member ? "archive unwrapped + your member route" : "archive unwrapped")
+              )
+            : null,
+          h(
+            "div",
+            { className: "sm-repair-input-row" },
+            h(Form.Control, {
+              type: "text",
+              className: "sm-repair-input",
+              value: repair.value || "",
+              placeholder: "https://...",
+              title: "Paste the correct scene URL here, then verify and save",
+              onChange: function (event) {
+                /* Any edit re-locks the StashDB save until re-verified. */
+                setRepair(Object.assign({}, repair, { value: event.target.value, verified: false }));
+              },
+            }),
+            h(
+              "a",
+              {
+                className: "sm-linkcheck-open",
+                href: (repair.value || "").trim() || "#",
+                target: "_blank",
+                rel: "noopener noreferrer",
+                title: "Open the entered URL in a new tab to check it (nothing is saved)",
+                onClick: function (event) {
+                  if (!(repair.value || "").trim()) {
+                    event.preventDefault();
+                    return;
+                  }
+                  /* Opening the link is the human check that unlocks the
+                     StashDB save. */
+                  setRepair(Object.assign({}, repair, { verified: true }));
+                },
+              },
+              "verify \u2197"
+            ),
+            h(
+              Button,
+              {
+                variant: "primary",
+                size: "sm",
+                disabled: repair.busy || !(repair.value || "").trim(),
+                title:
+                  "Save the link locally. Nothing is submitted now - a StashDB update is kept as a pending submission you can verify and send from the panel later.",
+                onClick: function () {
+                  saveRepair(scene, (repair.value || "").trim(), false);
+                },
+              },
+              repair.busy ? "Saving\u2026" : "Save link"
+            ),
+            boxInfo && boxInfo.apiKey && stashDbRefFor(scene, boxInfo.endpoint)
+              ? h(
+                  Button,
+                  {
+                    variant: repair.verified ? "success" : "secondary",
+                    size: "sm",
+                    disabled: repair.busy || !(repair.value || "").trim() || !repair.verified,
+                    title: repair.verified
+                      ? "Save the link and sync the public (non-member) URL to StashDB now"
+                      : "Locked until verified - open the link with verify \u2197 first, then this unlocks",
+                    onClick: function () {
+                      saveRepair(scene, (repair.value || "").trim(), true);
+                    },
+                  },
+                  "Save & sync to StashDB"
+                )
+              : null,
+            h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                disabled: repair.busy,
+                title: "Close the repair box without saving anything",
+                onClick: function () {
+                  setRepair(null);
+                },
+              },
+              "Cancel"
+            ),
+            h(
+              "div",
+              { className: "sm-repair-notpresent" },
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  disabled: repair.busy,
+                  title:
+                    "The page is no longer present on the studio's site - mark it as a known missing link: the scene leaves the lists and moves to Known missing links for a studio outreach export.",
+                  onClick: function () {
+                    markLinkMissing(scene);
+                  },
+                },
+                "Link not present"
+              ),
+              h(
+                "span",
+                { className: "sm-small sm-muted" },
+                " Not on the site any more? It moves to Known missing links below (un-mark any time)."
+              )
+            )
+          ),
+          h(
+            "div",
+            { className: "sm-repair-options" },
+            h(
+              "label",
+              {
+                className: "sm-repair-keep",
+                title: "Keep the scene's current URLs below the new one (untick to replace them)",
+              },
+              h("input", {
+                type: "checkbox",
+                checked: repair.keep !== false,
+                onChange: function (event) {
+                  setRepair(Object.assign({}, repair, { keep: event.target.checked }));
+                },
+              }),
+              " Keep the old link as an alternate"
+            )
+          ),
+          suggested && suggested.original && suggested.original !== repair.value
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "or ",
+                h(
+                  "a",
+                  {
+                    title: "Fill the input with the unwrapped original URL - review or edit it before saving",
+                    onClick: function () {
+                      setRepair(Object.assign({}, repair, { value: suggested.original, verified: false }));
+                    },
+                  },
+                  "use the original"
+                ),
+                ": ",
+                h("code", null, suggested.original)
+              )
+            : null,
+          suggested && searchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Not the right page? ",
+                h(
+                  "a",
+                  {
+                    href: searchUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open the member site's search for this scene's title in a new tab",
+                  },
+                  searchLabel
+                ),
+                " and paste the correct URL above."
+              )
+            : null,
+          !suggested && searchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Nothing suggested? ",
+                h(
+                  "a",
+                  {
+                    href: searchUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open the member site's search for this scene's title in a new tab",
+                  },
+                  searchLabel
+                ),
+                " - paste the scene's URL above when it turns up."
+              )
+            : null,
+          plainSearchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "No results? Search without the special characters: ",
+                h(
+                  "a",
+                  {
+                    href: plainSearchUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title:
+                      "Open the member site's search for \u201c" +
+                      plainTitle +
+                      "\u201d - the same title with ! ? : and similar dropped, which site searches often miss",
+                  },
+                  plainSearchLabel
+                )
+              )
+            : null,
+          performerSearches.length
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Search the member site for a performer: ",
+                performerSearches.map(function (link, index) {
+                  return h(
+                    "span",
+                    { key: link.key },
+                    index ? " \u00b7 " : "",
+                    h(
+                      "a",
+                      {
+                        href: link.url,
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        title:
+                          "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
+                      },
+                      link.name + " \u2197"
+                    )
+                  );
+                })
+              )
+            : null,
+          !suggested && !searchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Tip: set the account's \"Member search URL\" (e.g. ",
+                h("code", null, "https://site-ma.brazzers.com/searchvideos?q={query}"),
+                ") to get a member-site search link for cases like this."
+              )
+            : null,
+          h(
+            "div",
+            { className: "sm-repair-hint" },
+            "Saves as the scene's first URL. No suggestion? Paste the correct link, keep the archive as-is, or use Link not present when the page is gone from the studio's site."
+          )
+        )
+      );
     }
 
     function sceneRow(scene, tagId) {
@@ -6492,336 +6962,10 @@
               )
         ),
       ];
-      if (isRepairing) {
-        var candidates = repairCandidates(scene, shared);
-        var suggested = candidates.length ? candidates[0] : null;
-        /* The member-site search is offered on every box - any suggestion
-           can turn out dead (legacy domains, moved pages). The same site
-           gets one search link per performer, and the release year rides
-           along on the title and search lines so the site's results are
-           easy to filter for a human. */
-        var searchUrl = memberSearchUrlFor(scene, shared);
-        /* Site searches often miss a title because of its punctuation - a
-           trailing "!" is enough. Offer the same search again with the
-           special characters dropped whenever that changes the term. */
-        var plainTitle = searchTermWithoutSpecialChars(scene.title);
-        var plainSearchUrl = plainTitle ? memberSearchUrlFor(scene, shared, plainTitle) : null;
-        var performerSearches = performerSearchLinksFor(scene, shared);
-        var year = sceneYear(scene);
-        var searchLabel =
-          "Search the member site for \u201c" +
-          (scene.title || "this title") +
-          "\u201d" +
-          (year ? " (" + year + ")" : "") +
-          " \u2197";
-        var plainSearchLabel =
-          "\u201c" + plainTitle + "\u201d" + (year ? " (" + year + ")" : "") + " \u2197";
-        /* Scene + performer names link to their Stash pages. */
-        var performerNodes = (scene.performers || [])
-          .filter(function (performer) {
-            return performer && performer.name;
-          })
-          .map(function (performer, index) {
-            return h(
-              "span",
-              { key: "repair-perf-" + (performer.id || index) },
-              index ? ", " : "",
-              performer.id
-                ? h(
-                    "a",
-                    {
-                      className: "sm-linkcheck-title-link",
-                      href: window.location.origin + "/performers/" + performer.id,
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      title: "Open this performer in Stash",
-                    },
-                    performer.name
-                  )
-                : performer.name
-            );
-          });
-        rows.push(
-          h(
-            "div",
-            { key: "repair-" + sceneId, className: "sm-repair-box" },
-            h(
-              "div",
-              { className: "sm-repair-title" },
-              "Repair link - ",
-              h(
-                "a",
-                {
-                  className: "sm-linkcheck-title-link",
-                  href: scenePageUrl,
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  title: "Open this scene in Stash",
-                },
-                scene.title || "Untitled scene"
-              ),
-              year
-                ? h(
-                    "span",
-                    {
-                      className: "sm-repair-year",
-                      title: "Released " + String(scene.date || year).trim(),
-                    },
-                    " (" + year + ")"
-                  )
-                : null,
-              performerNodes.length
-                ? h("span", { className: "sm-repair-performers" }, " \u00b7 ", performerNodes)
-                : null
-            ),
-            h("div", { className: "sm-repair-old" }, "Old: ", h("code", null, site.join("  ") || "(no link)")),
-            suggested
-              ? h(
-                  "div",
-                  { className: "sm-repair-label" },
-                  suggested.inferred
-                    ? "Suggested - this studio's member route (from your \"" + suggested.routeMatch + "\" rule)"
-                    : "Suggested - " + (suggested.member ? "archive unwrapped + your member route" : "archive unwrapped")
-                )
-              : null,
-            h(
-              "div",
-              { className: "sm-repair-input-row" },
-              h(Form.Control, {
-                type: "text",
-                className: "sm-repair-input",
-                value: repair.value || "",
-                placeholder: "https://...",
-                title: "Paste the correct scene URL here, then verify and save",
-                onChange: function (event) {
-                  /* Any edit re-locks the StashDB save until re-verified. */
-                  setRepair(Object.assign({}, repair, { value: event.target.value, verified: false }));
-                },
-              }),
-              h(
-                "a",
-                {
-                  className: "sm-linkcheck-open",
-                  href: (repair.value || "").trim() || "#",
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  title: "Open the entered URL in a new tab to check it (nothing is saved)",
-                  onClick: function (event) {
-                    if (!(repair.value || "").trim()) {
-                      event.preventDefault();
-                      return;
-                    }
-                    /* Opening the link is the human check that unlocks the
-                       StashDB save. */
-                    setRepair(Object.assign({}, repair, { verified: true }));
-                  },
-                },
-                "verify \u2197"
-              ),
-              h(
-                Button,
-                {
-                  variant: "primary",
-                  size: "sm",
-                  disabled: repair.busy || !(repair.value || "").trim(),
-                  title:
-                    "Save the link locally. Nothing is submitted now - a StashDB update is kept as a pending submission you can verify and send from the panel later.",
-                  onClick: function () {
-                    saveRepair(scene, (repair.value || "").trim(), false);
-                  },
-                },
-                repair.busy ? "Saving\u2026" : "Save link"
-              ),
-              boxInfo && boxInfo.apiKey && stashDbRefFor(scene, boxInfo.endpoint)
-                ? h(
-                    Button,
-                    {
-                      variant: repair.verified ? "success" : "secondary",
-                      size: "sm",
-                      disabled: repair.busy || !(repair.value || "").trim() || !repair.verified,
-                      title: repair.verified
-                        ? "Save the link and sync the public (non-member) URL to StashDB now"
-                        : "Locked until verified - open the link with verify \u2197 first, then this unlocks",
-                      onClick: function () {
-                        saveRepair(scene, (repair.value || "").trim(), true);
-                      },
-                    },
-                    "Save & sync to StashDB"
-                  )
-                : null,
-              h(
-                Button,
-                {
-                  variant: "secondary",
-                  size: "sm",
-                  disabled: repair.busy,
-                  title: "Close the repair box without saving anything",
-                  onClick: function () {
-                    setRepair(null);
-                  },
-                },
-                "Cancel"
-              ),
-              h(
-                "div",
-                { className: "sm-repair-notpresent" },
-                h(
-                  Button,
-                  {
-                    variant: "secondary",
-                    size: "sm",
-                    className: "sm-small",
-                    disabled: repair.busy,
-                    title:
-                      "The page is no longer present on the studio's site - mark it as a known missing link: the scene leaves the lists and moves to Known missing links for a studio outreach export.",
-                    onClick: function () {
-                      markLinkMissing(scene);
-                    },
-                  },
-                  "Link not present"
-                ),
-                h(
-                  "span",
-                  { className: "sm-small sm-muted" },
-                  " Not on the site any more? It moves to Known missing links below (un-mark any time)."
-                )
-              )
-            ),
-            h(
-              "div",
-              { className: "sm-repair-options" },
-              h(
-                "label",
-                {
-                  className: "sm-repair-keep",
-                  title: "Keep the scene's current URLs below the new one (untick to replace them)",
-                },
-                h("input", {
-                  type: "checkbox",
-                  checked: repair.keep !== false,
-                  onChange: function (event) {
-                    setRepair(Object.assign({}, repair, { keep: event.target.checked }));
-                  },
-                }),
-                " Keep the old link as an alternate"
-              )
-            ),
-            suggested && suggested.original && suggested.original !== repair.value
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "or ",
-                  h(
-                    "a",
-                    {
-                      title: "Fill the input with the unwrapped original URL - review or edit it before saving",
-                      onClick: function () {
-                        setRepair(Object.assign({}, repair, { value: suggested.original, verified: false }));
-                      },
-                    },
-                    "use the original"
-                  ),
-                  ": ",
-                  h("code", null, suggested.original)
-                )
-              : null,
-            suggested && searchUrl
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "Not the right page? ",
-                  h(
-                    "a",
-                    {
-                      href: searchUrl,
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      title: "Open the member site's search for this scene's title in a new tab",
-                    },
-                    searchLabel
-                  ),
-                  " and paste the correct URL above."
-                )
-              : null,
-            !suggested && searchUrl
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "Nothing suggested? ",
-                  h(
-                    "a",
-                    {
-                      href: searchUrl,
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      title: "Open the member site's search for this scene's title in a new tab",
-                    },
-                    searchLabel
-                  ),
-                  " - paste the scene's URL above when it turns up."
-                )
-              : null,
-            plainSearchUrl
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "No results? Search without the special characters: ",
-                  h(
-                    "a",
-                    {
-                      href: plainSearchUrl,
-                      target: "_blank",
-                      rel: "noopener noreferrer",
-                      title:
-                        "Open the member site's search for \u201c" +
-                        plainTitle +
-                        "\u201d - the same title with ! ? : and similar dropped, which site searches often miss",
-                    },
-                    plainSearchLabel
-                  )
-                )
-              : null,
-            performerSearches.length
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "Search the member site for a performer: ",
-                  performerSearches.map(function (link, index) {
-                    return h(
-                      "span",
-                      { key: link.key },
-                      index ? " \u00b7 " : "",
-                      h(
-                        "a",
-                        {
-                          href: link.url,
-                          target: "_blank",
-                          rel: "noopener noreferrer",
-                          title:
-                            "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
-                        },
-                        link.name + " \u2197"
-                      )
-                    );
-                  })
-                )
-              : null,
-            !suggested && !searchUrl
-              ? h(
-                  "div",
-                  { className: "sm-repair-alt" },
-                  "Tip: set the account's \"Member search URL\" (e.g. ",
-                  h("code", null, "https://site-ma.brazzers.com/searchvideos?q={query}"),
-                  ") to get a member-site search link for cases like this."
-                )
-              : null,
-            h(
-              "div",
-              { className: "sm-repair-hint" },
-              "Saves as the scene's first URL. No suggestion? Paste the correct link, keep the archive as-is, or use Link not present when the page is gone from the studio's site."
-            )
-          )
-        );
+      /* A box opened from the StashDB inbox (fromPending) renders under the
+         pending row instead - the scene can sit in both places. */
+      if (isRepairing && !repair.fromPending) {
+        rows.push(repairBox(scene));
       }
       return rows;
     }
@@ -7501,39 +7645,160 @@
     var pendingVerified = pendingEntries.filter(function (entry) {
       return entry && entry.verified;
     }).length;
-    var submitLine = null;
+    var pendingRows = pendingEntries.length
+      ? h(
+          "div",
+          { key: "stashdb-pending", className: "sm-stashdb-pending" },
+          pendingEntries.map(function (entry) {
+            var sceneId = String(entry.scene_id);
+            var url = String(entry.url || "");
+            var host = hostOfUrl(url);
+            /* The fetched scene gives the row what the repair box has: the
+               release year and the performers, each linking to Stash. */
+            var info = pendingSceneInfo[sceneId] || null;
+            var isRepairing = repair && repair.sceneId === sceneId;
+            var year = info ? sceneYear(info) : "";
+            var performerNodes = ((info && info.performers) || [])
+              .filter(function (performer) {
+                return performer && performer.name;
+              })
+              .map(function (performer, index) {
+                return h(
+                  "span",
+                  { key: "pending-perf-" + (performer.id || index) },
+                  index ? ", " : "",
+                  performer.id
+                    ? h(
+                        "a",
+                        {
+                          className: "sm-linkcheck-title-link",
+                          href: window.location.origin + "/performers/" + performer.id,
+                          target: "_blank",
+                          rel: "noopener noreferrer",
+                          title: "Open this performer in Stash",
+                        },
+                        performer.name
+                      )
+                    : performer.name
+                );
+              });
+            return h(
+              "div",
+              { key: "pending-" + sceneId, className: "sm-stashdb-pending-item" },
+              h(
+                "div",
+                { className: "sm-stashdb-pending-row" },
+                h(
+                  "a",
+                  {
+                    className: "t sm-linkcheck-title-link",
+                    href: window.location.origin + "/scenes/" + sceneId,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this scene in Stash",
+                  },
+                  (info && info.title) || entry.title || "Scene " + sceneId
+                ),
+                year ? h("span", { className: "sm-repair-year" }, " (" + year + ")") : null,
+                performerNodes.length
+                  ? h("span", { className: "sm-repair-performers" }, " \u00b7 ", performerNodes)
+                  : null,
+                host ? h("span", { className: "sm-host-chip" }, host) : null,
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-repair-btn",
+                    title:
+                      "Open the repair box for this scene - it has left the lists, so this is where a wrong link gets corrected (or Link not present drops it from the inbox)",
+                    onClick: function () {
+                      openPendingRepair(entry);
+                    },
+                  },
+                  "Repair"
+                ),
+                h(
+                  "a",
+                  {
+                    className: "sm-linkcheck-open",
+                    href: url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                  },
+                  "Open to check \u2197"
+                ),
+                h(
+                  "label",
+                  { className: "sm-repair-keep" },
+                  h("input", {
+                    type: "checkbox",
+                    checked: !!entry.verified,
+                    onChange: function (event) {
+                      togglePendingVerified(sceneId, event.target.checked);
+                    },
+                  }),
+                  " verified"
+                )
+              ),
+              isRepairing && repair.fromPending && info ? repairBox(info) : null
+            );
+          })
+        )
+      : null;
+    /* The StashDB updates inbox - pinned at the TOP of the panel so a repair
+       saved with "Save link" is seen without scrolling. Blue (the
+       repair-box accent) while repairs are waiting, so it reads apart from
+       the plain broken-link heads below. */
+    var stashDbInbox = null;
     if (pendingEntries.length || queuePending || (lastSubmit && lastSubmit.finished_at)) {
-      var statusNodes = [];
+      var inboxHead = [
+        h(
+          "span",
+          { key: "name", className: "name" },
+          (pendingEntries.length ? "\u26a0 " : "") + "StashDB updates"
+        ),
+      ];
       if (pendingEntries.length) {
-        statusNodes.push(
+        inboxHead.push(
           h(
             "span",
-            { key: "pending" },
+            { key: "pending", className: "num" },
             pendingEntries.length +
               " repair" +
               (pendingEntries.length === 1 ? "" : "s") +
-              " awaiting StashDB submission (" +
+              " awaiting submission (" +
               pendingVerified +
               " verified)"
           )
         );
-        statusNodes.push(
+      } else if (queuePending) {
+        inboxHead.push(
           h(
-            "button",
+            "span",
+            { key: "queued", className: "num" },
+            queuePending + " update" + (queuePending === 1 ? "" : "s") + " queued for submission"
+          )
+        );
+      }
+      inboxHead.push(h("span", { key: "grow", className: "sm-grow" }));
+      if (pendingEntries.length) {
+        inboxHead.push(
+          h(
+            Button,
             {
               key: "submit-verified",
-              type: "button",
-              className: "sm-studios-toggle sm-small",
+              variant: "primary",
+              size: "sm",
               disabled: !pendingVerified,
               title: pendingVerified
                 ? "Queue the verified repairs and run the submit task"
-                : "Open each link and tick 'verified' first",
+                : "Open each link and tick its 'verified' box first",
               onClick: submitPendingStashDb,
             },
             "Submit verified" + (pendingVerified ? " (" + pendingVerified + ")" : "")
           )
         );
-        statusNodes.push(
+        inboxHead.push(
           h(
             "button",
             {
@@ -7546,8 +7811,9 @@
           )
         );
       }
-      if (queuePending) {
-        statusNodes.push(
+      var inboxFoot = [];
+      if (pendingEntries.length && queuePending) {
+        inboxFoot.push(
           h(
             "span",
             { key: "queued" },
@@ -7575,7 +7841,7 @@
         if (submitCounts.would_submit) {
           bits.push(submitCounts.would_submit + " dry-run");
         }
-        statusNodes.push(
+        inboxFoot.push(
           h(
             "span",
             { key: "last" },
@@ -7585,51 +7851,19 @@
           )
         );
       }
-      submitLine = h(
+      stashDbInbox = h(
         "div",
-        { key: "stashdb-status", className: "sm-small sm-muted sm-stashdb-status" },
-        statusNodes
+        {
+          key: "stashdb-inbox",
+          className: "sm-stashdb-inbox" + (pendingEntries.length ? " sm-stashdb-inbox-attn" : ""),
+        },
+        h("div", { className: "sm-stashdb-inbox-head" }, inboxHead),
+        pendingRows,
+        inboxFoot.length
+          ? h("div", { className: "sm-small sm-muted sm-stashdb-status" }, inboxFoot)
+          : null
       );
     }
-    var pendingRows = pendingEntries.length
-      ? h(
-          "div",
-          { key: "stashdb-pending", className: "sm-stashdb-pending" },
-          pendingEntries.map(function (entry) {
-            var sceneId = String(entry.scene_id);
-            var url = String(entry.url || "");
-            var host = hostOfUrl(url);
-            return h(
-              "div",
-              { key: "pending-" + sceneId, className: "sm-stashdb-pending-row" },
-              h("span", { className: "t" }, entry.title || "Scene " + sceneId),
-              host ? h("span", { className: "sm-host-chip" }, host) : null,
-              h(
-                "a",
-                {
-                  className: "sm-linkcheck-open",
-                  href: url,
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                },
-                "Open to check \u2197"
-              ),
-              h(
-                "label",
-                { className: "sm-repair-keep" },
-                h("input", {
-                  type: "checkbox",
-                  checked: !!entry.verified,
-                  onChange: function (event) {
-                    togglePendingVerified(sceneId, event.target.checked);
-                  },
-                }),
-                " verified"
-              )
-            );
-          })
-        )
-      : null;
     var knownOffsiteShown = Math.max(
       0,
       (totals.offsite || 0) -
@@ -7658,6 +7892,7 @@
     return h(
       "div",
       { className: "sm-linkcheck" },
+      stashDbInbox,
       h(
         "div",
         { className: "sm-coverage-totals sm-linkcheck-totals" },
@@ -7687,9 +7922,7 @@
       groupBlock("offsite"),
       groupBlock("nolink"),
       knownMissingBlock(),
-      silencedBlock(),
-      submitLine,
-      pendingRows
+      silencedBlock()
     );
   }
 

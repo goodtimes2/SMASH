@@ -973,6 +973,47 @@ a.sm-coverage-link:hover {
   text-decoration: none;
 }
 
+/* The StashDB updates inbox - pinned at the top of the panel so a repair
+   saved with "Save link" is seen without scrolling. Blue (the repair-box
+   accent) while repairs are waiting, so it reads apart from the plain
+   broken-link heads below. */
+.sm-stashdb-inbox {
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 0.5rem 0.6rem;
+  margin-bottom: 0.6rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.sm-stashdb-inbox-attn {
+  background: rgba(158, 197, 255, 0.1);
+  border-color: rgba(158, 197, 255, 0.45);
+}
+
+.sm-stashdb-inbox-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.sm-stashdb-inbox-head .name {
+  font-weight: 600;
+}
+
+.sm-stashdb-inbox-head .num {
+  color: #9ec5ff;
+}
+
+.sm-stashdb-inbox .sm-stashdb-pending {
+  margin-top: 0.4rem;
+}
+
+.sm-stashdb-inbox .sm-stashdb-status {
+  margin-top: 0.4rem;
+}
+
 .sm-stashdb-pending {
   margin-top: 0.35rem;
 }
@@ -994,13 +1035,21 @@ a.sm-coverage-link:hover {
   min-width: 12rem;
 }
 
+/* A pending row's repair box: the inbox rows are not indented like the
+   studio lists, so the box keeps their left edge. */
+.sm-stashdb-pending .sm-repair-box {
+  margin-left: 0;
+}
+
+/* The Off-site links / No link group heads: plain rows - the ⚠ glyph and
+   the amber counts carry the warning, no shaded box. */
 .sm-linkcheck-head {
   display: flex;
   align-items: center;
   gap: 0.6rem;
   flex-wrap: wrap;
-  background: rgba(255, 194, 102, 0.1);
-  border: 1px solid rgba(255, 194, 102, 0.45);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--sm-border);
   border-radius: 8px;
   padding: 0.45rem 0.6rem;
   font-size: 0.88rem;

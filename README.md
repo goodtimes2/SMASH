@@ -485,9 +485,17 @@ route to:
   exists on StashDB, so treat it as tidying rather than permanent removal.
 * **StashDB update** - the repair box has two saves. **Save link** writes
   the URL locally and, when the scene has a StashDB entry, keeps the public
-  URL as a **pending submission** (shown at the bottom of the panel with an
-  **Open to check** link and a **verified** box) - nothing is sent, and
-  **Submit verified** sends it whenever you are ready. **Save & sync to
+  URL as a **pending submission** in the **StashDB updates** box pinned at
+  the top of the panel (blue while repairs are waiting) - each pending row
+  carries the scene title (links to its Stash page), release year and
+  performers (each linking to Stash), the target host, a **Repair** action,
+  an **Open to check** link and a **verified** box. **Repair** reopens the
+  repair box for that scene - it has left the lists by then, so this is
+  where a wrong link gets corrected (and **Link not present** there drops
+  the pending record too, since a missing page has nothing to submit).
+  Nothing is sent; **Submit verified** sends
+  the ticked ones whenever you are ready and **Discard all** drops them.
+  **Save & sync to
   StashDB** stays greyed out until you open the link with **verify** (any
   edit to the URL re-locks it), then saves and sends it right away.
   Submissions run server-side via the
