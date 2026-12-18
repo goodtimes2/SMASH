@@ -422,7 +422,8 @@ route to:
   exactly like the coverage report (network rollup, host chips, **Show/Hide
   sub-studios**), and expanding a studio lists its scenes (fetched live via
   the tag) with the target host per scene - the scene title and the **Open**
-  link both open the scene in Stash.
+  link both open the scene in Stash. A studio with fewer than three scenes
+  opens the first scene's repair box straight away (one click less).
 * **Repair** - each listed scene has a **Repair** action: the suggested URL
   is the archive snapshot unwrapped and run through your
   `stream_url_rewrites` rules (so it becomes the member-area link when a

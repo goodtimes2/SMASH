@@ -5175,7 +5175,7 @@
       return String(tagId) + ":" + String(studioId) + ":" + String(depth);
     }
 
-    function loadStudioScenes(tagId, studioId, depth) {
+    function loadStudioScenes(tagId, studioId, depth, onLoaded) {
       var key = sceneKey(tagId, studioId, depth);
       if (!tagId || !studioId || scenesByStudio[key] || loadingStudios[key]) {
         return;
@@ -5215,6 +5215,9 @@
             delete next[key];
             return next;
           });
+          if (onLoaded) {
+            onLoaded(all);
+          }
         })
         .catch(function (err) {
           Toast.error(String(err && err.message ? err.message : err));
@@ -5224,6 +5227,35 @@
             return next;
           });
         });
+    }
+
+    /* A small studio (fewer than three visible scenes) opens the first
+       scene's repair box straight away - with one or two scenes the repair
+       is the only thing to do there, so save the extra click. Only when no
+       repair box is already open (checked against the latest state, so a
+       box opened while the scenes loaded is never clobbered). */
+    function maybeAutoRepairScenes(rows) {
+      var visible = (rows || []).filter(function (scene) {
+        var sceneId = String(scene.id);
+        return !knownMissingByScene[sceneId] && !droppedScenes[sceneId] && !silencedByScene[sceneId];
+      });
+      if (!visible.length || visible.length >= 3) {
+        return;
+      }
+      var scene = visible[0];
+      var candidates = repairCandidates(scene, shared);
+      setRepair(function (prev) {
+        if (prev) {
+          return prev;
+        }
+        return {
+          sceneId: String(scene.id),
+          value: candidates.length ? candidates[0].url : "",
+          keep: true,
+          verified: false,
+          busy: false,
+        };
+      });
     }
 
     function toggleStudio(tagId, studioId, depth) {
@@ -5240,7 +5272,12 @@
         next[studioId] = true;
         return next;
       });
-      loadStudioScenes(tagId, studioId, depth);
+      var cached = scenesByStudio[sceneKey(tagId, studioId, depth)];
+      if (cached) {
+        maybeAutoRepairScenes(cached);
+      } else {
+        loadStudioScenes(tagId, studioId, depth, maybeAutoRepairScenes);
+      }
     }
 
     function toggleGroup(groupId) {
