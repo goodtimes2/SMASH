@@ -248,7 +248,11 @@ URL-encoded scene title, and if the account has no member host the studio's
 rewrite-rule member route is used instead. The same template also powers the
 repair box's per-performer search links - one link per performer, `{query}`
 becoming the performer's name - so a scene whose title search comes up empty
-can be found through any of its performers.
+can be found through any of its performers. When the title contains special
+characters, the repair box also offers the title search again with them
+dropped (`Sexy Schoolgirl Fuck Frenzy!` becomes `Sexy Schoolgirl Fuck
+Frenzy`) - member-site searches often miss a title because of `! ? :` and
+similar.
 
 **The precise way (JSON):** use **Stream URL rewrites** for edge cases
 (custom paths, query parameters, multiple hosts). These rules take
@@ -438,7 +442,10 @@ route to:
   performer on that same site (the template with the performer's name as
   `{query}`) for the scenes whose title search misses, and the scene's
   release year is shown on the repair title and search lines so results are
-  easy to filter. Saving writes the URL back to the
+  easy to filter. A title with special characters gets an extra search line
+  with them dropped from the term (`Sexy Schoolgirl Fuck Frenzy!` becomes
+  `Sexy Schoolgirl Fuck Frenzy`) - site searches often miss titles with `!`,
+  `?` or `:` in them. Saving writes the URL back to the
   scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops
   the scene from the list.

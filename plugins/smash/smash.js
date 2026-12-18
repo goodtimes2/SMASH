@@ -1078,6 +1078,25 @@
     return null;
   }
 
+  /* The search term with its special characters dropped, for member sites
+     whose search misses a title because of them - a title like "Frenzy!"
+     can find nothing until the "!" goes. Letters and digits stay (accents
+     included - hence the \p property escapes), apostrophes vanish so the
+     word stays whole ("It's" -> "Its"), and every other run of punctuation
+     becomes one space. Empty when there is nothing to drop. */
+  function searchTermWithoutSpecialChars(term) {
+    var original = String(term || "").trim();
+    if (!original) {
+      return "";
+    }
+    var clean = original
+      .replace(/['\u2018\u2019\u201B\u02BC]/g, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()
+      .replace(/\s+/g, " ");
+    return clean && clean !== original ? clean : "";
+  }
+
   /* One member-site search link per performer, on the same site the scene's
      own search link uses ("individual links per performer") - a title search
      often misses, a performer search usually finds the page. Empty when no
@@ -6482,6 +6501,11 @@
            along on the title and search lines so the site's results are
            easy to filter for a human. */
         var searchUrl = memberSearchUrlFor(scene, shared);
+        /* Site searches often miss a title because of its punctuation - a
+           trailing "!" is enough. Offer the same search again with the
+           special characters dropped whenever that changes the term. */
+        var plainTitle = searchTermWithoutSpecialChars(scene.title);
+        var plainSearchUrl = plainTitle ? memberSearchUrlFor(scene, shared, plainTitle) : null;
         var performerSearches = performerSearchLinksFor(scene, shared);
         var year = sceneYear(scene);
         var searchLabel =
@@ -6490,6 +6514,8 @@
           "\u201d" +
           (year ? " (" + year + ")" : "") +
           " \u2197";
+        var plainSearchLabel =
+          "\u201c" + plainTitle + "\u201d" + (year ? " (" + year + ")" : "") + " \u2197";
         /* Scene + performer names link to their Stash pages. */
         var performerNodes = (scene.performers || [])
           .filter(function (performer) {
@@ -6733,6 +6759,26 @@
                     searchLabel
                   ),
                   " - paste the scene's URL above when it turns up."
+                )
+              : null,
+            plainSearchUrl
+              ? h(
+                  "div",
+                  { className: "sm-repair-alt" },
+                  "No results? Search without the special characters: ",
+                  h(
+                    "a",
+                    {
+                      href: plainSearchUrl,
+                      target: "_blank",
+                      rel: "noopener noreferrer",
+                      title:
+                        "Open the member site's search for \u201c" +
+                        plainTitle +
+                        "\u201d - the same title with ! ? : and similar dropped, which site searches often miss",
+                    },
+                    plainSearchLabel
+                  )
                 )
               : null,
             performerSearches.length
