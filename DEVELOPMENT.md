@@ -1,27 +1,29 @@
 # Development & releases
 
-SMASH uses two branches, two release channels and two live Stash instances.
+SMASH uses two branches, two release channels and three live Stash instances.
 The short version:
 
 | Thing | Where |
 | --- | --- |
 | Integration branch | `dev` - all work lands here first |
 | Release branch | `main` - only touched by a release |
-| Dev instance | Stash on **port 9992**, runs this working folder |
+| Bleeding-edge instance | Stash on **port 9998**, runs this working folder on a copy of the main instance's data |
 | Main instance | Stash on **port 9999**, installs SMASH from a channel (currently the dev one) |
+| Greenfield/demo instance | Stash on **port 9992**, a small demo setup (not for real-data tests) |
 | Dev channel | `https://goodtimes2.github.io/SMASH/dev/index.yml` |
 | Main channel | `https://goodtimes2.github.io/SMASH/main/index.yml` |
 
 ## The loop
 
 1. Work on a feature branch (or straight on `dev` for small things).
-2. Test on the dev instance:
-   - `scripts/reload-plugins.sh` (defaults to 9992), then open
-     `http://localhost:9992/subscriptions`.
+2. Test on the bleeding-edge instance (real data, local checkout):
+   - `scripts/reload-plugins.sh` (defaults to 9998), then open
+     `http://localhost:9998/subscriptions`.
 3. When it looks good, merge the feature into `dev` and push:
    `git push origin dev` - CI rebuilds the Pages **dev** channel, so a dev
    release is available at the dev channel URL too.
-4. Keep testing on 9992 as more changes land on `dev`.
+4. Keep testing on 9998 as more changes land on `dev`; update 9999 from the
+   Plugins page when you want the released build on the live data.
 
 ## Cutting a release (every few days)
 
@@ -37,31 +39,39 @@ updates** (their source URL points at the main channel).
 
 ## Instances
 
-- **9992** (dev): bind-mounts `plugins/smash` from this working folder.
-  Anything checked out here is what the dev instance runs after a reload.
+- **9998** (bleeding edge): the `stash-test-9998` stack - a copy of the
+  9999 data (its own config/DB/blobs) that bind-mounts `plugins/smash`
+  from this working folder, so anything checked out here is what it runs
+  after a reload. Use it to test unreleased changes against real data.
 - **9999** (main): installs SMASH from a release channel through Stash's
   plugin sources - currently the **dev** channel, so it tests dev releases
   on real data. To move it to stable, change the source URL in the
   `stash-test` project's `config/config.yml` (`plugins.package_sources`) to
   the main channel and reinstall/update from the Plugins page.
-- Other throwaway test instances (9995, 9996, 9998, 9977) are ad-hoc; point
-  them at whatever checkout you are testing.
+- **9992** (greenfield/demo): the `smash-logins-test` instance - a small
+  demo setup (a couple of demo accounts and scenes) for first-run and
+  screen-recording flows; it also runs this working folder.
+- **9977** (screen recordings): the `smash-demo` stack - a fresh, empty
+  instance used only for screen recordings.
+- Other throwaway test instances (9995, 9996) are ad-hoc; point them at
+  whatever checkout you are testing.
 
 ## Using a local checkout instead of a channel
 
-To run an instance from a local checkout, mount a worktree into its
-container. For example:
+The 9998 stack does this by default: it mounts this working folder into its
+container (see `stash-test-9998/docker-compose.yml`). To point another
+instance at a checkout instead, mount it into the container, e.g.:
 
 ```bash
 git worktree add ../smash-main main
-# then, in the stash-test compose, mount:
+# then, in the instance's compose, mount:
 #   - ../smash-main/plugins/smash:/root/.stash/plugins/smash
 ```
 
 ## Notes for AI sessions
 
-- Develop on the `dev` branch. Test on the dev instance (9992) with
-  `scripts/reload-plugins.sh` before calling anything done.
+- Develop on the `dev` branch. Test on the bleeding-edge instance (9998)
+  with `scripts/reload-plugins.sh` before calling anything done.
 - Release notes are generated from commit subjects, so keep them
   user-facing (`covers: ...`, `logins: ...`).
 - `assets/mockups` and `assets/screenshots` are not tracked in git (working

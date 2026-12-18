@@ -9,8 +9,8 @@
 #   3. pushes main - CI tags v<version>, creates the GitHub release with
 #      generated notes (the summary of every dev change since the last
 #      release) and republishes the Pages channels
-#   4. refreshes the stable checkout (../smash-main) and reloads the main
-#      instance (port 9999), so it runs the release within seconds
+#   4. instances that install from a channel pick the release up via
+#      Settings -> Plugins -> "Check for updates" (see the note at the end)
 #
 # Needs git push access to github.com/goodtimes2/SMASH.
 set -euo pipefail
