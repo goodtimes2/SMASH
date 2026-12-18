@@ -6557,6 +6557,23 @@
       Toast.success("Pending StashDB submissions discarded");
     }
 
+    /* Remove one pending record from the inbox without submitting - for a
+       repair that was already handled elsewhere (e.g. submitted from another
+       Stash instance, since each instance keeps its own list) or is no
+       longer wanted. Nothing is sent; the scene's saved links stay. */
+    function discardPendingEntry(entry) {
+      var sceneId = String(entry && entry.scene_id);
+      var next = pendingEntries.filter(function (existing) {
+        return !existing || String(existing.scene_id) !== sceneId;
+      });
+      updatePendingList(next);
+      if (repair && repair.sceneId === sceneId && repair.fromPending) {
+        /* The row's own repair box goes with it. */
+        setRepair(null);
+      }
+      Toast.success("Pending StashDB submission discarded - the saved link stays");
+    }
+
     /* The repair box for a scene - opened from the scene rows in the
        lists and from the StashDB updates inbox, where the scene has left
        the lists and the box is the only way to correct its link. */
@@ -7738,6 +7755,19 @@
                     },
                   }),
                   " verified"
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-studios-toggle sm-small",
+                    title:
+                      "Remove this one from the inbox without submitting it - for a repair already handled elsewhere (say, submitted from another Stash instance). The saved link stays.",
+                    onClick: function () {
+                      discardPendingEntry(entry);
+                    },
+                  },
+                  "Discard"
                 )
               ),
               isRepairing && repair.fromPending && info ? repairBox(info) : null

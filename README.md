@@ -494,7 +494,10 @@ route to:
   where a wrong link gets corrected (and **Link not present** there drops
   the pending record too, since a missing page has nothing to submit).
   Nothing is sent; **Submit verified** sends
-  the ticked ones whenever you are ready and **Discard all** drops them.
+  the ticked ones whenever you are ready and **Discard all** drops them -
+  each row also has its own **Discard**, for a record that should just go
+  (e.g. a repair already submitted from another Stash instance, since each
+  instance keeps its own list).
   **Save & sync to
   StashDB** stays greyed out until you open the link with **verify** (any
   edit to the URL re-locks it), then saves and sends it right away.
