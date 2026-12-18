@@ -1014,6 +1014,13 @@ a.sm-coverage-link:hover {
   margin-top: 0.4rem;
 }
 
+/* The inbox reuses the section-toggle style for its Discard actions, but
+   the block-flow top margin has no place in its flex head and rows - it
+   pushed the buttons below the text's center line. */
+.sm-stashdb-inbox .sm-studios-toggle {
+  margin-top: 0;
+}
+
 .sm-stashdb-pending {
   margin-top: 0.35rem;
 }
