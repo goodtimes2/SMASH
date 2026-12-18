@@ -1309,6 +1309,13 @@ a.sm-coverage-link:hover {
   border-color: rgba(255, 194, 102, 0.35);
 }
 
+/* The box's explanation is prose - the repair box's line is a URL, so
+   break-all is fine there; here it would split words like "them". */
+.sm-silence-box .sm-repair-old {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
 .sm-known-export {
   display: flex;
   align-items: center;
