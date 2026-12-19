@@ -142,20 +142,20 @@
 
   /* Scenes carrying a tag within one studio (for the link-check report). */
   var TAG_STUDIO_SCENES_DOC = gql(
-    "query SM_TagStudioScenes($tagId: ID!, $studioId: ID!, $depth: Int!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 }, studios: { value: [$studioId], modifier: INCLUDES, depth: $depth } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } stash_ids { endpoint stash_id } studio { id name } } } }"
+    "query SM_TagStudioScenes($tagId: ID!, $studioId: ID!, $depth: Int!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 }, studios: { value: [$studioId], modifier: INCLUDES, depth: $depth } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } stash_ids { endpoint stash_id } studio { id name } paths { screenshot } } } }"
   );
 
   /* Fresh scene details (performers + their cross-site ids, release date) for
      the known-missing-links studio outreach export and the StashDB pending
      rows (which link each performer to their Stash page). */
   var SCENES_BY_IDS_DOC = gql(
-    "query SM_ScenesByIds($ids: [Int!], $page: Int!) { findScenes(scene_ids: $ids, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls performers { id name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } } } }"
+    "query SM_ScenesByIds($ids: [Int!], $page: Int!) { findScenes(scene_ids: $ids, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls performers { id name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } paths { screenshot } } } }"
   );
 
   /* Single-scene fallback for the outreach export (older schemas without the
      findScenes batch argument). */
   var FIND_SCENE_DOC = gql(
-    "query SM_FindScene($id: ID!) { findScene(id: $id) { id title date urls performers { name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } } }"
+    "query SM_FindScene($id: ID!) { findScene(id: $id) { id title date urls performers { name stash_ids { endpoint stash_id } } studio { id name } stash_ids { endpoint stash_id } paths { screenshot } } }"
   );
 
   var FIND_LOCAL_STUDIOS_DOC = gql(
@@ -6754,6 +6754,9 @@
       var sceneId = String(scene.id);
       var scenePageUrl = window.location.origin + "/scenes/" + sceneId;
       var site = siteUrls(sceneUrls(scene));
+      /* The scene's cover image in Stash - a comparison aid while the site
+         page (opened with verify) is checked against the scene. */
+      var cover = scene.paths && scene.paths.screenshot ? scene.paths.screenshot : null;
       var candidates = repairCandidates(scene, shared);
       var suggested = candidates.length ? candidates[0] : null;
       /* The member-site search is offered on every box - any suggestion
@@ -6950,152 +6953,173 @@
           ),
           h(
             "div",
-            { className: "sm-repair-options" },
+            { className: "sm-repair-body" },
             h(
-              "label",
-              {
-                className: "sm-repair-keep",
-                title: "Keep the scene's current URLs below the new one (untick to replace them)",
-              },
-              h("input", {
-                type: "checkbox",
-                checked: repair.keep !== false,
-                onChange: function (event) {
-                  setRepair(Object.assign({}, repair, { keep: event.target.checked }));
-                },
-              }),
-              " Keep the old link as an alternate"
-            ),
-            repair.fromPending
-              ? null
-              : h(
+              "div",
+              { className: "sm-repair-main" },
+              h(
+                "div",
+                { className: "sm-repair-options" },
+                h(
                   "label",
                   {
-                    className: "sm-repair-next",
-                    title:
-                      "Save link, Save & sync to StashDB and Link not present move the box on to the next scene in this list - handy for working through a sub-site. Remembered in this browser.",
+                    className: "sm-repair-keep",
+                    title: "Keep the scene's current URLs below the new one (untick to replace them)",
                   },
                   h("input", {
                     type: "checkbox",
-                    checked: queueNext,
+                    checked: repair.keep !== false,
                     onChange: function (event) {
-                      var next = { on: event.target.checked };
-                      setRepairQueue(next);
-                      writeUiPref("repairQueue", next);
+                      setRepair(Object.assign({}, repair, { keep: event.target.checked }));
                     },
                   }),
-                  " Open the next scene after saving or Link not present"
-                )
-          ),
-          suggested && suggested.original && suggested.original !== repair.value
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "or ",
-                h(
-                  "a",
-                  {
-                    title: "Fill the input with the unwrapped original URL - review or edit it before saving",
-                    onClick: function () {
-                      setRepair(Object.assign({}, repair, { value: suggested.original, verified: false }));
-                    },
-                  },
-                  "use the original"
+                  " Keep the old link as an alternate"
                 ),
-                ": ",
-                h("code", null, suggested.original)
-              )
-            : null,
-          suggested && searchUrl
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "Not the right page? ",
-                h(
-                  "a",
-                  {
-                    href: searchUrl,
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title: "Open the member site's search for this scene's title in a new tab",
-                  },
-                  searchLabel
-                ),
-                " and paste the correct URL above."
-              )
-            : null,
-          !suggested && searchUrl
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "Nothing suggested? ",
-                h(
-                  "a",
-                  {
-                    href: searchUrl,
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title: "Open the member site's search for this scene's title in a new tab",
-                  },
-                  searchLabel
-                ),
-                " - paste the scene's URL above when it turns up."
-              )
-            : null,
-          plainSearchUrl
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "No results? Search without the special characters: ",
-                h(
-                  "a",
-                  {
-                    href: plainSearchUrl,
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title:
-                      "Open the member site's search for \u201c" +
-                      plainTitle +
-                      "\u201d - the same title with ! ? : and similar dropped, which site searches often miss",
-                  },
-                  plainSearchLabel
-                )
-              )
-            : null,
-          performerSearches.length
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "Search the member site for a performer: ",
-                performerSearches.map(function (link, index) {
-                  return h(
-                    "span",
-                    { key: link.key },
-                    index ? " \u00b7 " : "",
+                repair.fromPending
+                  ? null
+                  : h(
+                      "label",
+                      {
+                        className: "sm-repair-next",
+                        title:
+                          "Save link, Save & sync to StashDB and Link not present move the box on to the next scene in this list - handy for working through a sub-site. Remembered in this browser.",
+                      },
+                      h("input", {
+                        type: "checkbox",
+                        checked: queueNext,
+                        onChange: function (event) {
+                          var next = { on: event.target.checked };
+                          setRepairQueue(next);
+                          writeUiPref("repairQueue", next);
+                        },
+                      }),
+                      " Open the next scene after saving or Link not present"
+                    )
+              ),
+              suggested && suggested.original && suggested.original !== repair.value
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "or ",
                     h(
                       "a",
                       {
-                        href: link.url,
+                        title: "Fill the input with the unwrapped original URL - review or edit it before saving",
+                        onClick: function () {
+                          setRepair(Object.assign({}, repair, { value: suggested.original, verified: false }));
+                        },
+                      },
+                      "use the original"
+                    ),
+                    ": ",
+                    h("code", null, suggested.original)
+                  )
+                : null,
+              suggested && searchUrl
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "Not the right page? ",
+                    h(
+                      "a",
+                      {
+                        href: searchUrl,
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        title: "Open the member site's search for this scene's title in a new tab",
+                      },
+                      searchLabel
+                    ),
+                    " and paste the correct URL above."
+                  )
+                : null,
+              !suggested && searchUrl
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "Nothing suggested? ",
+                    h(
+                      "a",
+                      {
+                        href: searchUrl,
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        title: "Open the member site's search for this scene's title in a new tab",
+                      },
+                      searchLabel
+                    ),
+                    " - paste the scene's URL above when it turns up."
+                  )
+                : null,
+              plainSearchUrl
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "No results? Search without the special characters: ",
+                    h(
+                      "a",
+                      {
+                        href: plainSearchUrl,
                         target: "_blank",
                         rel: "noopener noreferrer",
                         title:
-                          "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
+                          "Open the member site's search for \u201c" +
+                          plainTitle +
+                          "\u201d - the same title with ! ? : and similar dropped, which site searches often miss",
                       },
-                      link.name + " \u2197"
+                      plainSearchLabel
                     )
-                  );
-                })
-              )
-            : null,
-          !suggested && !searchUrl
-            ? h(
-                "div",
-                { className: "sm-repair-alt" },
-                "Tip: set the account's \"Member search URL\" (e.g. ",
-                h("code", null, "https://site-ma.brazzers.com/searchvideos?q={query}"),
-                ") to get a member-site search link for cases like this."
-              )
-            : null,
+                  )
+                : null,
+              performerSearches.length
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "Search the member site for a performer: ",
+                    performerSearches.map(function (link, index) {
+                      return h(
+                        "span",
+                        { key: link.key },
+                        index ? " \u00b7 " : "",
+                        h(
+                          "a",
+                          {
+                            href: link.url,
+                            target: "_blank",
+                            rel: "noopener noreferrer",
+                            title:
+                              "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
+                          },
+                          link.name + " \u2197"
+                        )
+                      );
+                    })
+                  )
+                : null,
+              !suggested && !searchUrl
+                ? h(
+                    "div",
+                    { className: "sm-repair-alt" },
+                    "Tip: set the account's \"Member search URL\" (e.g. ",
+                    h("code", null, "https://site-ma.brazzers.com/searchvideos?q={query}"),
+                    ") to get a member-site search link for cases like this."
+                  )
+                : null,
+            ),
+            cover
+              ? h(
+                  "a",
+                  {
+                    className: "sm-repair-cover",
+                    href: cover,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "The scene's cover image in Stash - open it full size to compare with the site page",
+                  },
+                  h("img", { src: cover, alt: "Scene cover" })
+                )
+              : null
+          ),
           h(
             "div",
             { className: "sm-repair-hint" },
