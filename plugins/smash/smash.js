@@ -7570,9 +7570,6 @@
         if (studio.group_id) {
           return;
         }
-        if (countOf(studio) <= 0) {
-          return;
-        }
         if (!parentIds[String(studio.id)]) {
           /* No sub-studio rows to nest - render standalone. */
           return;
@@ -7584,6 +7581,10 @@
           .sort(function (a, b) {
             return countOf(b) - countOf(a);
           });
+        if (countOf(studio) <= 0 && children.length === 0) {
+          /* Neither the network nor any of its sub-studios has scenes. */
+          return;
+        }
         claimed[String(studio.id)] = true;
         children.forEach(function (child) {
           claimed[String(child.id)] = true;
