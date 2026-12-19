@@ -123,6 +123,11 @@
     "query SM_SearchTags($term: String!, $per_page: Int!) { findTags(tag_filter: { name: { value: $term, modifier: INCLUDES } }, filter: { per_page: $per_page }) { count tags { id name scene_count } } }"
   );
 
+  /* Blocked-tags browser: the most-used tags, for blocking without typing. */
+  var BROWSE_TAGS_DOC = gql(
+    "query SM_BrowseTags($per_page: Int!) { findTags(filter: { per_page: $per_page, sort: \"scenes_count\", direction: DESC }) { count tags { id name scene_count } } }"
+  );
+
   var CREATE_TAG_DOC = gql(
     "mutation SM_CreateSubscribedTag($input: TagCreateInput!) { tagCreate(input: $input) { id name } }"
   );
@@ -8937,6 +8942,81 @@
     var error = errorState[0];
     var setError = errorState[1];
 
+    /* Browse dropdown: the most-used tags appear under the box while it is
+       focused and empty, so a tag can be picked without typing. */
+    var browseOpenState = useState(false);
+    var browseOpen = browseOpenState[0];
+    var setBrowseOpen = browseOpenState[1];
+    var browseState = useState(null);
+    var browse = browseState[0];
+    var setBrowse = browseState[1];
+
+    function openBrowse() {
+      setBrowseOpen(true);
+      if (browse !== null) {
+        return;
+      }
+      getClient()
+        .query({
+          query: BROWSE_TAGS_DOC,
+          variables: { per_page: 60 },
+          fetchPolicy: "network-only",
+        })
+        .then(function (result) {
+          var tags = (result.data && result.data.findTags && result.data.findTags.tags) || [];
+          setBrowse(tags);
+        })
+        .catch(function (err) {
+          setError(String(err && err.message ? err.message : err));
+        });
+    }
+
+    /* Tags SMASH manages itself are never offered for blocking. */
+    function isPluginTag(name) {
+      var lower = String(name || "").toLowerCase();
+      if (lower.indexOf("sub: ") === 0) {
+        return true;
+      }
+      return [
+        settingsTagName(settings),
+        settingsMissingTagName(settings),
+        settingsLockedTagName(settings),
+        settingsOffsiteTagName(settings),
+        settingsNoLinkTagName(settings),
+        settingsBlockedTagName(settings),
+      ].some(function (managed) {
+        return String(managed || "").toLowerCase() === lower;
+      });
+    }
+
+    function tagRow(tag, keyPrefix) {
+      return h(
+        "div",
+        { className: "sm-search-result", key: keyPrefix + (tag.id != null ? tag.id : tag.name) },
+        h(
+          "div",
+          { className: "sm-search-result-meta" },
+          h("span", { className: "sm-result-name" }, tag.name),
+          " \u00b7 " + (tag.scene_count || 0) + " scene(s)"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            onClick: function () {
+              addTag(tag.id, tag.name);
+            },
+          },
+          "Block"
+        )
+      );
+    }
+
+    function preventFocusLoss(event) {
+      event.preventDefault();
+    }
+
     /* Debounced search over the local tags. */
     useEffect(function () {
       var query = term.trim();
@@ -9031,34 +9111,14 @@
     var cleanTerm = term.trim();
     if (results) {
       results.forEach(function (tag) {
-        rows.push(
-          h(
-            "div",
-            { className: "sm-search-result", key: "tag-" + (tag.id != null ? tag.id : tag.name) },
-            h(
-              "div",
-              { className: "sm-search-result-meta" },
-              h("span", { className: "sm-result-name" }, tag.name),
-              " \u00b7 " + (tag.scene_count || 0) + " scene(s)"
-            ),
-            h(
-              Button,
-              {
-                variant: "secondary",
-                size: "sm",
-                onClick: function () {
-                  addTag(tag.id, tag.name);
-                },
-              },
-              "Block"
-            )
-          )
-        );
+        if (!isPluginTag(tag.name)) {
+          rows.push(tagRow(tag, "tag-"));
+        }
       });
       var exact = results.some(function (tag) {
         return String(tag.name || "").toLowerCase() === cleanTerm.toLowerCase();
       });
-      if (cleanTerm && !exact && !blockedNames[cleanTerm.toLowerCase()]) {
+      if (cleanTerm && !exact && !blockedNames[cleanTerm.toLowerCase()] && !isPluginTag(cleanTerm)) {
         rows.push(
           h(
             "div",
@@ -9090,6 +9150,23 @@
       }
     }
 
+    /* Browse rows: the most-used tags while the box is focused and empty. */
+    var browseRows = [];
+    if (browseOpen && !cleanTerm && browse) {
+      browse
+        .filter(function (tag) {
+          return (
+            !isPluginTag(tag.name) &&
+            !blockedNames[String(tag.name || "").toLowerCase()] &&
+            (tag.scene_count || 0) > 0
+          );
+        })
+        .slice(0, 30)
+        .forEach(function (tag) {
+          browseRows.push(tagRow(tag, "browse-"));
+        });
+    }
+
     return h(
       "div",
       { className: "sm-blocked-selector" },
@@ -9102,8 +9179,19 @@
           style: { maxWidth: "22rem" },
           placeholder: "Search your tags to block\u2026",
           value: term,
+          onFocus: function () {
+            if (!term.trim()) {
+              openBrowse();
+            }
+          },
+          onBlur: function () {
+            setBrowseOpen(false);
+          },
           onChange: function (event) {
             setTerm(event.target.value);
+            if (!event.target.value.trim()) {
+              openBrowse();
+            }
           },
         }),
         h(
@@ -9125,7 +9213,29 @@
         )
       ),
       error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
-      rows.length ? h("div", { className: "sm-search-results" }, rows) : null,
+      rows.length
+        ? h(
+            "div",
+            { className: "sm-search-results", onMouseDown: preventFocusLoss },
+            rows
+          )
+        : null,
+      browseRows.length
+        ? h(
+            Fragment,
+            null,
+            h(
+              "div",
+              { className: "sm-small sm-muted sm-blocked-browse-hint" },
+              "Most-used tags - type above to search"
+            ),
+            h(
+              "div",
+              { className: "sm-search-results", onMouseDown: preventFocusLoss },
+              browseRows
+            )
+          )
+        : null,
       open
         ? h(
             "div",

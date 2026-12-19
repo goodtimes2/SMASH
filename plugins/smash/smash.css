@@ -746,6 +746,10 @@
   margin-top: 0.6rem;
 }
 
+.sm-blocked-browse-hint {
+  margin-top: 0.6rem;
+}
+
 .sm-chip-blocked {
   color: #ff9fb0;
   border-color: rgba(255, 159, 176, 0.5);

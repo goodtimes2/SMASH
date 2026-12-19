@@ -409,11 +409,12 @@ coverage per account and studio and stores the summary for the page:
 ### Blocked tags
 
 The blocked-tags row sits in **Setup & sync**, right above *Show advanced
-settings*: its search box blocks a tag on the spot (each result shows its
-scene count, and the term stays put so a run of tags can be blocked with one
-click each), while the **Blocked tags** button next to it unfolds the picked
-tags as chips with an × to remove them, plus how the cleanup works and a
-**Clean up now** button that runs the tag task (the open state sticks per
+settings*: its search box blocks a tag on the spot - click the empty box and
+your most-used tags drop down to pick from, or type to search (each result
+shows its scene count, and the term stays put so a run of tags can be blocked
+with one click each). The **Blocked tags** button next to it unfolds the
+picked tags as chips with an × to remove them, plus how the cleanup works and
+a **Clean up now** button that runs the tag task (the open state sticks per
 browser; the button shows the count while folded). Matching is by name,
 case-insensitively, and applies across all accounts.
 
