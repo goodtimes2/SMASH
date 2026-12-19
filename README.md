@@ -450,10 +450,11 @@ route to:
   opened with **verify** can be compared against the scene before saving.
   The box
   also carries an **Open the next scene after
-  saving or Link not present** checkbox (off by default, remembered in the
-  browser): with it on, saving a link or marking it **Link not present**
+  saving or Link not present** checkbox (on by default, remembered in the
+  browser): saving a link or marking it **Link not present**
   closes the box and opens the next scene's repair box in its place, so a
-  sub-site can be worked through one scene at a time.
+  sub-site can be worked through one scene at a time. Untick it to stay
+  on the scene after a save.
   Saving writes the URL back to the
   scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops

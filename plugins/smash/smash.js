@@ -5143,7 +5143,9 @@
       return readUiPref("repairQueue", {});
     });
     var repairQueue = repairQueueState[0] || {};
-    var queueNext = !!repairQueue.on;
+    /* On by default - saving just walks down the list; the box's untick is
+       remembered. */
+    var queueNext = repairQueue.on !== false;
     var setRepairQueue = repairQueueState[1];
     var collapsedGroupsState = useState(function () {
       return readUiPref("linkCollapsed", {});
