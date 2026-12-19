@@ -1,0 +1,93 @@
+name: Cut release
+
+# Stamps a date-based version on dev and opens the dev -> main release PR.
+# Run it from the Actions tab (Run workflow) - or locally with
+# scripts/cut-release.sh, which does the same from your machine.
+#
+# Merging the PR is the release: the release workflow tags v<version>,
+# publishes the GitHub release with generated notes, and the Pages channels
+# are rebuilt (main by the merge; dev picks the stamp up on its next push -
+# the stamp only touches the version line, so nothing functional lags).
+#
+# Note: workflow_dispatch buttons only appear for workflows on the default
+# branch, so this becomes clickable once it has been released to main.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        ref: dev
+        fetch-depth: '0'
+
+    - name: Compute the version and stamp dev
+      id: version
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        git fetch --tags origin
+
+        if [ -n "$(gh pr list --base main --head dev --state open --json number --jq '.[0].number')" ]; then
+          echo "A release PR from dev is already open - nothing to do"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        current=$(grep -m1 '^version:' plugins/smash/smash.yml | sed 's/^version:[[:space:]]*//' | tr -d '\r')
+        base=$(date -u +%y.%m.%d)
+        same_day=$(git tag -l "v$base" "v$base.*" | wc -l | tr -d ' ')
+        if [ "$same_day" -eq 0 ]; then
+          new="$base"
+        else
+          new="$base.$((same_day + 1))"
+        fi
+
+        last_tag=$(git describe --tags --abbrev=0)
+        summary=$(git log --oneline --no-decorate "$last_tag"..HEAD)
+        if [ -z "$summary" ]; then
+          echo "Nothing to release - no commits since $last_tag"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        echo "Releasing $current -> $new"
+        sed -i "s/^version: .*/version: $new/" plugins/smash/smash.yml
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        git add plugins/smash/smash.yml
+        git commit -m "v$new" -m "$summary"
+        git push origin HEAD:dev
+
+        {
+          echo "skip=false"
+          echo "version=$new"
+          echo "summary<<EOF"
+          printf '%s\n' "$summary"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Open the release pull request
+      if: steps.version.outputs.skip != 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh pr create \
+          --base main \
+          --head dev \
+          --title "Release ${{ steps.version.outputs.version }}" \
+          --body "Merging this releases **v${{ steps.version.outputs.version }}**: CI tags it, publishes the release with generated notes, and rebuilds the Pages channels.
+
+        ${{ steps.version.outputs.summary }}"

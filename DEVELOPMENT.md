@@ -27,8 +27,14 @@ The short version:
 
 ## Cutting a release (every few days)
 
-`scripts/cut-release.sh` stamps the version on `dev` and pushes; it then
-opens a **dev -> main pull request** (or prints the compare link to click).
+Two equivalent ways to start one:
+
+- **Actions tab:** run the **Cut release** workflow (on `dev`). It stamps
+  the version on `dev`, pushes it and opens the dev -> main pull request.
+  (Workflow buttons only appear for workflows on the default branch, so it
+  becomes clickable once the next release has carried it to main.)
+- **Locally:** `scripts/cut-release.sh` does the same from your machine.
+
 Merging the PR is the release: CI sees the new version on main and
 
 - tags `v<version>` and creates the GitHub release with **generated notes** -
