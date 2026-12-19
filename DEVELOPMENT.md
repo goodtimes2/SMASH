@@ -93,8 +93,9 @@ git worktree add ../smash-main main
   root, git-ignored) before cutting - `scripts/cut-release.sh` carries it
   into the version commit and CI uses it as the GitHub release notes.
   Without it the commit subjects since the last release are listed, so
-  keep those user-facing (`covers: ...`, `logins: ...`). Keep the concrete
-  names in the TL;DR - studios, networks, tags, features - instead of
-  generic phrasing.
+  keep those user-facing (`covers: ...`, `logins: ...`). Keep the TL;DR
+  generic - no personal studio/subscription names or member hosts; the
+  notes ship to everyone (SMASH is a generic tool), so describe what
+  changed, not whose subscriptions it was tested with.
 - `assets/mockups` and `assets/screenshots` are not tracked in git (working
   material).
