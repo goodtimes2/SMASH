@@ -732,7 +732,16 @@
   background: rgba(255, 118, 118, 0.12);
 }
 
-/* Blocked tags panel: the picked tags as removable chips. */
+/* Blocked tags row in Setup & sync: the search box blocks on the spot, the
+   "Blocked tags" button next to it unfolds the picked tags as chips. */
+.sm-blocked-selector {
+  margin-bottom: 0.75rem;
+}
+
+.sm-blocked-details {
+  margin-top: 0.6rem;
+}
+
 .sm-chip-blocked {
   color: #ff9fb0;
   border-color: rgba(255, 159, 176, 0.5);

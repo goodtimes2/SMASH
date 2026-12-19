@@ -408,12 +408,13 @@ coverage per account and studio and stores the summary for the page:
 
 ### Blocked tags
 
-The blocked-tags selector folds out of **Setup & sync**: press **Blocked tags**
-(the button next to *Show advanced settings*; the open state sticks per
-browser) to unfold a search box over your tags - each result shows its scene
-count, pick the ones you want gone. Every pick is a chip with an × to remove
-it again, and the folded button shows how many are blocked. Matching is by
-name, case-insensitively, and applies across all accounts.
+The blocked-tags row sits in **Setup & sync**, right above *Show advanced
+settings*: its search box blocks a tag on the spot (each result shows its
+scene count, and the term stays put so a run of tags can be blocked with one
+click each), while the **Blocked tags** button next to it unfolds the picked
+tags as chips with an × to remove them, plus how the cleanup works (the open
+state sticks per browser; the button shows the count while folded). Matching
+is by name, case-insensitively, and applies across all accounts.
 
 * **Nothing new appears.** The sync skips a StashDB scene carrying one of the
   tags - it is never imported or updated, on incremental and full walks alike
