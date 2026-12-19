@@ -25,6 +25,10 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
   e-mail to ask the studio for it back.
+- **Blocked tags.**
+  A tag selector for content you do not want to see: scenes carrying a
+  blocked tag are skipped on import, and fileless ones already imported are
+  deleted on the next tag run (downloaded scenes keep a `Blocked` tag).
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
@@ -139,10 +143,11 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
-Four more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
-`No link tag`), the server-side `Export directory` and the
+Five more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
+`No link tag`, `Blocked tag name`), the server-side `Export directory` and the
 `Fetch covers after each sync` switch live in the same settings list - see
-[Expiry, coverage & prospects](#6-expiry-coverage--prospects) and
+[Expiry, coverage & prospects](#6-expiry-coverage--prospects),
+[Blocked tags](#blocked-tags) and
 [Covers](#covers).
 
 ## 4. Run the sync
@@ -158,8 +163,9 @@ Either click **Sync now** on the plugin page, or go to
 * **Fetch covers** downloads the cover images for imported scenes that are
   missing one - rate-limited, resumable, and queued automatically after every
   sync (see [Covers](#covers)).
-* **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
-  import).
+* **Apply subscription tags** only reconciles the `Subscribed` tag and runs
+  the blocked-tags cleanup (fileless matches deleted, kept ones tagged) - no
+  StashDB import.
 * Task logs are available under **Settings → Tasks → Logs**.
 
 Manual run (same code path, CLI flags) - for a bare-metal install:
@@ -329,6 +335,8 @@ identify by URL* or assign the file; the plugin will detect
 * Use the `Off-site link` and `No link` tags to find scenes whose watch
   link leaves the studio's own sites (or has no usable link) - see
   [Expiry, coverage & prospects](#6-expiry-coverage--prospects).
+* Use the `Blocked` tag to review scenes kept because they have a local file
+  while their tags are blocked - see [Blocked tags](#blocked-tags).
 
 ---
 
@@ -397,6 +405,32 @@ coverage per account and studio and stores the summary for the page:
   Stash config.)
 * The scenes toolbar has a **Missing downloads** toggle backed by the
   `Missing` tag, which the tag task reconciles.
+
+### Blocked tags
+
+The **Blocked tags** panel on the SMASH page is a selector for content you do
+not want to see: search your tags by name (each result shows its scene count)
+and block the ones you want gone - every pick becomes a chip with an × to
+remove it again. Matching is by name, case-insensitively, and applies across
+all accounts.
+
+* **Nothing new appears.** The sync skips a StashDB scene carrying one of the
+  tags - it is never imported or updated, on incremental and full walks alike
+  (a tag picked before any local scene carries it works too: block it by
+  name).
+* **What is already imported gets cleaned up later** - on the next sync or
+  **Apply Subscription Tags** run, whichever comes first:
+  * a fileless scene carrying a blocked tag is **deleted**;
+  * a scene with a local file is never deleted (downloaded is yours) - it
+    loses the `Subscribed` / `Sub: <account>` tags and keeps the configurable
+    `Blocked` tag instead.
+* The deletion sticks: a deleted scene is skipped by the import check even if
+  a full sync walks past it again on StashDB.
+* **Clean up now** queues the tag task straight away; the panel then shows
+  the last cleanup's result (`N deleted`, `N kept (local file)`, marker
+  removals).
+* Unblocking stops future blocking; anything left with the `Blocked` marker
+  drops it on the next tag run (its regular tags are untouched).
 
 ### Broken or missing links
 
@@ -585,6 +619,11 @@ plugins/smash/
   follows the account expiry state, and a local-studio → account map
   (`studio_map` setting) is stored so the UI can derive expired treatments
   live.
+* Blocked tags work in both places: the sync skips StashDB scenes whose tag
+  names match the `blocked_tags` list, and the tag reconcile deletes matching
+  fileless scenes (`sceneDestroy`) or, for scenes with a local file, drops
+  the subscription tags and applies the `Blocked` name instead. The result is
+  stored in the `blocked_report` setting for the page's panel.
 * The link check compares each scene's URLs against the studio's own domains
   (local studio URLs plus parent studios) and the configured rewrite/member
   hosts. `Off-site link` and `No link` follow the same reconcile lifecycle
@@ -604,9 +643,9 @@ plugins/smash/
 
 | Task | Mode | Description |
 | --- | --- | --- |
-| Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags (queues the covers pass at the end) |
+| Sync Subscriptions (StashDB) | `sync` | Import/update scenes (blocked-tag scenes skipped) + reconcile tags and the blocked-tags cleanup (queues the covers pass at the end) |
 | Fetch Cover Images | `covers` | Download covers for imported scenes missing one (rate-limited, resumable; queued automatically after each sync) |
-| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`), no StashDB import |
+| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |

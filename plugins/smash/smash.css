@@ -732,6 +732,33 @@
   background: rgba(255, 118, 118, 0.12);
 }
 
+/* Blocked tags panel: the picked tags as removable chips. */
+.sm-chip-blocked {
+  color: #ff9fb0;
+  border-color: rgba(255, 159, 176, 0.5);
+  background: rgba(255, 159, 176, 0.12);
+}
+
+.sm-blocked-chips {
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.sm-chip-x {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0 0.1rem;
+  opacity: 0.75;
+}
+
+.sm-chip-x:hover {
+  opacity: 1;
+}
+
 .sm-renew {
   margin-top: 0.6rem;
 }

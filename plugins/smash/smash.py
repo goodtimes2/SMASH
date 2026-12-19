@@ -244,6 +244,40 @@ def parse_url_rewrites(raw: Any) -> List[Dict[str, Any]]:
     ]
 
 
+def parse_blocked_tags(raw: Any) -> List[Dict[str, str]]:
+    """Parse the `blocked_tags` plugin setting (JSON string or list).
+
+    Entries are ``{"id": ..., "name": ...}`` dicts as written by the
+    "Blocked tags" panel, or plain strings (name only). The sync matches
+    StashDB scene tags by name; the tag reconcile resolves the names to
+    local tags for the cleanup. Names are deduplicated case-insensitively.
+    """
+    if isinstance(raw, str) and raw.strip():
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            log_warning("blocked_tags is not valid JSON; ignoring it")
+            return []
+    if not isinstance(raw, list):
+        return []
+    blocked: List[Dict[str, str]] = []
+    seen: Set[str] = set()
+    for entry in raw:
+        if isinstance(entry, str):
+            entry_id = ""
+            name = entry.strip()
+        elif isinstance(entry, dict):
+            entry_id = str(entry.get("id") or "").strip()
+            name = str(entry.get("name") or "").strip()
+        else:
+            continue
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        blocked.append({"id": entry_id, "name": name})
+    return blocked
+
+
 def rank_scene_urls(
     urls: Sequence[str],
     studio_urls: Sequence[str],
@@ -879,6 +913,12 @@ mutation SM_SceneUpdate($input: SceneUpdateInput!) {
     id
     title
   }
+}
+"""
+
+M_SCENE_DESTROY = """
+mutation SM_SceneDestroy($id: ID!) {
+  sceneDestroy(input: { id: $id })
 }
 """
 
@@ -1594,6 +1634,10 @@ class StashClient(GraphQLClient):
         scene = data.get("findScene")
         return scene if isinstance(scene, dict) else None
 
+    def destroy_scene(self, scene_id: str) -> None:
+        """Delete a scene (used by the blocked-tags cleanup - fileless only)."""
+        self.gql(M_SCENE_DESTROY, {"id": str(scene_id)})
+
     def find_scenes_by_ids(self, scene_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
         """Scenes by id with title/date/performers/urls (outreach export)."""
         found: Dict[str, Dict[str, Any]] = {}
@@ -2151,6 +2195,8 @@ class SyncOptions:
     locked_tag_name: str = "Locked"
     offsite_tag_name: str = "Off-site link"
     nolink_tag_name: str = "No link"
+    blocked_tag_name: str = "Blocked"
+    blocked_tags: List[Dict[str, str]] = field(default_factory=list)
     export_path: str = ""
     tag_enabled: bool = True
     auto_covers: bool = True  # chain the "Fetch Cover Images" task after a sync
@@ -2235,6 +2281,15 @@ class SyncOptions:
             or "No link"
         )
         options.nolink_tag_name = str(nolink_name).strip() or "No link"
+
+        blocked_name = (
+            cli.blocked_tag_name
+            or task_args.get("blocked_tag_name")
+            or settings.get("blocked_tag_name")
+            or "Blocked"
+        )
+        options.blocked_tag_name = str(blocked_name).strip() or "Blocked"
+        options.blocked_tags = parse_blocked_tags(settings.get("blocked_tags"))
 
         options.export_path = str(cli.export_path or settings.get("export_path") or "").strip()
 
@@ -2553,6 +2608,15 @@ class SyncEngine:
         self._active_studio_url_overrides: Dict[str, str] = {}
         self._active_covered_box_ids: Set[str] = set()
 
+        # Blocked tags, matched by name against StashDB scene tags at import
+        # (case-insensitive). The cleanup of already-imported scenes happens
+        # in reconcile_tags.
+        self.blocked_tag_names: Set[str] = {
+            str(entry.get("name") or "").strip().casefold()
+            for entry in self.options.blocked_tags
+            if str(entry.get("name") or "").strip()
+        }
+
         # Incremental sync state: per-target StashDB watermarks + the last
         # saved report (used to seed watermarks after an upgrade).
         self.watermarks: Dict[str, str] = dict(watermarks or {})
@@ -2565,6 +2629,10 @@ class SyncEngine:
             "updated": 0,
             "unchanged": 0,
             "skipped": 0,
+            "blocked_scenes": 0,
+            "blocked_deleted": 0,
+            "blocked_kept": 0,
+            "blocked_untagged": 0,
             "errors": 0,
             "studios_created": 0,
             "performers_created": 0,
@@ -3140,6 +3208,7 @@ class SyncEngine:
             "created": 0,
             "updated": 0,
             "unchanged": 0,
+            "blocked": 0,
             "errors": 0,
         }
 
@@ -3203,6 +3272,15 @@ class SyncEngine:
         for index, scene in enumerate(scenes, start=1):
             if excluded_box_ids and set(self._box_studio_chain_ids(scene.get("studio"))) & excluded_box_ids:
                 self.stats["skipped"] += 1
+                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+                continue
+            if self.blocked_tag_names and any(
+                str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
+                for tag in scene.get("tags") or []
+            ):
+                report["blocked"] += 1
+                self.stats["blocked_scenes"] += 1
+                log_debug(f"Scene {scene['id']} skipped: carries a blocked tag")
                 log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
                 continue
             try:
@@ -3277,12 +3355,36 @@ class SyncEngine:
             "offsite_untagged": 0,
             "nolink_tagged": 0,
             "nolink_untagged": 0,
+            "blocked_deleted": 0,
+            "blocked_kept": 0,
+            "blocked_untagged": 0,
         }
 
         subscribed_tag = self.stash.ensure_tag(self.options.subscribed_tag_name)
         if not subscribed_tag:
             raise ApiError(f"Could not create/find the '{self.options.subscribed_tag_name}' tag.")
         subscribed_tag_id = str(subscribed_tag["id"])
+
+        # Blocked tags: scenes carrying one are skipped by the sync and
+        # cleaned up here. The names are resolved to local tags up front
+        # (they need not exist yet - the sync matches StashDB tags by name);
+        # pass 1 records the matches, the cleanup runs after the
+        # per-account passes. `blocked_scenes` maps scene id -> has a local
+        # file (fileless scenes are deleted, kept ones get the marker tag).
+        blocked_local_ids: Set[str] = set()
+        for entry in self.options.blocked_tags:
+            tag = self.stash.find_tag_by_name(str(entry.get("name") or ""))
+            if tag:
+                blocked_local_ids.add(str(tag["id"]))
+        if self.options.blocked_tags and not blocked_local_ids:
+            log_warning(
+                "Blocked tags: none of the configured tag name(s) exist locally yet; "
+                "nothing to clean up (new scenes are still skipped by name)"
+            )
+        blocked_tag_id: Optional[str] = None
+        blocked_tag = self.stash.find_tag_by_name(self.options.blocked_tag_name)
+        blocked_tag_id = str(blocked_tag["id"]) if blocked_tag else None
+        blocked_scenes: Dict[str, bool] = {}
 
         # Resolve the local studio id sets.
         allowed_all: Set[str] = set()
@@ -3373,7 +3475,10 @@ class SyncEngine:
         for scene in pages(filter_add):
             scene_id = str(scene["id"])
             tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
-            if subscribed_tag_id not in tag_ids:
+            if blocked_local_ids and (blocked_local_ids & tag_ids):
+                # Queued for the blocked cleanup below; never (re-)tag it.
+                blocked_scenes[scene_id] = bool(scene.get("files"))
+            if subscribed_tag_id not in tag_ids and scene_id not in blocked_scenes:
                 to_add.append(scene_id)
             if missing_tag_id:
                 has_files = bool(scene.get("files"))
@@ -3433,6 +3538,7 @@ class SyncEngine:
                 studio_id = str((scene.get("studio") or {}).get("id") or "")
                 if studio_id not in allowed_all:
                     missing_remove.add(str(scene["id"]))
+            missing_add -= set(blocked_scenes)
             missing_remove -= missing_add
             if missing_add:
                 if not self.options.dry_run:
@@ -3467,6 +3573,7 @@ class SyncEngine:
                 )
                 if state != LINK_STATE_UNKNOWN and state not in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL):
                     offsite_remove.add(scene_id)
+            offsite_add -= set(blocked_scenes)
             offsite_remove -= offsite_add
             if offsite_add:
                 if not self.options.dry_run:
@@ -3500,6 +3607,7 @@ class SyncEngine:
                 )
                 if state != LINK_STATE_NO_LINK:
                     nolink_remove.add(scene_id)
+            nolink_add -= set(blocked_scenes)
             nolink_remove -= nolink_add
             if nolink_add:
                 if not self.options.dry_run:
@@ -3525,9 +3633,12 @@ class SyncEngine:
                 }
                 account_add: List[str] = []
                 for scene in pages(filter_account):
+                    scene_id = str(scene["id"])
+                    if scene_id in blocked_scenes:
+                        continue
                     tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
                     if account_tag_id not in tag_ids:
-                        account_add.append(str(scene["id"]))
+                        account_add.append(scene_id)
                 if account_add and not self.options.dry_run:
                     self.stash.bulk_scene_tags(account_add, account_tag_id, "ADD")
                 log_info(f"'Sub: {account_name}' tag: +{len(account_add)} scene(s)")
@@ -3640,6 +3751,91 @@ class SyncEngine:
                     f"'{self.options.locked_tag_name}' tag: "
                     f"+{report['locked_tagged']}/-{report['locked_untagged']} scene(s)"
                 )
+
+        # 6) Blocked tags: scenes carrying one never show up - the sync skips
+        #    StashDB scenes by name at import, and the ones imported earlier
+        #    are cleaned up here. Fileless scenes are deleted; a scene with a
+        #    local file stays (downloaded is yours) - it loses the
+        #    subscription tags and keeps the "Blocked" marker instead.
+        if blocked_scenes:
+            deleted = 0
+            kept: List[str] = []
+            for scene_id, has_files in blocked_scenes.items():
+                if has_files:
+                    kept.append(scene_id)
+                    continue
+                if self.options.dry_run:
+                    deleted += 1
+                    continue
+                try:
+                    self.stash.destroy_scene(scene_id)
+                    deleted += 1
+                except ApiError as exc:
+                    log_warning(f"Could not delete blocked scene {scene_id}: {exc}")
+                    self.stats["errors"] += 1
+                    kept.append(scene_id)
+            if kept and not self.options.dry_run:
+                keep_ids = sorted(kept)
+                self.stash.bulk_scene_tags(keep_ids, subscribed_tag_id, "REMOVE")
+                for account in per_account.values():
+                    account_tag_id = account.get("tag_id")
+                    if account_tag_id:
+                        self.stash.bulk_scene_tags(keep_ids, account_tag_id, "REMOVE")
+                if blocked_tag_id is None:
+                    created = self.stash.ensure_tag(self.options.blocked_tag_name)
+                    blocked_tag_id = str(created["id"]) if created else None
+                    if blocked_tag_id is None:
+                        log_warning(
+                            f"Could not create/find the '{self.options.blocked_tag_name}' tag; "
+                            "the kept scenes will not be marked"
+                        )
+                if blocked_tag_id:
+                    self.stash.bulk_scene_tags(keep_ids, blocked_tag_id, "ADD")
+            report["blocked_deleted"] = deleted
+            report["blocked_kept"] = len(kept)
+            self.stats["blocked_deleted"] += deleted
+            self.stats["blocked_kept"] += len(kept)
+            log_info(
+                f"Blocked tags: {deleted} scene(s) deleted, {len(kept)} kept (local file)"
+            )
+
+        # 6b) Marker lifecycle: a scene that no longer carries a blocked tag
+        #     (or whose tag left the list) drops the "Blocked" tag again.
+        if blocked_tag_id:
+            blocked_remove: List[str] = []
+            for scene in pages({"tags": {"value": [blocked_tag_id], "modifier": "INCLUDES", "depth": 0}}):
+                scene_id = str(scene["id"])
+                if scene_id in blocked_scenes:
+                    continue
+                tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
+                if not (blocked_local_ids & tag_ids):
+                    blocked_remove.append(scene_id)
+            if blocked_remove:
+                if not self.options.dry_run:
+                    self.stash.bulk_scene_tags(blocked_remove, blocked_tag_id, "REMOVE")
+                report["blocked_untagged"] = len(blocked_remove)
+                self.stats["blocked_untagged"] += len(blocked_remove)
+                log_info(
+                    f"'{self.options.blocked_tag_name}' tag: -{report['blocked_untagged']} scene(s)"
+                )
+
+        # Store the cleanup result for the page's "Blocked tags" panel.
+        if self.options.blocked_tags and not self.options.dry_run:
+            try:
+                self.stash.save_plugin_setting(
+                    "blocked_report",
+                    json.dumps(
+                        {
+                            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "deleted": report["blocked_deleted"],
+                            "kept": report["blocked_kept"],
+                            "marker_removed": report["blocked_untagged"],
+                            "tags": [entry["name"] for entry in self.options.blocked_tags],
+                        }
+                    ),
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the blocked tags report: {exc}")
 
         return report
 
@@ -4990,6 +5186,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "Defaults to the plugin setting.")
     parser.add_argument("--nolink-tag-name", dest="nolink_tag_name", default=None,
                         help="Name of the 'No link' (no usable stream link) tag. Defaults to the plugin setting.")
+    parser.add_argument("--blocked-tag-name", dest="blocked_tag_name", default=None,
+                        help="Name of the 'Blocked' (kept blocked scenes) tag. Defaults to the plugin setting.")
     parser.add_argument("--export-path", dest="export_path", default=None,
                         help="Directory for smash_missing.{json,csv,txt} and smash_known_missing_links.{json,csv,txt}. Defaults to the plugin setting.")
     parser.add_argument("--stash-url", dest="stash_url", default=None,
@@ -5136,6 +5334,19 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 f"+{tag_report['tagged_scenes']}/-{tag_report['untagged_scenes']} scene(s), "
                 f"+{tag_report['tagged_studios']}/-{tag_report['untagged_studios']} studio(s)."
             )
+        if stats.get("blocked_scenes"):
+            lines.append(
+                f"{prefix}Blocked tags: {stats['blocked_scenes']} scene(s) skipped at import."
+            )
+        blocked_parts = []
+        if stats.get("blocked_deleted"):
+            blocked_parts.append(f"{stats['blocked_deleted']} scene(s) deleted")
+        if stats.get("blocked_kept"):
+            blocked_parts.append(f"{stats['blocked_kept']} kept (local file)")
+        if stats.get("blocked_untagged"):
+            blocked_parts.append(f"{stats['blocked_untagged']} marker tag(s) removed")
+        if blocked_parts:
+            lines.append(f"{prefix}Blocked cleanup: " + ", ".join(blocked_parts) + ".")
         if stats.get("covers_missing"):
             lines.append(
                 f"Covers (ran inline): {stats['covers_fetched']} fetched, "
@@ -5149,6 +5360,7 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                     f"  - {target['name']}: {target.get('created', 0)} created, "
                     f"{target.get('updated', 0)} updated, {target.get('unchanged', 0)} unchanged "
                     f"(StashDB has {target.get('box_scene_count', '?')})"
+                    + (f", {target['blocked']} blocked" if target.get("blocked") else "")
                 )
     return "\n".join(lines)
 

@@ -87,6 +87,7 @@
   var DEFAULT_LOCKED_TAG = "Locked";
   var DEFAULT_OFFSITE_TAG = "Off-site link";
   var DEFAULT_NOLINK_TAG = "No link";
+  var DEFAULT_BLOCKED_TAG = "Blocked";
   var LINK_CHECK_TITLE = "Broken or missing links";
   var DEFAULT_REMIND_DAYS = 14;
   var DEFAULT_MAX_SCENES = 0;
@@ -115,6 +116,11 @@
 
   var FIND_TAG_DOC = gql(
     "query SM_FindSubscribedTag($name: String!) { findTags(tag_filter: { name: { value: $name, modifier: EQUALS } }, filter: { per_page: 1 }) { tags { id name } } }"
+  );
+
+  /* Blocked-tags selector: search the local library's tags by name. */
+  var SEARCH_TAGS_DOC = gql(
+    "query SM_SearchTags($term: String!, $per_page: Int!) { findTags(tag_filter: { name: { value: $term, modifier: INCLUDES } }, filter: { per_page: $per_page }) { count tags { id name scene_count } } }"
   );
 
   var CREATE_TAG_DOC = gql(
@@ -324,6 +330,10 @@
     return settingsNamedTag(settings, "nolink_tag_name", DEFAULT_NOLINK_TAG);
   }
 
+  function settingsBlockedTagName(settings) {
+    return settingsNamedTag(settings, "blocked_tag_name", DEFAULT_BLOCKED_TAG);
+  }
+
   /* ------------------------------------------------- expiry / lifecycle -- */
 
   function parseDateOnly(value) {
@@ -503,6 +513,42 @@
       }
     }
     return {};
+  }
+
+  /* Blocked-tags list from the plugin setting: [{id, name}] entries (plain
+     strings are accepted too). Deduplicated case-insensitively, mirroring
+     parse_blocked_tags() in smash.py. */
+  function parseBlockedTags(raw) {
+    var list = raw;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        list = JSON.parse(raw);
+      } catch (e) {
+        return [];
+      }
+    }
+    if (!Array.isArray(list)) {
+      return [];
+    }
+    var seen = {};
+    var out = [];
+    list.forEach(function (entry) {
+      var name = "";
+      var id = "";
+      if (typeof entry === "string") {
+        name = entry.trim();
+      } else if (entry && typeof entry === "object") {
+        name = String(entry.name || "").trim();
+        id = entry.id != null ? String(entry.id) : "";
+      }
+      var key = name.toLowerCase();
+      if (!name || seen[key]) {
+        return;
+      }
+      seen[key] = true;
+      out.push({ id: id, name: name });
+    });
+    return out;
   }
 
   function loadSharedData() {
@@ -2123,6 +2169,7 @@
       { key: "locked_tag_name", label: "Locked tag" },
       { key: "offsite_tag_name", label: "Off-site link tag" },
       { key: "nolink_tag_name", label: "No link tag" },
+      { key: "blocked_tag_name", label: "Blocked tag" },
     ].forEach(function (field) {
       if (String(settings[field.key] || "").trim()) {
         customTagLabels.push(field.label);
@@ -2394,6 +2441,21 @@
             placeholder: DEFAULT_NOLINK_TAG,
             onChange: function (event) {
               onOptionChange({ nolink_tag_name: event.target.value });
+            },
+          })
+        ),
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Blocked tag",
+          h(Form.Control, {
+            type: "text",
+            className: "sm-small",
+            style: { maxWidth: "11rem" },
+            value: settings.blocked_tag_name || "",
+            placeholder: DEFAULT_BLOCKED_TAG,
+            onChange: function (event) {
+              onOptionChange({ blocked_tag_name: event.target.value });
             },
           })
         ),
@@ -8830,6 +8892,264 @@
     );
   }
 
+  /* --------------------------------------------------------- blocked tags -- */
+
+  /* A tag selector for content the user does not want to see. The sync
+     skips StashDB scenes carrying a blocked tag (matched by name) and the
+     tag reconcile cleans up what was imported earlier: fileless scenes are
+     deleted, scenes with a local file keep the "Blocked" marker. */
+  function BlockedTagsPanel(props) {
+    var settings = props.settings || {};
+    var Toast = api.hooks.useToast();
+    var onOptionChange = props.onOptionChange;
+    var onCleanup = props.onCleanup;
+    var blockedTagName = settingsBlockedTagName(settings);
+    var blocked = parseBlockedTags(settings.blocked_tags);
+    var blockedNames = {};
+    blocked.forEach(function (entry) {
+      blockedNames[entry.name.toLowerCase()] = true;
+    });
+
+    var termState = useState("");
+    var term = termState[0];
+    var setTerm = termState[1];
+    var resultsState = useState(null);
+    var results = resultsState[0];
+    var setResults = resultsState[1];
+    var errorState = useState(null);
+    var error = errorState[0];
+    var setError = errorState[1];
+
+    /* Debounced search over the local tags. */
+    useEffect(function () {
+      var query = term.trim();
+      if (!query) {
+        setResults(null);
+        setError(null);
+        return;
+      }
+      var cancelled = false;
+      var timer = setTimeout(function () {
+        getClient()
+          .query({
+            query: SEARCH_TAGS_DOC,
+            variables: { term: query, per_page: 20 },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            if (cancelled) {
+              return;
+            }
+            var tags = (result.data && result.data.findTags && result.data.findTags.tags) || [];
+            setResults(
+              tags.filter(function (tag) {
+                return !blockedNames[String(tag.name || "").toLowerCase()];
+              })
+            );
+          })
+          .catch(function (err) {
+            if (!cancelled) {
+              setError(String(err && err.message ? err.message : err));
+            }
+          });
+      }, 250);
+      return function () {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }, [term]);
+
+    function save(next) {
+      onOptionChange({ blocked_tags: JSON.stringify(next) });
+    }
+
+    function addTag(id, name) {
+      var lower = name.toLowerCase();
+      if (blocked.some(function (entry) { return entry.name.toLowerCase() === lower; })) {
+        return;
+      }
+      save(blocked.concat([{ id: id != null ? String(id) : "", name: name }]));
+      setTerm("");
+      setResults(null);
+      Toast.success('Blocked "' + name + '" - the cleanup runs on the next sync or tag task');
+    }
+
+    function removeTag(name) {
+      save(
+        blocked.filter(function (entry) {
+          return entry.name.toLowerCase() !== name.toLowerCase();
+        })
+      );
+    }
+
+    var blockedReport = null;
+    if (typeof settings.blocked_report === "string" && settings.blocked_report.trim()) {
+      try {
+        blockedReport = JSON.parse(settings.blocked_report);
+      } catch (e) {
+        blockedReport = null;
+      }
+    }
+    var reportParts = [];
+    if (blockedReport) {
+      if (blockedReport.deleted) {
+        reportParts.push(blockedReport.deleted + " deleted");
+      }
+      if (blockedReport.kept) {
+        reportParts.push(blockedReport.kept + " kept (local file)");
+      }
+      if (blockedReport.marker_removed) {
+        reportParts.push(blockedReport.marker_removed + " marker(s) removed");
+      }
+    }
+
+    var rows = [];
+    var cleanTerm = term.trim();
+    if (results) {
+      results.forEach(function (tag) {
+        rows.push(
+          h(
+            "div",
+            { className: "sm-search-result", key: "tag-" + (tag.id != null ? tag.id : tag.name) },
+            h(
+              "div",
+              { className: "sm-search-result-meta" },
+              h("span", { className: "sm-result-name" }, tag.name),
+              " \u00b7 " + (tag.scene_count || 0) + " scene(s)"
+            ),
+            h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                onClick: function () {
+                  addTag(tag.id, tag.name);
+                },
+              },
+              "Block"
+            )
+          )
+        );
+      });
+      var exact = results.some(function (tag) {
+        return String(tag.name || "").toLowerCase() === cleanTerm.toLowerCase();
+      });
+      if (cleanTerm && !exact && !blockedNames[cleanTerm.toLowerCase()]) {
+        rows.push(
+          h(
+            "div",
+            { className: "sm-search-result", key: "term" },
+            h(
+              "div",
+              { className: "sm-search-result-meta" },
+              h("span", { className: "sm-result-name" }, cleanTerm),
+              " \u00b7 no local tag (yet) - blocked by name"
+            ),
+            h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                onClick: function () {
+                  addTag("", cleanTerm);
+                },
+              },
+              "Block name"
+            )
+          )
+        );
+      }
+      if (!rows.length) {
+        rows.push(
+          h("div", { className: "sm-small sm-muted", key: "none" }, "No tags match \u201c" + cleanTerm + "\u201d.")
+        );
+      }
+    }
+
+    return h(
+      Panel,
+      {
+        title: "Blocked tags",
+        badge: blocked.length ? blocked.length + " blocked" : null,
+        actions: h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            title:
+              "Run the " +
+              TASK_RECONCILE +
+              " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
+              blockedTagName +
+              "' tag",
+            onClick: onCleanup,
+          },
+          "Clean up now"
+        ),
+      },
+      h(
+        "div",
+        { className: "sm-subtitle sm-small" },
+        "Scenes carrying these tags are skipped on import (matched by name on StashDB). Anything already imported is cleaned " +
+          "up on the next sync or " +
+          TASK_RECONCILE +
+          " run - fileless scenes are deleted, scenes with a local file lose the subscription tags and keep the \u201c" +
+          blockedTagName +
+          "\u201d tag instead."
+      ),
+      h(
+        "div",
+        { className: "sm-row" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "22rem" },
+          placeholder: "Search your tags to block\u2026",
+          value: term,
+          onChange: function (event) {
+            setTerm(event.target.value);
+          },
+        })
+      ),
+      error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
+      rows.length ? h("div", { className: "sm-search-results" }, rows) : null,
+      blocked.length
+        ? h(
+            "div",
+            { className: "sm-row sm-blocked-chips" },
+            blocked.map(function (entry) {
+              return h(
+                "span",
+                { className: "sm-chip sm-chip-blocked", key: entry.name },
+                entry.name,
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-chip-x",
+                    title: "Unblock - the cleanup stops on the next tag task",
+                    onClick: function () {
+                      removeTag(entry.name);
+                    },
+                  },
+                  "\u00d7"
+                )
+              );
+            })
+          )
+        : h("div", { className: "sm-small sm-muted" }, "No blocked tags yet."),
+      reportParts.length
+        ? h(
+            "div",
+            { className: "sm-small sm-muted" },
+            "Last cleanup: " +
+              reportParts.join(", ") +
+              (blockedReport && blockedReport.finished_at ? " \u00b7 " + blockedReport.finished_at : "")
+          )
+        : null
+    );
+  }
+
   /* ------------------------------------------------------------ prospects -- */
 
   function ProspectsPanel(props) {
@@ -9530,6 +9850,17 @@
           },
           onRunExport: function () {
             queueTask(TASK_EXPORT, {});
+          },
+        })
+      );
+
+      content.push(
+        h(BlockedTagsPanel, {
+          key: "blocked",
+          settings: settings,
+          onOptionChange: onOptionChange,
+          onCleanup: function () {
+            queueTask(TASK_RECONCILE, {});
           },
         })
       );
