@@ -9000,8 +9000,15 @@
         return;
       }
       save(blocked.concat([{ id: id != null ? String(id) : "", name: name }]));
-      setTerm("");
-      setResults(null);
+      /* Keep the search term and the other results so a run of tags can be
+         blocked with one click each; only this row leaves the list. */
+      setResults(function (prev) {
+        return prev
+          ? prev.filter(function (tag) {
+              return String(tag.name || "").toLowerCase() !== lower;
+            })
+          : prev;
+      });
       Toast.success('Blocked "' + name + '" - the cleanup runs on the next sync or tag task');
     }
 
