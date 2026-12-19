@@ -412,9 +412,10 @@ The blocked-tags row sits in **Setup & sync**, right above *Show advanced
 settings*: its search box blocks a tag on the spot (each result shows its
 scene count, and the term stays put so a run of tags can be blocked with one
 click each), while the **Blocked tags** button next to it unfolds the picked
-tags as chips with an × to remove them, plus how the cleanup works (the open
-state sticks per browser; the button shows the count while folded). Matching
-is by name, case-insensitively, and applies across all accounts.
+tags as chips with an × to remove them, plus how the cleanup works and a
+**Clean up now** button that runs the tag task (the open state sticks per
+browser; the button shows the count while folded). Matching is by name,
+case-insensitively, and applies across all accounts.
 
 * **Nothing new appears.** The sync skips a StashDB scene carrying one of the
   tags - it is never imported or updated, on incremental and full walks alike

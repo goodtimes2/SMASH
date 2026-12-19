@@ -2335,6 +2335,7 @@
       h(BlockedTagsSelector, {
         settings: settings,
         onOptionChange: onOptionChange,
+        onCleanup: onReconcile,
       }),
       h(
         "div",
@@ -8908,6 +8909,7 @@
     var settings = props.settings || {};
     var Toast = api.hooks.useToast();
     var onOptionChange = props.onOptionChange;
+    var onCleanup = props.onCleanup;
     var blockedTagName = settingsBlockedTagName(settings);
     var blocked = parseBlockedTags(settings.blocked_tags);
     var blockedNames = {};
@@ -9163,15 +9165,35 @@
                   })
                 )
               : h("div", { className: "sm-small sm-muted" }, "No blocked tags yet."),
-            reportParts.length
-              ? h(
-                  "div",
-                  { className: "sm-small sm-muted" },
-                  "Last cleanup: " +
-                    reportParts.join(", ") +
-                    (blockedReport && blockedReport.finished_at ? " \u00b7 " + blockedReport.finished_at : "")
-                )
-              : null
+            h(
+              "div",
+              { className: "sm-row sm-blocked-cleanup" },
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title:
+                    "Run the " +
+                    TASK_RECONCILE +
+                    " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
+                    blockedTagName +
+                    "' tag",
+                  onClick: onCleanup,
+                },
+                "Clean up now"
+              ),
+              reportParts.length
+                ? h(
+                    "span",
+                    { className: "sm-small sm-muted" },
+                    "Last cleanup: " +
+                      reportParts.join(", ") +
+                      (blockedReport && blockedReport.finished_at ? " \u00b7 " + blockedReport.finished_at : "")
+                  )
+                : null
+            )
           )
         : null
     );
