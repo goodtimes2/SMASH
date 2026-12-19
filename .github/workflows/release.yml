@@ -45,15 +45,21 @@ jobs:
           exit 0
         fi
         git fetch --tags origin
-        # Notes from the commit subjects since the previous release; the
-        # version-stamp commit itself is filtered out.
+        # Notes: prefer the version commit's message body (scripts/cut-
+        # release.sh puts a curated release-notes.md, or the commit list,
+        # there); fall back to the commit subjects since the previous
+        # release. The hash prefixes become bullets.
         last_tag=$(git describe --tags --abbrev=0)
+        notes=$(git log -1 --format=%b HEAD | sed -E 's/^[0-9a-f]{7,} /- /')
+        if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+          notes=$(git log --oneline --no-decorate --reverse "$last_tag"..HEAD \
+            | grep -v " $tag$" \
+            | sed -E 's/^[0-9a-f]{7,} /- /' || true)
+        fi
         {
           echo "**What's new in $version**"
           echo
-          git log --oneline --no-decorate --reverse "$last_tag"..HEAD \
-            | grep -v " $tag$" \
-            | sed -E 's/^[0-9a-f]{7,} /- /' || true
+          printf '%s\n' "$notes"
           echo
           echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${last_tag}...${tag}"
         } > notes.md

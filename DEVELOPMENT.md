@@ -37,8 +37,10 @@ Two equivalent ways to start one:
 
 Merging the PR is the release: CI sees the new version on main and
 
-- tags `v<version>` and creates the GitHub release with **generated notes** -
-  that is the summary of every dev change since the last release;
+- tags `v<version>` and creates the GitHub release with the notes from the
+  version commit - a TL;DR feature list written to `release-notes.md` at the
+  repo root before the cut (git-ignored, so an AI session or a human writes
+  it), or the commit subjects since the last release when there is none;
 - republishes the Pages **main** channel (and refreshes **dev**).
 
 Versions are date-based: **`YY.MM.DD`** (e.g. `26.12.19`), with `.2`, `.3`,
@@ -87,7 +89,10 @@ git worktree add ../smash-main main
 
 - Develop on the `dev` branch. Test on the bleeding-edge instance (9998)
   with `scripts/reload-plugins.sh` before calling anything done.
-- Release notes are generated from commit subjects, so keep them
-  user-facing (`covers: ...`, `logins: ...`).
+- Release notes: write a TL;DR feature list to `release-notes.md` (repo
+  root, git-ignored) before cutting - `scripts/cut-release.sh` carries it
+  into the version commit and CI uses it as the GitHub release notes.
+  Without it the commit subjects since the last release are listed, so
+  keep those user-facing (`covers: ...`, `logins: ...`).
 - `assets/mockups` and `assets/screenshots` are not tracked in git (working
   material).

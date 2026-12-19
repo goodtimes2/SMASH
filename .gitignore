@@ -6,5 +6,9 @@ __pycache__/
 assets/mockups/
 assets/screenshots/
 
+# Hand/agent-written release notes for the next cut - rides the version
+# commit's message, see DEVELOPMENT.md
+release-notes.md
+
 # Build output of build_site.sh (published by the GitHub workflow)
 _site/

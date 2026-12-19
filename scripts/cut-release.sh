@@ -44,9 +44,20 @@ echo "Releasing $current -> $new"
 
 last_tag=$(git describe --tags --abbrev=0)
 summary=$(git log --oneline --no-decorate "$last_tag"..HEAD)
+
+# Notes: a release-notes.md at the repo root (ignored by git - an AI session
+# or a human writes the TL;DR feature list there before cutting) becomes the
+# version commit's message, which the release workflow then uses as the
+# GitHub release notes. Without it the commit subjects are listed instead.
+if [ -f release-notes.md ]; then
+  notes=$(cat release-notes.md)
+  echo "Using release-notes.md for the release notes"
+else
+  notes="$summary"
+fi
 echo
-echo "Summary of dev changes since $last_tag:"
-printf '%s\n' "$summary"
+echo "Release notes:"
+printf '%s\n' "$notes"
 echo
 
 if [ "$current" = "$new" ]; then
@@ -54,12 +65,12 @@ if [ "$current" = "$new" ]; then
 else
   sed -i "s/^version: .*/version: $new/" plugins/smash/smash.yml
   git add plugins/smash/smash.yml
-  git commit -m "v$new" -m "$summary"
+  git commit -m "v$new" -m "$notes"
 fi
 git push origin dev
 
 if command -v gh >/dev/null 2>&1; then
-  gh pr create --base main --head dev --title "Release $new" --body "$summary"
+  gh pr create --base main --head dev --title "Release $new" --body "$notes"
 else
   echo
   echo "Open the pull request: https://github.com/goodtimes2/SMASH/compare/main...dev?expand=1"
