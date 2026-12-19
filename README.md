@@ -413,9 +413,10 @@ settings*: its search box blocks a tag on the spot - click the empty box and
 all your tags drop down, most-used first, to pick from (scroll it), or type
 to search (each result shows its scene count, and the term stays put so a run
 of tags can be blocked with one click each). The **Blocked tags** button next
-to it unfolds the picked tags as chips with an × to remove them, plus how the
-cleanup works and a **Clean up now** button that runs the tag task (the open
-state sticks per browser; the button shows the count while folded). Matching
+to it unfolds the picked tags as chips with an × to remove them and how the
+cleanup works; once something is blocked, a **Clean up now** button sits
+right in the row and runs the tag task on the spot (the open state sticks per
+browser; the button shows the count while folded). Matching
 is by name, case-insensitively, and applies across all accounts.
 
 * **Nothing new appears.** The sync skips a StashDB scene carrying one of the

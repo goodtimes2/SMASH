@@ -9210,7 +9210,25 @@
           (open ? "\u25be " : "\u25b8 ") +
             "Blocked tags" +
             (blocked.length ? " (" + blocked.length + " blocked)" : "")
-        )
+        ),
+        blocked.length
+          ? h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                title:
+                  "Run the " +
+                  TASK_RECONCILE +
+                  " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
+                  blockedTagName +
+                  "' tag",
+                onClick: onCleanup,
+              },
+              "Clean up now"
+            )
+          : null
       ),
       error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
       rows.length
@@ -9275,35 +9293,15 @@
                   })
                 )
               : h("div", { className: "sm-small sm-muted" }, "No blocked tags yet."),
-            h(
-              "div",
-              { className: "sm-row sm-blocked-cleanup" },
-              h(
-                Button,
-                {
-                  variant: "secondary",
-                  size: "sm",
-                  className: "sm-small",
-                  title:
-                    "Run the " +
-                    TASK_RECONCILE +
-                    " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
-                    blockedTagName +
-                    "' tag",
-                  onClick: onCleanup,
-                },
-                "Clean up now"
-              ),
-              reportParts.length
-                ? h(
-                    "span",
-                    { className: "sm-small sm-muted" },
-                    "Last cleanup: " +
-                      reportParts.join(", ") +
-                      (blockedReport && blockedReport.finished_at ? " \u00b7 " + blockedReport.finished_at : "")
-                  )
-                : null
-            )
+            reportParts.length
+              ? h(
+                  "div",
+                  { className: "sm-small sm-muted sm-blocked-cleanup" },
+                  "Last cleanup: " +
+                    reportParts.join(", ") +
+                    (blockedReport && blockedReport.finished_at ? " \u00b7 " + blockedReport.finished_at : "")
+                )
+              : null
           )
         : null
     );
