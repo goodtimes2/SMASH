@@ -11,7 +11,9 @@
 #      string only names the release; the suffix keeps every tag unique)
 #   3. pushes main - CI tags v<version>, creates the GitHub release with
 #      generated notes (the summary of every dev change since the last
-#      release) and republishes the Pages channels
+#      release) and republishes the Pages channels; main is then merged
+#      back into dev so both branches - and both channels - carry the same
+#      version stamp
 #   4. instances that install from a channel pick the release up via
 #      Settings -> Plugins -> "Check for updates" (see the note at the end)
 #
@@ -64,6 +66,13 @@ echo
 git add plugins/smash/smash.yml
 git commit -m "v$new" -m "$summary"
 git push origin main
+
+# Sync the release back onto dev: the stamped version and the release
+# commit land there too, so the dev channel keeps building with the same
+# version base (and the release tag is reachable from dev).
+git checkout dev
+git merge --no-edit main
+git push origin dev
 
 # Instances that install SMASH from a channel pick the release up via
 # Settings -> Plugins -> "Check for updates". The 9999 instance currently

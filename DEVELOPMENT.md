@@ -33,7 +33,9 @@ pushes. Versions are date-based: **`YY.MM.DD`** (e.g. `26.12.19`), with
 whether an update is available from the package **date** (the timestamp of
 the last commit touching the plugin), not the version string - so every new
 commit already advances it; the version exists to name the release and its
-tag, and the suffix keeps every tag unique. CI then:
+tag, and the suffix keeps every tag unique. After pushing main, the script
+merges main back into dev, so the stamp lands on both branches and the dev
+channel's builds carry the same version base. CI then:
 
 - tags `v<version>` and creates the GitHub release with **generated notes** -
   that is the summary of every dev change since the last release;
