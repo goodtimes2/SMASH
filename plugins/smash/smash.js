@@ -9076,66 +9076,25 @@
       }
     }
 
-    if (!open) {
-      return h(
-        "div",
-        { className: "sm-section sm-blocked-folded" },
-        h(
-          "div",
-          { className: "sm-row" },
-          h(
-            Button,
-            {
-              variant: "secondary",
-              size: "sm",
-              className: "sm-small",
-              title: "Open the blocked tags selector - scenes with these tags are skipped and cleaned up",
-              onClick: function () {
-                toggleOpen(true);
-              },
-            },
-            "\u25b8 Show blocked tags"
-          ),
-          blocked.length ? h("span", { className: "sm-small sm-muted" }, blocked.length + " blocked") : null
-        )
-      );
-    }
-
     return h(
       Panel,
       {
         title: "Blocked tags",
         badge: blocked.length ? blocked.length + " blocked" : null,
         actions: h(
-          "span",
-          { className: "sm-blocked-actions" },
-          h(
-            Button,
-            {
-              variant: "secondary",
-              size: "sm",
-              title: "Fold the panel back to its bar",
-              onClick: function () {
-                toggleOpen(false);
-              },
-            },
-            "\u25be Hide"
-          ),
-          h(
-            Button,
-            {
-              variant: "secondary",
-              size: "sm",
-              title:
-                "Run the " +
-                TASK_RECONCILE +
-                " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
-                blockedTagName +
-                "' tag",
-              onClick: onCleanup,
-            },
-            "Clean up now"
-          )
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            title:
+              "Run the " +
+              TASK_RECONCILE +
+              " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
+              blockedTagName +
+              "' tag",
+            onClick: onCleanup,
+          },
+          "Clean up now"
         ),
       },
       h(
@@ -9160,34 +9119,51 @@
           onChange: function (event) {
             setTerm(event.target.value);
           },
-        })
+        }),
+        blocked.length
+          ? h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                title: open ? "Hide the blocked tag names" : "Show the blocked tag names",
+                onClick: function () {
+                  toggleOpen(!open);
+                },
+              },
+              open ? "\u25be Hide names" : "\u25b8 Show names"
+            )
+          : null
       ),
       error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
       rows.length ? h("div", { className: "sm-search-results" }, rows) : null,
       blocked.length
-        ? h(
-            "div",
-            { className: "sm-row sm-blocked-chips" },
-            blocked.map(function (entry) {
-              return h(
-                "span",
-                { className: "sm-chip sm-chip-blocked", key: entry.name },
-                entry.name,
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "sm-chip-x",
-                    title: "Unblock - the cleanup stops on the next tag task",
-                    onClick: function () {
-                      removeTag(entry.name);
+        ? open
+          ? h(
+              "div",
+              { className: "sm-row sm-blocked-chips" },
+              blocked.map(function (entry) {
+                return h(
+                  "span",
+                  { className: "sm-chip sm-chip-blocked", key: entry.name },
+                  entry.name,
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "sm-chip-x",
+                      title: "Unblock - the cleanup stops on the next tag task",
+                      onClick: function () {
+                        removeTag(entry.name);
+                      },
                     },
-                  },
-                  "\u00d7"
-                )
-              );
-            })
-          )
+                    "\u00d7"
+                  )
+                );
+              })
+            )
+          : null
         : h("div", { className: "sm-small sm-muted" }, "No blocked tags yet."),
       reportParts.length
         ? h(
@@ -9797,6 +9773,17 @@
         })
       );
 
+      content.push(
+        h(BlockedTagsPanel, {
+          key: "blocked",
+          settings: settings,
+          onOptionChange: onOptionChange,
+          onCleanup: function () {
+            queueTask(TASK_RECONCILE, {});
+          },
+        })
+      );
+
       if (stateMalformed) {
         content.push(
           h(
@@ -9901,17 +9888,6 @@
           },
           onRunExport: function () {
             queueTask(TASK_EXPORT, {});
-          },
-        })
-      );
-
-      content.push(
-        h(BlockedTagsPanel, {
-          key: "blocked",
-          settings: settings,
-          onOptionChange: onOptionChange,
-          onCleanup: function () {
-            queueTask(TASK_RECONCILE, {});
           },
         })
       );
