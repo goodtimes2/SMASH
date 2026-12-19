@@ -2159,6 +2159,13 @@
     var advancedOpen = advancedOpenState[0];
     var setAdvancedOpen = advancedOpenState[1];
 
+    /* The blocked-tags fold-out - a button next to "Show advanced settings"
+       unfolds the tag selector in place (per browser). */
+    var blockedOpenState = useState(readUiPref("blockedTagsOpen", false) === true);
+    var blockedOpen = blockedOpenState[0];
+    var setBlockedOpen = blockedOpenState[1];
+    var blockedCount = parseBlockedTags(settings.blocked_tags).length;
+
     /* Collapsed Advanced hint: what inside is customized / switched off. */
     var advancedHintParts = [];
     var advancedHintDetails = [];
@@ -2348,6 +2355,23 @@
             },
           },
           advancedOpen ? "\u25be Hide advanced settings" : "\u25b8 Show advanced settings"
+        ),
+        h(
+          Button,
+          {
+            variant: blockedOpen ? "primary" : "secondary",
+            size: "sm",
+            className: "sm-small",
+            title:
+              "Tags whose scenes are skipped on import and cleaned up on the next tag run",
+            onClick: function () {
+              setBlockedOpen(!blockedOpen);
+              writeUiPref("blockedTagsOpen", !blockedOpen);
+            },
+          },
+          blockedOpen
+            ? "\u25be Hide blocked tags"
+            : "\u25b8 Blocked tags" + (blockedCount ? " (" + blockedCount + " blocked)" : "")
         ),
         advancedOpen
           ? null
@@ -2607,6 +2631,12 @@
         })
       )
           )
+        : null,
+      blockedOpen
+        ? h(BlockedTagsSection, {
+            settings: settings,
+            onOptionChange: onOptionChange,
+          })
         : null,
       report
         ? h(
@@ -8894,31 +8924,22 @@
 
   /* --------------------------------------------------------- blocked tags -- */
 
-  /* A tag selector for content the user does not want to see. The sync
-     skips StashDB scenes carrying a blocked tag (matched by name) and the
-     tag reconcile cleans up what was imported earlier: fileless scenes are
-     deleted, scenes with a local file keep the "Blocked" marker. */
-  function BlockedTagsPanel(props) {
+  /* The blocked-tags fold-out body in "Setup & sync" (its button lives in
+     that panel's toggle row): a search over the local tags, the picked
+     tags, and the last cleanup. The sync skips StashDB scenes carrying a
+     blocked tag (matched by name) and the tag reconcile cleans up what was
+     imported earlier: fileless scenes are deleted, scenes with a local file
+     keep the "Blocked" marker. */
+  function BlockedTagsSection(props) {
     var settings = props.settings || {};
     var Toast = api.hooks.useToast();
     var onOptionChange = props.onOptionChange;
-    var onCleanup = props.onCleanup;
     var blockedTagName = settingsBlockedTagName(settings);
     var blocked = parseBlockedTags(settings.blocked_tags);
     var blockedNames = {};
     blocked.forEach(function (entry) {
       blockedNames[entry.name.toLowerCase()] = true;
     });
-
-    /* The whole panel folds to a small bar until opened (per browser). */
-    var openState = useState(readUiPref("blockedTagsOpen", false) === true);
-    var open = openState[0];
-    var setOpen = openState[1];
-
-    function toggleOpen(value) {
-      setOpen(value);
-      writeUiPref("blockedTagsOpen", value);
-    }
 
     var termState = useState("");
     var term = termState[0];
@@ -9077,26 +9098,8 @@
     }
 
     return h(
-      Panel,
-      {
-        title: "Blocked tags",
-        badge: blocked.length ? blocked.length + " blocked" : null,
-        actions: h(
-          Button,
-          {
-            variant: "secondary",
-            size: "sm",
-            title:
-              "Run the " +
-              TASK_RECONCILE +
-              " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
-              blockedTagName +
-              "' tag",
-            onClick: onCleanup,
-          },
-          "Clean up now"
-        ),
-      },
+      Fragment,
+      null,
       h(
         "div",
         { className: "sm-subtitle sm-small" },
@@ -9119,51 +9122,34 @@
           onChange: function (event) {
             setTerm(event.target.value);
           },
-        }),
-        blocked.length
-          ? h(
-              Button,
-              {
-                variant: "secondary",
-                size: "sm",
-                className: "sm-small",
-                title: open ? "Hide the blocked tag names" : "Show the blocked tag names",
-                onClick: function () {
-                  toggleOpen(!open);
-                },
-              },
-              open ? "\u25be Hide names" : "\u25b8 Show names"
-            )
-          : null
+        })
       ),
       error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
       rows.length ? h("div", { className: "sm-search-results" }, rows) : null,
       blocked.length
-        ? open
-          ? h(
-              "div",
-              { className: "sm-row sm-blocked-chips" },
-              blocked.map(function (entry) {
-                return h(
-                  "span",
-                  { className: "sm-chip sm-chip-blocked", key: entry.name },
-                  entry.name,
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "sm-chip-x",
-                      title: "Unblock - the cleanup stops on the next tag task",
-                      onClick: function () {
-                        removeTag(entry.name);
-                      },
+        ? h(
+            "div",
+            { className: "sm-row sm-blocked-chips" },
+            blocked.map(function (entry) {
+              return h(
+                "span",
+                { className: "sm-chip sm-chip-blocked", key: entry.name },
+                entry.name,
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-chip-x",
+                    title: "Unblock - the cleanup stops on the next tag task",
+                    onClick: function () {
+                      removeTag(entry.name);
                     },
-                    "\u00d7"
-                  )
-                );
-              })
-            )
-          : null
+                  },
+                  "\u00d7"
+                )
+              );
+            })
+          )
         : h("div", { className: "sm-small sm-muted" }, "No blocked tags yet."),
       reportParts.length
         ? h(
@@ -9769,17 +9755,6 @@
           onCreateTag: onCreateTag,
           onReload: function () {
             setReloadFlag(reloadFlag + 1);
-          },
-        })
-      );
-
-      content.push(
-        h(BlockedTagsPanel, {
-          key: "blocked",
-          settings: settings,
-          onOptionChange: onOptionChange,
-          onCleanup: function () {
-            queueTask(TASK_RECONCILE, {});
           },
         })
       );
