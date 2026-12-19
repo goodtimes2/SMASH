@@ -27,19 +27,21 @@ The short version:
 
 ## Cutting a release (every few days)
 
-`scripts/cut-release.sh` merges `dev` -> `main`, stamps the version and
-pushes. Versions are date-based: **`YY.MM.DD`** (e.g. `26.12.19`), with
-`.2`, `.3`, ... appended for a second release on the same day. Stash decides
-whether an update is available from the package **date** (the timestamp of
-the last commit touching the plugin), not the version string - so every new
-commit already advances it; the version exists to name the release and its
-tag, and the suffix keeps every tag unique. After pushing main, the script
-merges main back into dev, so the stamp lands on both branches and the dev
-channel's builds carry the same version base. CI then:
+`scripts/cut-release.sh` stamps the version on `dev` and pushes; it then
+opens a **dev -> main pull request** (or prints the compare link to click).
+Merging the PR is the release: CI sees the new version on main and
 
 - tags `v<version>` and creates the GitHub release with **generated notes** -
   that is the summary of every dev change since the last release;
 - republishes the Pages **main** channel (and refreshes **dev**).
+
+Versions are date-based: **`YY.MM.DD`** (e.g. `26.12.19`), with `.2`, `.3`,
+... appended for a second release on the same day. Stash decides whether an
+update is available from the package **date** (the timestamp of the last
+commit touching the plugin), not the version string - so every new commit
+already advances it; the version exists to name the release and its tag, and
+the suffix keeps every tag unique. The stamp lives on dev, so once the PR
+merges both branches carry it - no sync step.
 
 Installed users pick the release up via **Settings -> Plugins -> Check for
 updates** (their source URL points at the main channel).
