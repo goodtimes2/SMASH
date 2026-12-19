@@ -8910,6 +8910,16 @@
       blockedNames[entry.name.toLowerCase()] = true;
     });
 
+    /* The whole panel folds to a small bar until opened (per browser). */
+    var openState = useState(readUiPref("blockedTagsOpen", false) === true);
+    var open = openState[0];
+    var setOpen = openState[1];
+
+    function toggleOpen(value) {
+      setOpen(value);
+      writeUiPref("blockedTagsOpen", value);
+    }
+
     var termState = useState("");
     var term = termState[0];
     var setTerm = termState[1];
@@ -9066,25 +9076,66 @@
       }
     }
 
+    if (!open) {
+      return h(
+        "div",
+        { className: "sm-section sm-blocked-folded" },
+        h(
+          "div",
+          { className: "sm-row" },
+          h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              className: "sm-small",
+              title: "Open the blocked tags selector - scenes with these tags are skipped and cleaned up",
+              onClick: function () {
+                toggleOpen(true);
+              },
+            },
+            "\u25b8 Show blocked tags"
+          ),
+          blocked.length ? h("span", { className: "sm-small sm-muted" }, blocked.length + " blocked") : null
+        )
+      );
+    }
+
     return h(
       Panel,
       {
         title: "Blocked tags",
         badge: blocked.length ? blocked.length + " blocked" : null,
         actions: h(
-          Button,
-          {
-            variant: "secondary",
-            size: "sm",
-            title:
-              "Run the " +
-              TASK_RECONCILE +
-              " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
-              blockedTagName +
-              "' tag",
-            onClick: onCleanup,
-          },
-          "Clean up now"
+          "span",
+          { className: "sm-blocked-actions" },
+          h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              title: "Fold the panel back to its bar",
+              onClick: function () {
+                toggleOpen(false);
+              },
+            },
+            "\u25be Hide"
+          ),
+          h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              title:
+                "Run the " +
+                TASK_RECONCILE +
+                " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
+                blockedTagName +
+                "' tag",
+              onClick: onCleanup,
+            },
+            "Clean up now"
+          )
         ),
       },
       h(

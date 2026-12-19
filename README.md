@@ -409,10 +409,11 @@ coverage per account and studio and stores the summary for the page:
 ### Blocked tags
 
 The **Blocked tags** panel on the SMASH page is a selector for content you do
-not want to see: search your tags by name (each result shows its scene count)
-and block the ones you want gone - every pick becomes a chip with an × to
-remove it again. Matching is by name, case-insensitively, and applies across
-all accounts.
+not want to see. It stays folded to a small **Show blocked tags** bar until
+you open it (the choice sticks per browser); inside, search your tags by name
+(each result shows its scene count) and block the ones you want gone - every
+pick becomes a chip with an × to remove it again. Matching is by name,
+case-insensitively, and applies across all accounts.
 
 * **Nothing new appears.** The sync skips a StashDB scene carrying one of the
   tags - it is never imported or updated, on incremental and full walks alike
