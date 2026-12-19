@@ -27,8 +27,13 @@ The short version:
 
 ## Cutting a release (every few days)
 
-`scripts/cut-release.sh` merges `dev` -> `main`, bumps the plugin version and
-pushes. CI then:
+`scripts/cut-release.sh` merges `dev` -> `main`, stamps the version and
+pushes. Versions are date-based: **`YY.MM.DD`** (e.g. `26.12.19`), with
+`.2`, `.3`, ... appended for a second release on the same day. Stash decides
+whether an update is available from the package **date** (the timestamp of
+the last commit touching the plugin), not the version string - so every new
+commit already advances it; the version exists to name the release and its
+tag, and the suffix keeps every tag unique. CI then:
 
 - tags `v<version>` and creates the GitHub release with **generated notes** -
   that is the summary of every dev change since the last release;

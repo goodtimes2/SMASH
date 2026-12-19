@@ -5,7 +5,10 @@
 #
 # What it does:
 #   1. merges dev into main (both must be clean and pushed)
-#   2. bumps the version in plugins/smash/smash.yml (patch by default)
+#   2. stamps a version in plugins/smash/smash.yml - date-based by default:
+#      YY.MM.DD (e.g. 26.12.19), and a second release the same day gets .2,
+#      .3, ... (Stash orders updates by the package date, so the version
+#      string only names the release; the suffix keeps every tag unique)
 #   3. pushes main - CI tags v<version>, creates the GitHub release with
 #      generated notes (the summary of every dev change since the last
 #      release) and republishes the Pages channels
@@ -21,7 +24,7 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-git fetch origin
+git fetch --tags origin
 
 if ! git rev-parse --verify -q origin/dev >/dev/null; then
   echo "origin/dev does not exist yet - push the dev branch first." >&2
@@ -36,7 +39,14 @@ git pull --ff-only
 current=$(grep -m1 '^version:' plugins/smash/smash.yml | sed 's/^version:[[:space:]]*//' | tr -d '\r')
 new="${1:-}"
 if [ -z "$new" ]; then
-  new=$(awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }' <<< "$current")
+  # Date-based release: YY.MM.DD, plus .N for the Nth release that day.
+  base=$(date +%y.%m.%d)
+  same_day=$(git tag -l "v$base" "v$base.*" | wc -l | tr -d ' ')
+  if [ "$same_day" -eq 0 ]; then
+    new="$base"
+  else
+    new="$base.$((same_day + 1))"
+  fi
 fi
 echo "Releasing $current -> $new"
 
