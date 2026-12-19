@@ -145,6 +145,18 @@
     "query SM_TagStudioScenes($tagId: ID!, $studioId: ID!, $depth: Int!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 }, studios: { value: [$studioId], modifier: INCLUDES, depth: $depth } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } stash_ids { endpoint stash_id } studio { id name } paths { screenshot } } } }"
   );
 
+  /* Every scene carrying one link-state tag (off-site / no link) - what the
+     Broken or missing links panel's counts are built from, so repaired or
+     re-tagged scenes drop off without waiting for a coverage recompute. */
+  var TAG_SCENES_DOC = gql(
+    "query SM_TagScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id urls studio { id } } } }"
+  );
+
+  /* Just the count, for the section badge. */
+  var TAG_SCENE_COUNT_DOC = gql(
+    "query SM_TagSceneCount($tagId: ID!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 } }, filter: { page: 1, per_page: 1 }) { count } }"
+  );
+
   /* Fresh scene details (performers + their cross-site ids, release date) for
      the known-missing-links studio outreach export and the StashDB pending
      rows (which link each performer to their Stash page). */
@@ -5120,6 +5132,178 @@
     var offsiteTag = useTagByName(settingsOffsiteTagName(settings));
     var nolinkTag = useTagByName(settingsNoLinkTagName(settings));
 
+    /* The panel's counts come live from the two tag groups (the same scenes
+       the rows expand to), so repaired or re-tagged scenes drop off without
+       waiting for a coverage recompute. The stored report only seeds the
+       panel until the lists arrive - or if the fetch fails. */
+    var liveScenesState = useState(null);
+    var liveScenes = liveScenesState[0];
+    var setLiveScenes = liveScenesState[1];
+    var offsiteTagId = offsiteTag && offsiteTag.id != null ? String(offsiteTag.id) : "";
+    var nolinkTagId = nolinkTag && nolinkTag.id != null ? String(nolinkTag.id) : "";
+    useEffect(function () {
+      if (!offsiteTagId && !nolinkTagId) {
+        return undefined;
+      }
+      var cancelled = false;
+      function fetchTag(tagId) {
+        if (!tagId) {
+          return Promise.resolve(null);
+        }
+        var rows = [];
+        function fetchPage(page) {
+          return getClient()
+            .query({
+              query: TAG_SCENES_DOC,
+              variables: { tagId: tagId, page: page },
+              fetchPolicy: "network-only",
+            })
+            .then(function (result) {
+              var block = (result.data && result.data.findScenes) || {};
+              var scenes = block.scenes || [];
+              rows = rows.concat(scenes);
+              if (scenes.length && page * 500 < (block.count || 0)) {
+                return fetchPage(page + 1);
+              }
+              return rows;
+            });
+        }
+        return fetchPage(1).catch(function () {
+          return null;
+        });
+      }
+      Promise.all([fetchTag(offsiteTagId), fetchTag(nolinkTagId)]).then(function (results) {
+        if (!cancelled) {
+          setLiveScenes({ offsite: results[0], nolink: results[1] });
+        }
+      });
+      return function () {
+        cancelled = true;
+      };
+    }, [offsiteTagId, nolinkTagId]);
+
+    /* Per-studio counts from the live lists: direct scenes per studio
+       (off-site split into archived/external, with hosts). Network rows
+       roll their sub-studios up at read time, like the report's rows. */
+    var liveCounts = null;
+    if (liveScenes) {
+      liveCounts = { offsite: null, nolink: null, totals: {} };
+      if (liveScenes.offsite) {
+        liveCounts.offsite = {};
+        liveCounts.totals.offsite = { total: 0, archived: 0, external: 0 };
+        liveScenes.offsite.forEach(function (scene) {
+          if (!scene) {
+            return;
+          }
+          var studioId = scene.studio && scene.studio.id != null ? String(scene.studio.id) : "";
+          var record = liveCounts.offsite[studioId];
+          if (!record) {
+            record = liveCounts.offsite[studioId] = { total: 0, archived: 0, external: 0, hosts: {} };
+          }
+          var site = siteUrls(sceneUrls(scene));
+          var host = site.length ? hostOfUrl(site[0]) : "";
+          var archived = host === "web.archive.org";
+          record.total += 1;
+          if (archived) {
+            record.archived += 1;
+          } else {
+            record.external += 1;
+          }
+          if (host) {
+            record.hosts[host] = (record.hosts[host] || 0) + 1;
+          }
+          liveCounts.totals.offsite.total += 1;
+          if (archived) {
+            liveCounts.totals.offsite.archived += 1;
+          } else {
+            liveCounts.totals.offsite.external += 1;
+          }
+        });
+      }
+      if (liveScenes.nolink) {
+        liveCounts.nolink = {};
+        liveCounts.totals.nolink = { total: 0 };
+        liveScenes.nolink.forEach(function (scene) {
+          if (!scene) {
+            return;
+          }
+          var studioId = scene.studio && scene.studio.id != null ? String(scene.studio.id) : "";
+          var record = liveCounts.nolink[studioId];
+          if (!record) {
+            record = liveCounts.nolink[studioId] = { total: 0 };
+          }
+          record.total += 1;
+          liveCounts.totals.nolink.total += 1;
+        });
+      }
+    }
+
+    /* A studio's raw count from the live lists: its own scenes plus, for a
+       network row, its sub-studios' - mirroring the report's rollup. Null
+       when the list is unavailable, so the report value is used instead. */
+    function liveRawCount(kind, studio) {
+      if (!liveCounts) {
+        return null;
+      }
+      var bucket = kind === "offsite" ? liveCounts.offsite : liveCounts.nolink;
+      if (!bucket) {
+        return null;
+      }
+      var total = 0;
+      var own = bucket[String(studio.id)];
+      if (own) {
+        total += own.total;
+      }
+      ((report && report.studios) || []).forEach(function (child) {
+        if (child && child.group_id != null && String(child.group_id) === String(studio.id)) {
+          var childRecord = bucket[String(child.id)];
+          if (childRecord) {
+            total += childRecord.total;
+          }
+        }
+      });
+      return total;
+    }
+
+    /* The same rollup for the off-site host chips. */
+    function liveOffsiteHosts(studio) {
+      var merged = {};
+      function add(record) {
+        if (!record) {
+          return;
+        }
+        Object.keys(record.hosts || {}).forEach(function (host) {
+          merged[host] = (merged[host] || 0) + record.hosts[host];
+        });
+      }
+      add(liveCounts.offsite[String(studio.id)]);
+      ((report && report.studios) || []).forEach(function (child) {
+        if (child && child.group_id != null && String(child.group_id) === String(studio.id)) {
+          add(liveCounts.offsite[String(child.id)]);
+        }
+      });
+      return merged;
+    }
+
+    /* The header's totals: live when the lists loaded, else the report's. */
+    function shownTotal(field) {
+      if (liveCounts) {
+        if (field === "offsite" && liveCounts.offsite) {
+          return liveCounts.totals.offsite.total;
+        }
+        if (field === "offsite_archived" && liveCounts.offsite) {
+          return liveCounts.totals.offsite.archived;
+        }
+        if (field === "offsite_external" && liveCounts.offsite) {
+          return liveCounts.totals.offsite.external;
+        }
+        if (field === "no_link" && liveCounts.nolink) {
+          return liveCounts.totals.nolink.total;
+        }
+      }
+      return totals[field] || 0;
+    }
+
     var openState = useState(function () {
       return readUiPref("linkOpenGroups", {}); /* { offsite: true, nolink: true } */
     });
@@ -5562,7 +5746,10 @@
     }
 
     function displayCount(kind, studio) {
-      var raw = kind === "offsite" ? studio.offsite || 0 : studio.no_link || 0;
+      var raw = liveRawCount(kind, studio);
+      if (raw == null) {
+        raw = kind === "offsite" ? studio.offsite || 0 : studio.no_link || 0;
+      }
       return Math.max(
         0,
         raw -
@@ -5576,7 +5763,7 @@
        rows stay honest without waiting for a recompute. */
     function adjustedOffsiteHosts(studio) {
       var counts = {};
-      var hosts = studio.offsite_hosts || {};
+      var hosts = liveCounts && liveCounts.offsite ? liveOffsiteHosts(studio) : studio.offsite_hosts || {};
       Object.keys(hosts).forEach(function (host) {
         counts[host] = hosts[host];
       });
@@ -7217,7 +7404,7 @@
       var allStudios = (report && report.studios) || [];
       var count = Math.max(
         0,
-        (isOffsite ? totals.offsite || 0 : totals.no_link || 0) -
+        (isOffsite ? shownTotal("offsite") : shownTotal("no_link")) -
           knownMissingGroupCount(kind) -
           droppedGroupCount(kind) -
           silencedGroupCount(kind)
@@ -7239,7 +7426,7 @@
                 formatCount(
                   Math.max(
                     0,
-                    (totals.offsite_archived || 0) -
+                    shownTotal("offsite_archived") -
                       knownMissingStateCount("archived") -
                       droppedStateCount("archived") -
                       silencedStateCount("archived")
@@ -7249,7 +7436,7 @@
                   formatCount(
                     Math.max(
                       0,
-                      (totals.offsite_external || 0) -
+                      shownTotal("offsite_external") -
                         knownMissingStateCount("external") -
                         droppedStateCount("external") -
                         silencedStateCount("external")
@@ -8125,28 +8312,28 @@
     }
     var knownOffsiteShown = Math.max(
       0,
-      (totals.offsite || 0) -
+      shownTotal("offsite") -
         knownMissingGroupCount("offsite") -
         droppedGroupCount("offsite") -
         silencedGroupCount("offsite")
     );
     var knownArchivedShown = Math.max(
       0,
-      (totals.offsite_archived || 0) -
+      shownTotal("offsite_archived") -
         knownMissingStateCount("archived") -
         droppedStateCount("archived") -
         silencedStateCount("archived")
     );
     var knownExternalShown = Math.max(
       0,
-      (totals.offsite_external || 0) -
+      shownTotal("offsite_external") -
         knownMissingStateCount("external") -
         droppedStateCount("external") -
         silencedStateCount("external")
     );
     var knownNoLinkShown = Math.max(
       0,
-      (totals.no_link || 0) - knownMissingGroupCount("nolink") - droppedGroupCount("nolink") - silencedGroupCount("nolink")
+      shownTotal("no_link") - knownMissingGroupCount("nolink") - droppedGroupCount("nolink") - silencedGroupCount("nolink")
     );
     return h(
       "div",
@@ -8199,6 +8386,47 @@
     var droppedBadgeState = useState(0);
     var droppedBadgeCount = droppedBadgeState[0];
     var setDroppedBadgeCount = droppedBadgeState[1];
+    /* The badge tracks the panel's live counts: the tag totals when they
+       load, the stored report until then (or if the fetch fails). */
+    var badgeOffsiteTag = useTagByName(settingsOffsiteTagName(settings));
+    var badgeNolinkTag = useTagByName(settingsNoLinkTagName(settings));
+    var badgeLiveState = useState(null);
+    var badgeLive = badgeLiveState[0];
+    var setBadgeLive = badgeLiveState[1];
+    var badgeOffsiteTagId = badgeOffsiteTag && badgeOffsiteTag.id != null ? String(badgeOffsiteTag.id) : "";
+    var badgeNolinkTagId = badgeNolinkTag && badgeNolinkTag.id != null ? String(badgeNolinkTag.id) : "";
+    useEffect(function () {
+      if (!badgeOffsiteTagId && !badgeNolinkTagId) {
+        return undefined;
+      }
+      var cancelled = false;
+      function fetchCount(tagId) {
+        if (!tagId) {
+          return Promise.resolve(null);
+        }
+        return getClient()
+          .query({
+            query: TAG_SCENE_COUNT_DOC,
+            variables: { tagId: tagId },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            var block = (result.data && result.data.findScenes) || {};
+            return block.count || 0;
+          })
+          .catch(function () {
+            return null;
+          });
+      }
+      Promise.all([fetchCount(badgeOffsiteTagId), fetchCount(badgeNolinkTagId)]).then(function (results) {
+        if (!cancelled) {
+          setBadgeLive({ offsite: results[0], nolink: results[1] });
+        }
+      });
+      return function () {
+        cancelled = true;
+      };
+    }, [badgeOffsiteTagId, badgeNolinkTagId]);
 
     if (!hasData) {
       return h(
@@ -8216,9 +8444,13 @@
     var silencedCount = parseJsonList(settings.silenced_links).reduce(function (sum, record) {
       return sum + ((record && record.scenes) || []).length;
     }, 0);
+    var rawOffsiteTotal =
+      badgeLive && badgeLive.offsite != null ? badgeLive.offsite : totals.offsite || 0;
+    var rawNoLinkTotal =
+      badgeLive && badgeLive.nolink != null ? badgeLive.nolink : totals.no_link || 0;
     var total = Math.max(
       0,
-      (totals.offsite || 0) + (totals.no_link || 0) - knownMissingCount - droppedBadgeCount - silencedCount
+      rawOffsiteTotal + rawNoLinkTotal - knownMissingCount - droppedBadgeCount - silencedCount
     );
     var catalog = totals.subscribed || 0;
     return h(

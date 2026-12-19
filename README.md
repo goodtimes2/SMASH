@@ -422,7 +422,12 @@ route to:
   the coverage report) shows a totals line with percentages of the whole
   subscribed catalog (the header badge carries the overall share) plus
   **Off-site links** and **No link** groups, with an **Expand all / Collapse
-  all** control on the totals line. Inside, studios nest under their network
+  all** control on the totals line. The counts come live from the two tag
+  groups themselves (the same lists the rows expand to), so scenes repaired
+  or re-tagged since the last coverage run drop off without waiting for a
+  recompute - the stored coverage report only seeds the panel until the
+  lists load (and stays the fallback if they cannot). Inside, studios nest
+  under their network
   exactly like the coverage report (network rollup, host chips, **Show/Hide
   sub-studios**), and expanding a studio lists its scenes (fetched live via
   the tag) with the target host per scene - the scene title and the **Open**
