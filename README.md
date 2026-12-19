@@ -445,7 +445,12 @@ route to:
   easy to filter. A title with special characters gets an extra search line
   with them dropped from the term (`Sexy Schoolgirl Fuck Frenzy!` becomes
   `Sexy Schoolgirl Fuck Frenzy`) - site searches often miss titles with `!`,
-  `?` or `:` in them. Saving writes the URL back to the
+  `?` or `:` in them. The box also carries an **Open the next scene after
+  saving or Link not present** checkbox (off by default, remembered in the
+  browser): with it on, saving a link or marking it **Link not present**
+  closes the box and opens the next scene's repair box in its place, so a
+  sub-site can be worked through one scene at a time.
+  Saving writes the URL back to the
   scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops
   the scene from the list.

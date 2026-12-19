@@ -1263,7 +1263,8 @@ a.sm-coverage-link:hover {
   text-decoration: underline;
 }
 
-.sm-repair-keep {
+.sm-repair-keep,
+.sm-repair-next {
   font-size: 0.74rem;
   color: var(--sm-text-muted);
   display: flex;

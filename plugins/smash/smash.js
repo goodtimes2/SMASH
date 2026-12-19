@@ -5137,6 +5137,14 @@
     var repairState = useState(null);
     var repair = repairState[0];
     var setRepair = repairState[1];
+    /* The repair box's "open the next scene after saving" option - kept in
+       the browser so working through a sub-site stays one save per scene. */
+    var repairQueueState = useState(function () {
+      return readUiPref("repairQueue", {});
+    });
+    var repairQueue = repairQueueState[0] || {};
+    var queueNext = !!repairQueue.on;
+    var setRepairQueue = repairQueueState[1];
     var collapsedGroupsState = useState(function () {
       return readUiPref("linkCollapsed", {});
     });
@@ -5342,10 +5350,12 @@
 
     /* A small studio (fewer than three visible scenes) opens the first
        scene's repair box straight away - with one or two scenes the repair
-       is the only thing to do there, so save the extra click. Only when no
-       repair box is already open (checked against the latest state, so a
-       box opened while the scenes loaded is never clobbered). */
-    function maybeAutoRepairScenes(rows) {
+       is the only thing to do there, so save the extra click. The list key
+       rides along so the save-time queue knows which list the box came
+       from. Only when no repair box is already open (checked against the
+       latest state, so a box opened while the scenes loaded is never
+       clobbered). */
+    function maybeAutoRepairScenes(rows, listKey) {
       var visible = (rows || []).filter(function (scene) {
         var sceneId = String(scene.id);
         return !knownMissingByScene[sceneId] && !droppedScenes[sceneId] && !silencedByScene[sceneId];
@@ -5361,6 +5371,7 @@
         }
         return {
           sceneId: String(scene.id),
+          listKey: listKey,
           value: candidates.length ? candidates[0].url : "",
           keep: true,
           verified: false,
@@ -5383,11 +5394,14 @@
         next[studioId] = true;
         return next;
       });
-      var cached = scenesByStudio[sceneKey(tagId, studioId, depth)];
+      var key = sceneKey(tagId, studioId, depth);
+      var cached = scenesByStudio[key];
       if (cached) {
-        maybeAutoRepairScenes(cached);
+        maybeAutoRepairScenes(cached, key);
       } else {
-        loadStudioScenes(tagId, studioId, depth, maybeAutoRepairScenes);
+        loadStudioScenes(tagId, studioId, depth, function (rows) {
+          maybeAutoRepairScenes(rows, key);
+        });
       }
     }
 
@@ -5674,7 +5688,9 @@
       next.push(entry);
       updateKnownMissingList(next);
       setKnownMissingSceneSelected(sceneId, true);
-      setRepair(null);
+      /* With the box's next-scene option on, the walk continues after a
+         "Link not present" too - the scene has left the list either way. */
+      advanceRepairQueue(scene);
       /* The page is gone - there is nothing left to submit, so any pending
          StashDB record for the scene goes with it. */
       var pendingNext = pendingEntries.filter(function (pending) {
@@ -6303,6 +6319,58 @@
       }
     }
 
+    /* Close the box after a save or a "Link not present" - or, with the
+       box's "open the next scene" option on, move the box on to the next
+       scene in the same list, so a sub-site can be worked through one
+       action at a time. The scene just handled is skipped; scenes hidden
+       from the list (repaired, known missing, silenced) are skipped too,
+       and the end of the list simply closes the box. Only list boxes
+       queue - a box opened from the StashDB inbox has nowhere to advance
+       to. */
+    function advanceRepairQueue(scene) {
+      var listKey = repair && repair.listKey;
+      var fromPending = !!(repair && repair.fromPending);
+      if (!queueNext || fromPending || !listKey) {
+        setRepair(null);
+        return;
+      }
+      var list = scenesByStudio[listKey] || [];
+      var index = -1;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].id === scene.id) {
+          index = i;
+          break;
+        }
+      }
+      for (var j = index + 1; index !== -1 && j < list.length; j++) {
+        var nextScene = list[j];
+        if (!nextScene) {
+          continue;
+        }
+        var nextId = String(nextScene.id);
+        if (droppedScenes[nextId] || knownMissingByScene[nextId] || silencedByScene[nextId]) {
+          continue;
+        }
+        var candidates = repairCandidates(nextScene, shared);
+        setRepair({
+          sceneId: nextId,
+          listKey: listKey,
+          value: candidates.length ? candidates[0].url : "",
+          keep: true,
+          verified: false,
+          busy: false,
+        });
+        window.setTimeout(function () {
+          var element = document.getElementById("sm-repair-" + nextId);
+          if (element && element.scrollIntoView) {
+            element.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }, 300);
+        return;
+      }
+      setRepair(null);
+    }
+
     function saveRepair(scene, newUrl, submitToStashDb) {
       if (!newUrl) {
         return;
@@ -6365,7 +6433,7 @@
             /* Keep the counts honest until the next recompute. */
             recordDroppedScene(scene, studioId, priorState, priorUrl);
           }
-          setRepair(null);
+          advanceRepairQueue(scene);
           var publicUrl = publicFormOf(newUrl, shared, scene);
           var hasBoxRef = !!(stashDbRefFor(scene, boxInfo && boxInfo.endpoint) && publicUrl);
           var pendingRecorded = false;
@@ -6737,7 +6805,7 @@
       return (
         h(
           "div",
-          { key: "repair-" + sceneId, className: "sm-repair-box" },
+          { key: "repair-" + sceneId, id: "sm-repair-" + sceneId, className: "sm-repair-box" },
           h(
             "div",
             { className: "sm-repair-title" },
@@ -6897,7 +6965,27 @@
                 },
               }),
               " Keep the old link as an alternate"
-            )
+            ),
+            repair.fromPending
+              ? null
+              : h(
+                  "label",
+                  {
+                    className: "sm-repair-next",
+                    title:
+                      "Save link, Save & sync to StashDB and Link not present move the box on to the next scene in this list - handy for working through a sub-site. Remembered in this browser.",
+                  },
+                  h("input", {
+                    type: "checkbox",
+                    checked: queueNext,
+                    onChange: function (event) {
+                      var next = { on: event.target.checked };
+                      setRepairQueue(next);
+                      writeUiPref("repairQueue", next);
+                    },
+                  }),
+                  " Open the next scene after saving or Link not present"
+                )
           ),
           suggested && suggested.original && suggested.original !== repair.value
             ? h(
@@ -7017,7 +7105,7 @@
       );
     }
 
-    function sceneRow(scene, tagId) {
+    function sceneRow(scene, tagId, listKey) {
       var sceneId = String(scene.id);
       var state = sceneLinkState(scene, shared);
       var site = siteUrls(sceneUrls(scene));
@@ -7049,6 +7137,7 @@
                 var candidates = repairCandidates(scene, shared);
                 setRepair({
                   sceneId: sceneId,
+                  listKey: listKey,
                   value: candidates.length ? candidates[0].url : "",
                   keep: true,
                   verified: false,
@@ -7378,7 +7467,7 @@
             });
             if (visibleScenes.length) {
               visibleScenes.forEach(function (scene) {
-                studioRows = studioRows.concat(sceneRow(scene, tagId));
+                studioRows = studioRows.concat(sceneRow(scene, tagId, cacheKey));
               });
             } else if (list.length) {
               studioRows.push(
