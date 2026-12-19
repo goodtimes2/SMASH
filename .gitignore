@@ -2,5 +2,9 @@
 __pycache__/
 *.pyc
 
+# Working material (mockups, screenshots) - not tracked
+assets/mockups/
+assets/screenshots/
+
 # Build output of build_site.sh (published by the GitHub workflow)
 _site/

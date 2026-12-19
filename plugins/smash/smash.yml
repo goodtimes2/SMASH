@@ -14,9 +14,12 @@ tasks:
     description: >-
       Import or update metadata-only scenes (performers, tags and studio
       links) for every enabled subscription, then keep the subscription tags
-      in sync. Cover images are fetched by the separate "Fetch Cover Images"
-      task, which this sync queues automatically at the end (turn that off
-      with the "Fetch covers after each sync" setting).
+      in sync. Scenes carrying a blocked tag (see the "Blocked tags" panel on
+      the SMASH page) are skipped on import, and already-imported ones are
+      cleaned up by the tag reconcile at the end of the run. Cover images are
+      fetched by the separate "Fetch Cover Images" task, which this sync
+      queues automatically at the end (turn that off with the "Fetch covers
+      after each sync" setting).
     defaultArgs:
       mode: sync
   - name: Fetch Cover Images
@@ -34,8 +37,10 @@ tasks:
       scenes and studios without importing anything from StashDB. Also
       refreshes the Missing download tag (subscribed scenes without a local
       file), the Locked tag (stream-only scenes of expired accounts), the
-      Off-site link tag (watch link not on the studio's own sites) and the
-      No link tag (scenes with no usable stream link).
+      Off-site link tag (watch link not on the studio's own sites), the
+      No link tag (scenes with no usable stream link) and the blocked-tags
+      cleanup: scenes carrying a blocked tag are deleted when they have no
+      local file, and kept under the "Blocked" tag when they have one.
     defaultArgs:
       mode: reconcile
   - name: Export Coverage & Missing List
@@ -138,6 +143,30 @@ settings:
       "No link" group in the "Broken or missing links" section on the SMASH
       page. Defaults to "No link".
     type: STRING
+  blocked_tag_name:
+    displayName: Blocked tag name
+    description: >-
+      Tag applied to scenes that carry a blocked tag but have a local file and
+      are therefore kept (downloaded is yours). Removed again when the scene
+      no longer carries a blocked tag. Defaults to "Blocked".
+    type: STRING
+  blocked_tags:
+    displayName: Blocked tags (JSON, managed by the UI)
+    description: >-
+      Tags you do not want to see. The sync skips StashDB scenes carrying one
+      of these tags (matched by name, case-insensitive) and the tag reconcile
+      cleans up what was already imported: fileless scenes are deleted, scenes
+      with a local file keep the "Blocked" tag instead. Managed by the
+      "Blocked tags" panel on the SMASH page - do not edit by hand unless you
+      know what you are doing.
+    type: STRING
+  blocked_report:
+    displayName: Blocked tags report (JSON, managed by the task)
+    description: >-
+      Result of the last blocked-tags cleanup: scenes deleted, scenes kept
+      (with a local file) and marker tag removals. Shown in the "Blocked tags"
+      panel on the SMASH page.
+    type: STRING
   export_path:
     displayName: Export directory (server-side)
     description: >-
@@ -166,9 +195,10 @@ settings:
     displayName: Pending StashDB submissions (JSON, managed by the UI)
     description: >-
       Repairs saved from the "Broken or missing links" panel without
-      submitting to StashDB yet (the scene + the public URL to submit). The
-      panel shows them with a "Submit all" action that moves them into the
-      submission queue. Managed by the UI.
+      submitting to StashDB yet (the scene + the public URL to submit).
+      Shown in the panel's "StashDB updates" box at the top, where
+      "Submit verified" moves the ticked ones into the submission queue.
+      Managed by the UI.
     type: STRING
   known_missing_links:
     displayName: Known missing links (JSON, managed by the UI)
@@ -179,6 +209,15 @@ settings:
       smash_known_missing_links.{json,csv,txt} (plus the ready-to-send
       _email.txt) by the export task so you can ask the studio to restore
       the content. Managed by the UI.
+    type: STRING
+  silenced_links:
+    displayName: Silenced sub-sites (JSON, managed by the UI)
+    description: >-
+      Sub-sites confirmed from the "Broken or missing links" panel's
+      Silence box: the scenes they had at the time are hidden from the
+      lists and counts (the scenes and tags are untouched). Scenes that
+      appear later still show up; the panel's "Silenced" block lists the
+      records with a restore action. Managed by the UI.
     type: STRING
   stashdb_submissions:
     displayName: StashDB submissions report (JSON, managed by the task)

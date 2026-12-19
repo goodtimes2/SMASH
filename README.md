@@ -25,9 +25,17 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
   e-mail to ask the studio for it back.
+- **Blocked tags.**
+  A tag selector for content you do not want to see: scenes carrying a
+  blocked tag are skipped on import, and fileless ones already imported are
+  deleted on the next tag run (downloaded scenes keep a `Blocked` tag).
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
+- **Studio pages link back.**
+  Each covered studio's page in Stash carries a link to its page on the
+  bundle site (a URL template with the studio name/slug, plus per-studio
+  overrides).
 - **Coverage reports and missing-download exports.**
   See how much of each subscription you have locally and export the missing
   list (JSON/CSV/TXT) from the page.
@@ -111,6 +119,12 @@ also a **Subscriptions** link in the top navigation).
 4. Every change is saved immediately (watch the "Saving…" badge). Leave the
    account and the studios you want **Enabled**.
 
+Long lists of accounts fold down: the **Collapse** button on an account's
+title line folds it to its header row, and the **Subscription accounts** panel
+has a **Collapse all / Expand all** control. Collapsing only hides an
+account's settings and studio list - a network's sub-studio grid keeps
+whatever open/closed state it had.
+
 Optionally, give the account a **login** - the member-area user id/password
 you type when a Watch link opens the member site: click **Set credentials**
 on the account card, and the card and every entry row then offer one-tap
@@ -129,10 +143,11 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
-Four more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
-`No link tag`), the server-side `Export directory` and the
+Five more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
+`No link tag`, `Blocked tag name`), the server-side `Export directory` and the
 `Fetch covers after each sync` switch live in the same settings list - see
-[Expiry, coverage & prospects](#6-expiry-coverage--prospects) and
+[Expiry, coverage & prospects](#6-expiry-coverage--prospects),
+[Blocked tags](#blocked-tags) and
 [Covers](#covers).
 
 ## 4. Run the sync
@@ -148,8 +163,9 @@ Either click **Sync now** on the plugin page, or go to
 * **Fetch covers** downloads the cover images for imported scenes that are
   missing one - rate-limited, resumable, and queued automatically after every
   sync (see [Covers](#covers)).
-* **Apply subscription tags** only reconciles the `Subscribed` tag (no StashDB
-  import).
+* **Apply subscription tags** only reconciles the `Subscribed` tag and runs
+  the blocked-tags cleanup (fileless matches deleted, kept ones tagged) - no
+  StashDB import.
 * Task logs are available under **Settings → Tasks → Logs**.
 
 Manual run (same code path, CLI flags) - for a bare-metal install:
@@ -235,7 +251,14 @@ to `<Member area host>/searchvideos?q={query}` - so
 Brazzers-style member sites work with no setup; sites that search
 differently can override the template here. `{query}` becomes the
 URL-encoded scene title, and if the account has no member host the studio's
-rewrite-rule member route is used instead.
+rewrite-rule member route is used instead. The same template also powers the
+repair box's per-performer search links - one link per performer, `{query}`
+becoming the performer's name - so a scene whose title search comes up empty
+can be found through any of its performers. When the title contains special
+characters, the repair box also offers the title search again with them
+dropped (`Sexy Schoolgirl Fuck Frenzy!` becomes `Sexy Schoolgirl Fuck
+Frenzy`) - member-site searches often miss a title because of `! ? :` and
+similar.
 
 **The precise way (JSON):** use **Stream URL rewrites** for edge cases
 (custom paths, query parameters, multiple hosts). These rules take
@@ -258,13 +281,37 @@ needed when StashDB mixes the two forms. Beyond `set_host` you can use
 `add_query` (extra query parameters), `path_replace` (as above) or `target`
 to send a match to one fixed URL (e.g. an addon's browse page).
 
+### Optional: link each studio back to its page on the bundle site
+
+On a network whose sub-sites live under one site (e.g.
+`example.com/studios/videos?website=Damntight`), **Studio page URL** on the
+account adds a link to the main account to each covered studio's **URLs**
+list in Stash - so the studio page itself links back to the site. The
+template takes two placeholders:
+
+- `{name}` - the studio name, URL-encoded;
+- `{slug}` - the name with the spaces and punctuation dropped, which is the
+  sub-site slug form these sites filter on (case-insensitive). For example,
+  `https://example.com/studios/videos?website={slug}` becomes
+  `...?website=Damntight` for DamnTight and `...?website=4KCFNM` for 4K CFNM.
+
+It applies at the next sync, to the entry's own studio and - for a network -
+its sub-studios; existing URLs are kept and the link is never added twice.
+A sub-studio whose site slug does not match its name can be fixed from the
+network's sub-studio grid: its **link** button opens a small editor for that
+one studio (empty clears the override and the template is used again).
+
 ## 5. Test the smart launcher
 
 * **Scene cards** - fileless scenes show a **"Stream on `<Studio>`"** badge;
   clicking it opens the official scene page directly.
 * **Scene page (no local file)** - the missing-video player area is overlaid
-  with a big **"Watch on `<Studio>` ↗"** button that opens `scene.urls[0]` in
-  a new tab (`stream with your active subscription`).
+  with a big **"Watch `<Studio>` on `<Network>` ↗"** button that opens
+  `scene.urls[0]` in a new tab (`stream with your active subscription`). The
+  kicker names the network the scene streams from (a Perfect 18 scene says
+  Adult Prime), and when the account sets a **Studio page URL template** the
+  overlay also links the studio's own page on the member site
+  (**"`<Studio>` studio on `<Network>` ↗"**).
 * **Scene page (local file attached)** - Stash's player works exactly as
   usual, and a small **"Open on `<Studio>` ↗"** chip appears next to the
   scene actions.
@@ -288,6 +335,8 @@ identify by URL* or assign the file; the plugin will detect
 * Use the `Off-site link` and `No link` tags to find scenes whose watch
   link leaves the studio's own sites (or has no usable link) - see
   [Expiry, coverage & prospects](#6-expiry-coverage--prospects).
+* Use the `Blocked` tag to review scenes kept because they have a local file
+  while their tags are blocked - see [Blocked tags](#blocked-tags).
 
 ---
 
@@ -357,6 +406,37 @@ coverage per account and studio and stores the summary for the page:
 * The scenes toolbar has a **Missing downloads** toggle backed by the
   `Missing` tag, which the tag task reconciles.
 
+### Blocked tags
+
+The blocked-tags row sits in **Setup & sync**, right above *Show advanced
+settings*: its search box blocks a tag on the spot - click the empty box and
+all your tags drop down, most-used first, to pick from (scroll it), or type
+to search (each result shows its scene count, and the term stays put so a run
+of tags can be blocked with one click each). The **Blocked tags** button next
+to it unfolds the picked tags as chips with an × to remove them and how the
+cleanup works; once something is blocked, a **Clean up now** button sits
+right in the row and runs the tag task on the spot (the open state sticks per
+browser; the button shows the count while folded). Matching
+is by name, case-insensitively, and applies across all accounts.
+
+* **Nothing new appears.** The sync skips a StashDB scene carrying one of the
+  tags - it is never imported or updated, on incremental and full walks alike
+  (a tag picked before any local scene carries it works too: block it by
+  name).
+* **What is already imported gets cleaned up later** - on the next sync or
+  **Apply Subscription Tags** run, whichever comes first:
+  * a fileless scene carrying a blocked tag is **deleted**;
+  * a scene with a local file is never deleted (downloaded is yours) - it
+    loses the `Subscribed` / `Sub: <account>` tags and keeps the configurable
+    `Blocked` tag instead.
+* The deletion sticks: a deleted scene is skipped by the import check even if
+  a full sync walks past it again on StashDB.
+* **Clean up now** queues the tag task straight away; the panel then shows
+  the last cleanup's result (`N deleted`, `N kept (local file)`, marker
+  removals).
+* Unblocking stops future blocking; anything left with the `Blocked` marker
+  drops it on the next tag run (its regular tags are untouched).
+
 ### Broken or missing links
 
 Some StashDB scenes only carry a link that doesn't open the studio's own
@@ -381,11 +461,17 @@ route to:
   the coverage report) shows a totals line with percentages of the whole
   subscribed catalog (the header badge carries the overall share) plus
   **Off-site links** and **No link** groups, with an **Expand all / Collapse
-  all** control on the totals line. Inside, studios nest under their network
+  all** control on the totals line. The counts come live from the two tag
+  groups themselves (the same lists the rows expand to), so scenes repaired
+  or re-tagged since the last coverage run drop off without waiting for a
+  recompute - the stored coverage report only seeds the panel until the
+  lists load (and stays the fallback if they cannot). Inside, studios nest
+  under their network
   exactly like the coverage report (network rollup, host chips, **Show/Hide
   sub-studios**), and expanding a studio lists its scenes (fetched live via
   the tag) with the target host per scene - the scene title and the **Open**
-  link both open the scene in Stash.
+  link both open the scene in Stash. A studio with fewer than three scenes
+  opens the first scene's repair box straight away (one click less).
 * **Repair** - each listed scene has a **Repair** action: the suggested URL
   is the archive snapshot unwrapped and run through your
   `stream_url_rewrites` rules (so it becomes the member-area link when a
@@ -396,7 +482,24 @@ route to:
   alternative. Every repair box also offers a **Search the member site for
   "…"** link (default `<member host>/searchvideos?q={query}`, overridable
   per account) - any suggestion can turn out dead, so you can find the
-  current page and paste its URL back. Saving writes the URL back to the
+  current page and paste its URL back. Next to it sits one search link per
+  performer on that same site (the template with the performer's name as
+  `{query}`) for the scenes whose title search misses, and the scene's
+  release year is shown on the repair title and search lines so results are
+  easy to filter. A title with special characters gets an extra search line
+  with them dropped from the term (`Sexy Schoolgirl Fuck Frenzy!` becomes
+  `Sexy Schoolgirl Fuck Frenzy`) - site searches often miss titles with `!`,
+  `?` or `:` in them. The scene's cover from Stash sits beside the fix
+  options and search lines (click it for the full-size image), so the page
+  opened with **verify** can be compared against the scene before saving.
+  The box
+  also carries an **Open the next scene after
+  saving or Link not present** checkbox (on by default, remembered in the
+  browser): saving a link or marking it **Link not present**
+  closes the box and opens the next scene's repair box in its place, so a
+  sub-site can be worked through one scene at a time. Untick it to stay
+  on the scene after a save.
+  Saving writes the URL back to the
   scene as its first URL
   (old links stay as alternates), removes the `Off-site link` tag and drops
   the scene from the list.
@@ -425,14 +528,35 @@ route to:
   `missing_scenes_*` / `restore_request_*` names, so a forwarded file does
   not reveal the plugin). The ticks only affect the panel's exports - the
   export task's server-side files still cover every entry.
+* **Silence a sub-site** - a studio row's **Silence** action opens a
+  confirmation box instead of hiding anything right away: it names the
+  current count it would silence and offers **verify ↗** to open the
+  studio's scenes in Stash and check them first (optional - **Silence**
+  works right away); **Cancel** closes the box untouched.
+  Confirming hides the sub-site's *current* scenes from the lists and
+  counts (per studio and host) without touching the scenes or their tags -
+  anything that appears later still shows up. Silenced sub-sites stay
+  visible in a **Silenced** block at the bottom of the panel (scene count +
+  silenced date) with a **Restore** action.
 * **Cleanup** - a fileless scene can be **deleted** straight from the list
   (with a confirmation). A future full sync can re-import it while it still
   exists on StashDB, so treat it as tidying rather than permanent removal.
 * **StashDB update** - the repair box has two saves. **Save link** writes
   the URL locally and, when the scene has a StashDB entry, keeps the public
-  URL as a **pending submission** (shown at the bottom of the panel with an
-  **Open to check** link and a **verified** box) - nothing is sent, and
-  **Submit verified** sends it whenever you are ready. **Save & sync to
+  URL as a **pending submission** in the **StashDB updates** box pinned at
+  the top of the panel (blue while repairs are waiting) - each pending row
+  carries the scene title (links to its Stash page), release year and
+  performers (each linking to Stash), the target host, a **Repair** action,
+  an **Open to check** link and a **verified** box. **Repair** reopens the
+  repair box for that scene - it has left the lists by then, so this is
+  where a wrong link gets corrected (and **Link not present** there drops
+  the pending record too, since a missing page has nothing to submit).
+  Nothing is sent; **Submit verified** sends
+  the ticked ones whenever you are ready and **Discard all** drops them -
+  each row also has its own **Discard**, for a record that should just go
+  (e.g. a repair already submitted from another Stash instance, since each
+  instance keeps its own list).
+  **Save & sync to
   StashDB** stays greyed out until you open the link with **verify** (any
   edit to the URL re-locks it), then saves and sends it right away.
   Submissions run server-side via the
@@ -500,6 +624,11 @@ plugins/smash/
   follows the account expiry state, and a local-studio → account map
   (`studio_map` setting) is stored so the UI can derive expired treatments
   live.
+* Blocked tags work in both places: the sync skips StashDB scenes whose tag
+  names match the `blocked_tags` list, and the tag reconcile deletes matching
+  fileless scenes (`sceneDestroy`) or, for scenes with a local file, drops
+  the subscription tags and applies the `Blocked` name instead. The result is
+  stored in the `blocked_report` setting for the page's panel.
 * The link check compares each scene's URLs against the studio's own domains
   (local studio URLs plus parent studios) and the configured rewrite/member
   hosts. `Off-site link` and `No link` follow the same reconcile lifecycle
@@ -519,9 +648,9 @@ plugins/smash/
 
 | Task | Mode | Description |
 | --- | --- | --- |
-| Sync Subscriptions (StashDB) | `sync` | Import/update scenes + reconcile tags (queues the covers pass at the end) |
+| Sync Subscriptions (StashDB) | `sync` | Import/update scenes (blocked-tag scenes skipped) + reconcile tags and the blocked-tags cleanup (queues the covers pass at the end) |
 | Fetch Cover Images | `covers` | Download covers for imported scenes missing one (rate-limited, resumable; queued automatically after each sync) |
-| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`), no StashDB import |
+| Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |

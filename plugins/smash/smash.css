@@ -139,13 +139,13 @@
   border-radius: 10px;
   background: var(--sm-panel-bg-2);
   padding: 0.9rem 1rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0.75rem;
 }
 
 .sm-account-header {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.6rem;
   flex-wrap: wrap;
 }
 
@@ -157,7 +157,9 @@
   font-size: 1.05rem;
   font-weight: 600;
   padding: 0.15rem 0.4rem;
-  min-width: 10rem;
+  flex: 0 1 auto;
+  width: 18rem;
+  min-width: 7rem;
 }
 
 .sm-account-name-input:hover,
@@ -165,6 +167,22 @@
   border-color: var(--sm-border);
   outline: none;
   background: rgba(255, 255, 255, 0.04);
+}
+
+.sm-account-summary,
+.sm-account-collapse-btn {
+  flex: 0 0 auto;
+}
+
+/* Collapsed: keep only the header row. The settings, studio list and add-site
+   search fold away; the sub-studio lists inside them keep their own state, so
+   expanding an account never forces a network's sub-studios open. */
+.sm-account-collapsed {
+  padding: 0.55rem 0.9rem;
+}
+
+.sm-account-collapsed > *:not(.sm-account-header) {
+  display: none;
 }
 
 .sm-entries {
@@ -378,6 +396,50 @@
 
 .sm-child-row .form-check-input {
   cursor: pointer;
+}
+
+.sm-child-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The per-sub-studio studio-page link toggle ("link - custom" when a
+   URL is set) and its small editor under the row. */
+.sm-child-link {
+  flex: none;
+  border: 0;
+  padding: 0 0.15rem;
+  background: none;
+  color: #7fb3ff;
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.sm-child-link:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.sm-child-link.sm-child-link-set {
+  color: #ffc266;
+  opacity: 1;
+}
+
+.sm-child-link.sm-muted {
+  color: var(--sm-text-muted);
+}
+
+.sm-child-link-editor {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.1rem 0 0.3rem 1.6rem;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--sm-accent-soft);
 }
 
 /* --------------------------------------------------------------- search -- */
@@ -670,6 +732,50 @@
   background: rgba(255, 118, 118, 0.12);
 }
 
+/* Blocked tags row in Setup & sync: the search box blocks on the spot, the
+   "Blocked tags" button next to it unfolds the picked tags as chips. */
+.sm-blocked-selector {
+  margin-bottom: 0.75rem;
+}
+
+.sm-blocked-details {
+  margin-top: 0.6rem;
+}
+
+.sm-blocked-cleanup {
+  margin-top: 0.6rem;
+}
+
+.sm-blocked-browse-hint {
+  margin-top: 0.6rem;
+}
+
+.sm-chip-blocked {
+  color: #ff9fb0;
+  border-color: rgba(255, 159, 176, 0.5);
+  background: rgba(255, 159, 176, 0.12);
+}
+
+.sm-blocked-chips {
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.sm-chip-x {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.85rem;
+  line-height: 1;
+  padding: 0 0.1rem;
+  opacity: 0.75;
+}
+
+.sm-chip-x:hover {
+  opacity: 1;
+}
+
 .sm-renew {
   margin-top: 0.6rem;
 }
@@ -911,6 +1017,54 @@ a.sm-coverage-link:hover {
   text-decoration: none;
 }
 
+/* The StashDB updates inbox - pinned at the top of the panel so a repair
+   saved with "Save link" is seen without scrolling. Blue (the repair-box
+   accent) while repairs are waiting, so it reads apart from the plain
+   broken-link heads below. */
+.sm-stashdb-inbox {
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 0.5rem 0.6rem;
+  margin-bottom: 0.6rem;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.sm-stashdb-inbox-attn {
+  background: rgba(158, 197, 255, 0.1);
+  border-color: rgba(158, 197, 255, 0.45);
+}
+
+.sm-stashdb-inbox-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.sm-stashdb-inbox-head .name {
+  font-weight: 600;
+}
+
+.sm-stashdb-inbox-head .num {
+  color: #9ec5ff;
+}
+
+.sm-stashdb-inbox .sm-stashdb-pending {
+  margin-top: 0.4rem;
+}
+
+.sm-stashdb-inbox .sm-stashdb-status {
+  margin-top: 0.4rem;
+}
+
+/* The inbox reuses the section-toggle style for its Discard actions, but
+   the block-flow top margin has no place in its flex head and rows - it
+   pushed the buttons below the text's center line. */
+.sm-stashdb-inbox .sm-studios-toggle {
+  margin-top: 0;
+}
+
 .sm-stashdb-pending {
   margin-top: 0.35rem;
 }
@@ -932,13 +1086,21 @@ a.sm-coverage-link:hover {
   min-width: 12rem;
 }
 
+/* A pending row's repair box: the inbox rows are not indented like the
+   studio lists, so the box keeps their left edge. */
+.sm-stashdb-pending .sm-repair-box {
+  margin-left: 0;
+}
+
+/* The Off-site links / No link group heads: plain rows - the ⚠ glyph and
+   the amber counts carry the warning, no shaded box. */
 .sm-linkcheck-head {
   display: flex;
   align-items: center;
   gap: 0.6rem;
   flex-wrap: wrap;
-  background: rgba(255, 194, 102, 0.1);
-  border: 1px solid rgba(255, 194, 102, 0.45);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--sm-border);
   border-radius: 8px;
   padding: 0.45rem 0.6rem;
   font-size: 0.88rem;
@@ -1060,11 +1222,53 @@ a.sm-coverage-link:hover {
   gap: 0.4rem;
 }
 
+/* The lower half of the box: the fix options and search lines in the main
+   column, the scene's cover from Stash in a right column beside them (a
+   comparison aid while the site page opened with verify is checked). The
+   hint stays full width below. */
+.sm-repair-body {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+
+.sm-repair-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.sm-repair-cover {
+  flex: 0 0 auto;
+  width: 14rem;
+  display: block;
+}
+
+.sm-repair-cover img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--sm-border);
+  background: rgba(255, 255, 255, 0.04);
+}
+
 .sm-repair-title {
   font-weight: 600;
 }
 
 .sm-repair-performers {
+  font-weight: 400;
+  color: var(--sm-text-muted);
+  font-size: 0.76rem;
+}
+
+/* The scene's release year next to its title - muted so it reads as a
+   filter aid, not part of the title the site searches for. */
+.sm-repair-year {
   font-weight: 400;
   color: var(--sm-text-muted);
   font-size: 0.76rem;
@@ -1137,7 +1341,8 @@ a.sm-coverage-link:hover {
   text-decoration: underline;
 }
 
-.sm-repair-keep {
+.sm-repair-keep,
+.sm-repair-next {
   font-size: 0.74rem;
   color: var(--sm-text-muted);
   display: flex;
@@ -1169,6 +1374,25 @@ a.sm-coverage-link:hover {
 
 .sm-linkcheck-known .num {
   color: #9cd6a8;
+}
+
+/* Silenced sub-sites: their current scenes are hidden until restored. */
+.sm-linkcheck-silenced .num {
+  color: var(--sm-text-muted);
+}
+
+/* The Silence confirmation under a studio row: the repair box's shape in the
+   warning ambers it guards, with the same verify gate on its action. */
+.sm-silence-box {
+  background: rgba(255, 194, 102, 0.05);
+  border-color: rgba(255, 194, 102, 0.35);
+}
+
+/* The box's explanation is prose - the repair box's line is a URL, so
+   break-all is fine there; here it would split words like "them". */
+.sm-silence-box .sm-repair-old {
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .sm-known-export {

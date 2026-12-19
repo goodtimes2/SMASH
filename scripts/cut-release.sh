@@ -5,12 +5,17 @@
 #
 # What it does:
 #   1. merges dev into main (both must be clean and pushed)
-#   2. bumps the version in plugins/smash/smash.yml (patch by default)
+#   2. stamps a version in plugins/smash/smash.yml - date-based by default:
+#      YY.MM.DD (e.g. 26.12.19), and a second release the same day gets .2,
+#      .3, ... (Stash orders updates by the package date, so the version
+#      string only names the release; the suffix keeps every tag unique)
 #   3. pushes main - CI tags v<version>, creates the GitHub release with
 #      generated notes (the summary of every dev change since the last
-#      release) and republishes the Pages channels
-#   4. refreshes the stable checkout (../smash-main) and reloads the main
-#      instance (port 9999), so it runs the release within seconds
+#      release) and republishes the Pages channels; main is then merged
+#      back into dev so both branches - and both channels - carry the same
+#      version stamp
+#   4. instances that install from a channel pick the release up via
+#      Settings -> Plugins -> "Check for updates" (see the note at the end)
 #
 # Needs git push access to github.com/goodtimes2/SMASH.
 set -euo pipefail
@@ -21,7 +26,7 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-git fetch origin
+git fetch --tags origin
 
 if ! git rev-parse --verify -q origin/dev >/dev/null; then
   echo "origin/dev does not exist yet - push the dev branch first." >&2
@@ -36,7 +41,14 @@ git pull --ff-only
 current=$(grep -m1 '^version:' plugins/smash/smash.yml | sed 's/^version:[[:space:]]*//' | tr -d '\r')
 new="${1:-}"
 if [ -z "$new" ]; then
-  new=$(awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }' <<< "$current")
+  # Date-based release: YY.MM.DD, plus .N for the Nth release that day.
+  base=$(date +%y.%m.%d)
+  same_day=$(git tag -l "v$base" "v$base.*" | wc -l | tr -d ' ')
+  if [ "$same_day" -eq 0 ]; then
+    new="$base"
+  else
+    new="$base.$((same_day + 1))"
+  fi
 fi
 echo "Releasing $current -> $new"
 
@@ -54,6 +66,13 @@ echo
 git add plugins/smash/smash.yml
 git commit -m "v$new" -m "$summary"
 git push origin main
+
+# Sync the release back onto dev: the stamped version and the release
+# commit land there too, so the dev channel keeps building with the same
+# version base (and the release tag is reachable from dev).
+git checkout dev
+git merge --no-edit main
+git push origin dev
 
 # Instances that install SMASH from a channel pick the release up via
 # Settings -> Plugins -> "Check for updates". The 9999 instance currently
