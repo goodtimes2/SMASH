@@ -123,7 +123,8 @@
     "query SM_SearchTags($term: String!, $per_page: Int!) { findTags(tag_filter: { name: { value: $term, modifier: INCLUDES } }, filter: { per_page: $per_page }) { count tags { id name scene_count } } }"
   );
 
-  /* Blocked-tags browser: the most-used tags, for blocking without typing. */
+  /* Blocked-tags browser: all tags, most-used first, for blocking without
+     typing. */
   var BROWSE_TAGS_DOC = gql(
     "query SM_BrowseTags($per_page: Int!) { findTags(filter: { per_page: $per_page, sort: \"scenes_count\", direction: DESC }) { count tags { id name scene_count } } }"
   );
@@ -8942,7 +8943,7 @@
     var error = errorState[0];
     var setError = errorState[1];
 
-    /* Browse dropdown: the most-used tags appear under the box while it is
+    /* Browse dropdown: the whole tag list appears under the box while it is
        focused and empty, so a tag can be picked without typing. */
     var browseOpenState = useState(false);
     var browseOpen = browseOpenState[0];
@@ -8959,7 +8960,7 @@
       getClient()
         .query({
           query: BROWSE_TAGS_DOC,
-          variables: { per_page: 60 },
+          variables: { per_page: -1 },
           fetchPolicy: "network-only",
         })
         .then(function (result) {
@@ -9150,18 +9151,17 @@
       }
     }
 
-    /* Browse rows: the most-used tags while the box is focused and empty. */
+    /* Browse rows: the tags while the box is focused and empty (all of
+       them, most-used first, so the list can just be scrolled through). */
     var browseRows = [];
     if (browseOpen && !cleanTerm && browse) {
       browse
         .filter(function (tag) {
           return (
             !isPluginTag(tag.name) &&
-            !blockedNames[String(tag.name || "").toLowerCase()] &&
-            (tag.scene_count || 0) > 0
+            !blockedNames[String(tag.name || "").toLowerCase()]
           );
         })
-        .slice(0, 30)
         .forEach(function (tag) {
           browseRows.push(tagRow(tag, "browse-"));
         });
@@ -9227,7 +9227,7 @@
             h(
               "div",
               { className: "sm-small sm-muted sm-blocked-browse-hint" },
-              "Most-used tags - type above to search"
+              "All tags, most-used first - type above to search"
             ),
             h(
               "div",
