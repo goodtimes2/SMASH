@@ -21,7 +21,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   Play count, last played, history - tracked.
 - **Link repair handling.**
   Finds and fixes broken streaming links from your subs; verified fixes sync
-  to StashDB.
+  to StashDB. A link the checker cannot judge - a dead page that still looks
+  right, say - can be flagged by hand from its scene page: the button in the
+  bottom-right corner.
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
   e-mail to ask the studio for it back.
@@ -453,6 +455,18 @@ route to:
   and the button reads **"Open archived copy"** / **"Open external link"**
   (the same treatment appears on the "Open on `<Studio>`" chip for scenes
   with a local file).
+* **Report broken by hand** - the scene page carries a **"⚑ Report broken
+  link"** button fixed in the bottom-right corner. One click flags the
+  scene into the repair list: the matching tag goes on (`Off-site link`, or
+  `No link` when there is nothing the watch button can open) and its row in
+  the panel reads **"Flagged manually"** - the panel's totals line counts
+  them too. That is the path for links the automatic check cannot judge: a
+  studio page that is dead, a link that opens the wrong scene, and so on.
+  The flag is a manual override - the tag task leaves those tags alone
+  while a flag is set, so the scene stays listed until you resolve it.
+  Clicking the button again clears the flag (and the link-state tags that
+  no longer fit the link); **Repair** and **Delete** in the list clear it as
+  well.
 * **Tags** - `Off-site link` marks those scenes and `No link` marks
   subscribed scenes with nothing the watch button can open (no URLs, or
   metadata sites such as theporndb/data18/iafd only). Both names are

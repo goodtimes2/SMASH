@@ -9,6 +9,9 @@
  *     fileless scenes (opening the official scene URL in a new tab),
  *   - an "Open on Site" button next to the scene actions when a local file
  *     exists,
+ *   - a "Report broken link" button fixed in the scene page's bottom-right
+ *     corner: one click flags the scene into the "Broken or missing links"
+ *     repair list, marked "Flagged manually" there,
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
  *     for subscribed scenes without a local file,
@@ -1059,6 +1062,77 @@
     return [];
   }
 
+  /* Manually flagged scenes: the scene page's "Report broken link" button
+     stores one record per scene here ({scene_id, title, studio_id, studio,
+     state, url, flagged_at}). The matching link-state tag is applied at
+     flag time, so the scene sits in the Broken or missing links panel's
+     repair list; this list only carries the "Flagged manually" marker. */
+  function parseFlaggedLinks(raw) {
+    return parseJsonList(raw).filter(function (entry) {
+      return entry && typeof entry === "object" && entry.scene_id != null;
+    });
+  }
+
+  function flaggedEntryFor(list, sceneId) {
+    var wanted = String(sceneId);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && String(list[i].scene_id) === wanted) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  /* Resolve one of the link-state tags by name - find-or-create, so the
+     scene page can flag on the spot even before the first tag run. */
+  function ensureTagIdByName(name) {
+    var clean = String(name || "").trim();
+    if (!clean) {
+      return Promise.resolve(null);
+    }
+    return getClient()
+      .query({ query: FIND_TAG_DOC, variables: { name: clean }, fetchPolicy: "network-only" })
+      .then(function (result) {
+        var tags = result && result.data && result.data.findTags ? result.data.findTags.tags : [];
+        if (tags && tags.length && tags[0].id != null) {
+          return String(tags[0].id);
+        }
+        return getClient()
+          .mutate({ mutation: CREATE_TAG_DOC, variables: { input: { name: clean } } })
+          .then(function (created) {
+            var tag = created && created.data ? created.data.tagCreate : null;
+            return tag && tag.id != null ? String(tag.id) : null;
+          });
+      });
+  }
+
+  /* Find-only variant for the unflag path - never creates a tag just to
+     remove it. */
+  function findTagIdByName(name) {
+    var clean = String(name || "").trim();
+    if (!clean) {
+      return Promise.resolve(null);
+    }
+    return getClient()
+      .query({ query: FIND_TAG_DOC, variables: { name: clean }, fetchPolicy: "network-only" })
+      .then(function (result) {
+        var tags = result && result.data && result.data.findTags ? result.data.findTags.tags : [];
+        return tags && tags.length && tags[0].id != null ? String(tags[0].id) : null;
+      })
+      .catch(function () {
+        return null;
+      });
+  }
+
+  function setSceneTag(sceneId, tagId, mode) {
+    return getClient().mutate({
+      mutation: BULK_SCENE_TAGS_DOC,
+      variables: {
+        input: { ids: [String(sceneId)], tag_ids: { ids: [String(tagId)], mode: mode } },
+      },
+    });
+  }
+
   /* Hosts the user's rewrites / member areas route through - links already
      on those are treated as official, same as in the backend. */
   function officialExtraHosts(shared) {
@@ -1854,6 +1928,149 @@
   }
 
   /*
+   * The scene page's "Report broken link" button: a pill fixed in the
+   * bottom-right corner. One click flags the scene's link for repair - the
+   * matching link-state tag (Off-site link / No link) goes on the scene so
+   * it lands in the "Broken or missing links" repair list right away, and
+   * the flagged_links record marks the row "Flagged manually" there.
+   * Clicking again clears the flag and drops the link-state tags that no
+   * longer fit the scene's link.
+   */
+  function FlagBrokenButton(props) {
+    var scene = props.scene;
+    var shared = useSharedData();
+    var Toast = api.hooks.useToast();
+    var listState = useState(null);
+    var listOverride = listState[0];
+    var setListOverride = listState[1];
+    var busyState = useState(false);
+    var busy = busyState[0];
+    var setBusy = busyState[1];
+
+    var sceneId = scene && scene.id != null ? String(scene.id) : "";
+    var settings = shared ? shared.settings : null;
+    var storedList =
+      listOverride !== null ? listOverride : parseFlaggedLinks(settings ? settings.flagged_links : null);
+    var entry = flaggedEntryFor(storedList, sceneId);
+
+    function persist(next, message) {
+      saveSettingsPatch({ flagged_links: JSON.stringify(next) })
+        .then(function () {
+          /* The shared-config cache would otherwise hand the stored (old)
+             list to the next scene page; drop it. */
+          refreshSharedData();
+          setListOverride(next);
+          if (message) {
+            Toast.success(message);
+          }
+        })
+        .catch(function (err) {
+          Toast.error("Could not save the broken-link flag: " + (err && err.message ? err.message : err));
+        })
+        .then(function () {
+          setBusy(false);
+        });
+    }
+
+    function toggle() {
+      if (busy || !scene || !sceneId) {
+        return;
+      }
+      setBusy(true);
+      var state = sceneLinkState(scene, shared).state;
+      if (entry) {
+        /* Unflag: the scene goes back to its automatic state, so the
+           link-state tags that no longer fit its current link go too. */
+        var removals = [];
+        if (state !== "archived" && state !== "external") {
+          removals.push(findTagIdByName(settingsOffsiteTagName(settings)));
+        }
+        if (state !== "no_link") {
+          removals.push(findTagIdByName(settingsNoLinkTagName(settings)));
+        }
+        Promise.all(
+          removals.map(function (idPromise) {
+            return idPromise.then(function (tagId) {
+              return tagId ? setSceneTag(sceneId, tagId, "REMOVE") : null;
+            });
+          })
+        )
+          .catch(function () {
+            /* The flag record is what matters - a tag removal can wait for
+               the next tag run. */
+            return null;
+          })
+          .then(function () {
+            persist(
+              storedList.filter(function (candidate) {
+                return !candidate || String(candidate.scene_id) !== sceneId;
+              }),
+              "Broken-link flag removed."
+            );
+          });
+        return;
+      }
+      /* Flag: add the tag that puts the scene in the panel's list (off-site
+         when there is a link to fix, no link when there is nothing to
+         open), then record the manual flag. */
+      var wantedName = state === "no_link" ? settingsNoLinkTagName(settings) : settingsOffsiteTagName(settings);
+      var site = siteUrls(sceneUrls(scene));
+      ensureTagIdByName(wantedName)
+        .then(function (tagId) {
+          if (!tagId) {
+            return null;
+          }
+          return setSceneTag(sceneId, tagId, "ADD").catch(function () {
+            /* The flag record still lands; the next tag run re-adds it. */
+            return null;
+          });
+        })
+        .catch(function () {
+          return null;
+        })
+        .then(function () {
+          var nextEntry = {
+            scene_id: sceneId,
+            studio_id: scene.studio && scene.studio.id != null ? String(scene.studio.id) : "",
+            studio: (scene.studio && scene.studio.name) || "",
+            title: scene.title || "",
+            state: state,
+            url: site.length ? site[0] : sceneUrls(scene)[0] || "",
+            flagged_at: new Date().toISOString(),
+          };
+          var next = storedList.filter(function (candidate) {
+            return !candidate || String(candidate.scene_id) !== sceneId;
+          });
+          next.push(nextEntry);
+          persist(
+            next,
+            'Flagged as broken - the scene is in the repair list now ("Broken or missing links", marked "Flagged manually").'
+          );
+        });
+    }
+
+    if (!sceneId) {
+      return null;
+    }
+    return ReactDOM.createPortal(
+      h(
+        "button",
+        {
+          type: "button",
+          className: "sm-flag-broken" + (entry ? " flagged" : ""),
+          disabled: busy,
+          title: entry
+            ? "Flagged as broken for the repair list - click to remove the flag"
+            : 'Report this scene\'s link as broken: it lands in the "Broken or missing links" repair list on the SMASH page, marked "Flagged manually"',
+          onClick: toggle,
+        },
+        busy ? "\u2026" : entry ? "\u2691 Flagged as broken" : "\u2691 Report broken link"
+      ),
+      document.body
+    );
+  }
+
+  /*
    * Appended after <ScenePage>. Uses portals so the watch overlay sits over
    * the missing-video player area and the "Open on <Studio>" chip sits next
    * to the scene action buttons (both are DOM regions we cannot wrap from
@@ -1891,6 +2108,11 @@
         )
       );
     }
+
+    /* The flag button rides along on every scene page with a link - it is
+       what feeds the repair list for links the automatic check cannot judge
+       (dead pages that still look fine, wrong targets). */
+    nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
 
     if (!nodes.length) {
       return null;
@@ -5486,6 +5708,22 @@
     silencedSceneList.forEach(function (item) {
       silencedByScene[String(item.scene.id)] = true;
     });
+    /* Manually flagged scenes: the scene page's flag button records one
+       entry per scene in this setting. The flag rides on top of the
+       link-state tags (the tag is what puts the scene in the list), so the
+       row marker and the totals line come from here. */
+    var flaggedState = useState(null);
+    var flaggedOverride = flaggedState[0];
+    var setFlaggedOverride = flaggedState[1];
+    var flaggedEntries = flaggedOverride !== null ? flaggedOverride : parseFlaggedLinks(settings.flagged_links);
+    var flaggedByScene = {};
+    flaggedEntries.forEach(function (flagEntry) {
+      flaggedByScene[String(flagEntry.scene_id)] = flagEntry;
+    });
+    var flaggedShown = flaggedEntries.filter(function (flagEntry) {
+      var flagSceneId = String(flagEntry.scene_id);
+      return !knownMissingByScene[flagSceneId] && !droppedScenes[flagSceneId] && !silencedByScene[flagSceneId];
+    }).length;
 
     /* Keep the panel's collapse state across refreshes. */
     useEffect(function () {
@@ -5973,6 +6211,26 @@
       updateKnownMissingList(next);
       setKnownMissingSceneSelected(sceneId, true);
       Toast.success('"' + (title || "Scene") + '" is back in the broken links list.');
+    }
+
+    /* --- Manually flagged scenes: the scene page's "Report broken link"
+       button writes the record; the panel's rows carry the "Flagged
+       manually" marker. Repairing or deleting a scene clears its flag -
+       the record is a reminder, not part of what put the scene in the
+       list (that is the link-state tag). */
+
+    function clearFlag(sceneId) {
+      var wanted = String(sceneId);
+      var next = flaggedEntries.filter(function (entry) {
+        return !entry || String(entry.scene_id) !== wanted;
+      });
+      if (next.length === flaggedEntries.length) {
+        return;
+      }
+      setFlaggedOverride(next);
+      saveSettingsPatch({ flagged_links: JSON.stringify(next) }).catch(function (err) {
+        Toast.error("Could not clear the broken-link flag: " + (err && err.message ? err.message : err));
+      });
     }
 
     /* --- Silenced sub-sites: hide the scenes a sub-site has right now from
@@ -6695,6 +6953,9 @@
             /* Keep the counts honest until the next recompute. */
             recordDroppedScene(scene, studioId, priorState, priorUrl);
           }
+          /* A saved link resolves the manual flag too - the user acted on
+             the scene, whether it lands on the studio's site or not. */
+          clearFlag(scene.id);
           advanceRepairQueue(scene);
           var publicUrl = publicFormOf(newUrl, shared, scene);
           var hasBoxRef = !!(stashDbRefFor(scene, boxInfo && boxInfo.endpoint) && publicUrl);
@@ -6760,6 +7021,7 @@
           if (priorState === "archived" || priorState === "external" || priorState === "no_link") {
             recordDroppedScene(scene, studioId, priorState, priorUrl);
           }
+          clearFlag(scene.id);
           setRepair(null);
           Toast.success("Scene deleted");
         })
@@ -7399,6 +7661,7 @@
       var isRepairing = repair && repair.sceneId === sceneId;
       var hasFiles = !!(scene.files && scene.files.length);
       var scenePageUrl = window.location.origin + "/scenes/" + sceneId;
+      var flaggedEntry = flaggedByScene[sceneId];
       var rows = [
         h(
           "div",
@@ -7413,6 +7676,21 @@
             },
             scene.title || "Untitled scene"
           ),
+          flaggedEntry
+            ? h(
+                "span",
+                {
+                  className: "sm-flag-chip",
+                  title:
+                    "Flagged manually from the scene page" +
+                    (String(flaggedEntry.flagged_at || "").slice(0, 10)
+                      ? " on " + String(flaggedEntry.flagged_at).slice(0, 10)
+                      : "") +
+                    " - the tag it carries is what keeps it in the list",
+                },
+                "\u2691 Flagged manually"
+              )
+            : null,
           host ? h("span", { className: "sm-host-chip warn" }, host) : null,
           h(
             "button",
@@ -8428,6 +8706,17 @@
           h("strong", { className: knownNoLinkShown ? "sm-missing-count" : null }, formatCount(knownNoLinkShown)),
           " no link (" + formatPercentDecimal(knownNoLinkShown, catalog) + ")"
         ),
+        flaggedShown
+          ? h(
+              "span",
+              {
+                key: "flags",
+                className: "sm-flag-count",
+                title: "Scenes reported as broken from their scene page - cleared by Repair or Delete",
+              },
+              "\u2691 " + formatCount(flaggedShown) + " flagged manually"
+            )
+          : null,
         h("span", { className: "sm-grow" }),
         h(
           "button",

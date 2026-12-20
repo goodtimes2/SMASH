@@ -210,6 +210,17 @@ settings:
       _email.txt) by the export task so you can ask the studio to restore
       the content. Managed by the UI.
     type: STRING
+  flagged_links:
+    displayName: Manually flagged scenes (JSON, managed by the UI)
+    description: >-
+      Scenes reported as broken by hand from the scene page's "Report broken
+      link" button (bottom-right corner). The matching link-state tag
+      ("Off-site link" / "No link") goes on at flag time so the scene lands
+      in the "Broken or missing links" repair list, where its row is marked
+      "Flagged manually"; the tag reconcile leaves those tags alone while a
+      flag is set. Repairing or deleting the scene clears the flag, and the
+      scene page button toggles it. Managed by the UI.
+    type: STRING
   silenced_links:
     displayName: Silenced sub-sites (JSON, managed by the UI)
     description: >-

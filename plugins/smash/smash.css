@@ -876,6 +876,52 @@
   max-width: 26rem;
 }
 
+/* The scene page's "Report broken link" button: a pill fixed in the
+   bottom-right corner, out of the way of the player. Flagged state is
+   amber, matching the off-site treatment; not flagged is the calm gray,
+   because it is an invitation, not a warning. */
+.sm-flag-broken {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--sm-border);
+  border-radius: 999px;
+  background: rgba(17, 17, 20, 0.9);
+  color: var(--sm-text-muted);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 0.35rem 0.8rem;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.sm-flag-broken:hover {
+  color: #ffd9a0;
+  border-color: rgba(255, 194, 102, 0.55);
+  background: rgba(122, 84, 24, 0.85);
+}
+
+.sm-flag-broken.flagged {
+  color: #ffe4bd;
+  border-color: rgba(255, 194, 102, 0.7);
+  background: rgba(122, 84, 24, 0.9);
+}
+
+.sm-flag-broken.flagged:hover {
+  background: rgba(150, 102, 28, 0.95);
+  border-color: #ffd9a0;
+}
+
+.sm-flag-broken:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
 /* -------------------------------------------------------------- nav dot -- */
 
 .sm-nav-dot {
@@ -1136,6 +1182,30 @@ a.sm-coverage-link:hover {
   border-color: rgba(255, 194, 102, 0.45);
   color: #ffd9a0;
   background: rgba(255, 194, 102, 0.1);
+}
+
+/* Manually flagged rows: the scene page's "Report broken link" button put
+   them in the list (via their link-state tag) and marked them here. */
+.sm-flag-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(236, 72, 153, 0.5);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.72rem;
+  color: #f9a8d4;
+  background: rgba(236, 72, 153, 0.12);
+  white-space: nowrap;
+}
+
+.sm-flag-count {
+  border: 1px solid rgba(236, 72, 153, 0.45);
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.78rem;
+  color: #f9a8d4;
+  background: rgba(236, 72, 153, 0.1);
+  white-space: nowrap;
 }
 
 .sm-linkcheck-scene {

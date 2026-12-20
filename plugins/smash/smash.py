@@ -2125,6 +2125,13 @@ STASHDB_MAX_ATTEMPTS = 5
 # csv,txt} for studio outreach.
 KNOWN_MISSING_SETTING = "known_missing_links"
 
+# Scenes flagged as broken by hand from the scene page's "Report broken link"
+# button. The UI applies the matching link-state tag (Off-site link / No
+# link) at flag time and keeps the record here; the tag reconcile leaves
+# those tags alone while the flag is set (a manual override - the scene-page
+# button clears both the flag and the tags again).
+FLAGGED_LINKS_SETTING = "flagged_links"
+
 
 def parse_timestamp(value: Any) -> Optional[datetime]:
     """Parse an ISO-8601 timestamp (Stash/StashDB ``...Z`` form) to UTC."""
@@ -2197,6 +2204,10 @@ class SyncOptions:
     nolink_tag_name: str = "No link"
     blocked_tag_name: str = "Blocked"
     blocked_tags: List[Dict[str, str]] = field(default_factory=list)
+    # Scenes flagged from the scene page ("Report broken link"): the UI puts
+    # the link-state tag on and records the flag; the reconcile keeps the
+    # tags while a flag is set (see reconcile_tags).
+    flagged_links: List[Dict[str, Any]] = field(default_factory=list)
     export_path: str = ""
     tag_enabled: bool = True
     auto_covers: bool = True  # chain the "Fetch Cover Images" task after a sync
@@ -2290,6 +2301,12 @@ class SyncOptions:
         )
         options.blocked_tag_name = str(blocked_name).strip() or "Blocked"
         options.blocked_tags = parse_blocked_tags(settings.get("blocked_tags"))
+
+        # Scenes flagged as broken by hand from the scene page. The UI keeps
+        # the record; the reconcile only needs the scene ids.
+        options.flagged_links = parse_json_dict_list(
+            settings.get(FLAGGED_LINKS_SETTING), FLAGGED_LINKS_SETTING
+        )
 
         options.export_path = str(cli.export_path or settings.get("export_path") or "").strip()
 
@@ -3386,6 +3403,17 @@ class SyncEngine:
         blocked_tag_id = str(blocked_tag["id"]) if blocked_tag else None
         blocked_scenes: Dict[str, bool] = {}
 
+        # Manually flagged scenes ("Report broken link" on the scene page):
+        # the UI puts the matching link-state tag on at flag time, so the
+        # reconcile must not take those tags away while the flag is set -
+        # that is what keeps the scene in the repair list until the user
+        # resolves it (Repair, Delete, or unflag from the scene page).
+        flagged_ids: Set[str] = {
+            str(entry.get("scene_id") or "").strip()
+            for entry in self.options.flagged_links
+            if str(entry.get("scene_id") or "").strip()
+        }
+
         # Resolve the local studio id sets.
         allowed_all: Set[str] = set()
         expired_allowed: Set[str] = set()
@@ -3500,13 +3528,13 @@ class SyncEngine:
                         has_tag = offsite_tag_id in tag_ids
                         if is_offsite and not has_tag:
                             offsite_add.add(scene_id)
-                        elif not is_offsite and has_tag:
+                        elif not is_offsite and has_tag and scene_id not in flagged_ids:
                             offsite_remove.add(scene_id)
                     if nolink_tag_id:
                         has_tag = nolink_tag_id in tag_ids
                         if state == LINK_STATE_NO_LINK and not has_tag:
                             nolink_add.add(scene_id)
-                        elif state != LINK_STATE_NO_LINK and has_tag:
+                        elif state != LINK_STATE_NO_LINK and has_tag and scene_id not in flagged_ids:
                             nolink_remove.add(scene_id)
         if to_add and not self.options.dry_run:
             report["tagged_scenes"] += self.stash.bulk_scene_tags(to_add, subscribed_tag_id, "ADD")
@@ -3571,7 +3599,7 @@ class SyncEngine:
                     sorted(index.hosts_for(studio_id)),
                     ok_hosts,
                 )
-                if state != LINK_STATE_UNKNOWN and state not in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL):
+                if state != LINK_STATE_UNKNOWN and state not in (LINK_STATE_ARCHIVED, LINK_STATE_EXTERNAL) and scene_id not in flagged_ids:
                     offsite_remove.add(scene_id)
             offsite_add -= set(blocked_scenes)
             offsite_remove -= offsite_add
@@ -3605,7 +3633,7 @@ class SyncEngine:
                     sorted(index.hosts_for(studio_id)),
                     ok_hosts,
                 )
-                if state != LINK_STATE_NO_LINK:
+                if state != LINK_STATE_NO_LINK and scene_id not in flagged_ids:
                     nolink_remove.add(scene_id)
             nolink_add -= set(blocked_scenes)
             nolink_remove -= nolink_add
