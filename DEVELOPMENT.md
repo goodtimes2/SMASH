@@ -87,6 +87,11 @@ git worktree add ../smash-main main
 
 ## Notes for AI sessions
 
+- **Never name the maintainer's accounts.** No studio/network names, no
+  account or subscription names, no account ids, no member hosts, and no
+  scene titles or scene ids from their library - not in release notes,
+  commit messages, PR titles/bodies, documentation, screenshots or
+  replies. Describe changes generically; SMASH ships to everyone.
 - Develop on the `dev` branch. Test on the bleeding-edge instance (9998)
   with `scripts/reload-plugins.sh` before calling anything done.
 - Release notes: write a TL;DR feature list to `release-notes.md` (repo
