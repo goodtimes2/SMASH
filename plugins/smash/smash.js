@@ -14,9 +14,9 @@
  *     repair list, marked "Flagged manually" there,
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
- *     for subscribed scenes without a local file and a "Hide broken" toggle
- *     that excludes the link-state tags (the broken streaming links) from
- *     the list,
+ *     for subscribed scenes without a local file, and "Hide broken" /
+ *     "Show broken" toggles around the link-state tags (out of the way, or
+ *     only the broken streaming links),
  *   - expiry-aware treatments: stream-only scenes of expired accounts get a
  *     locked badge / renew overlay, and the nav link shows a dot when a
  *     subscription is expired or expiring,
@@ -2268,6 +2268,23 @@
     });
   }
 
+  /* The c= value for a scenes filter that keeps only the scenes carrying
+     any of the given tags (Stash's tag criterion: INCLUDES with a value
+     list matches any of them, INCLUDES_ALL would need all). */
+  function tagIncludesCriterion(tags) {
+    return encodeFilterCriterion({
+      type: "tags",
+      modifier: "INCLUDES",
+      value: {
+        items: tags.map(function (tag) {
+          return { id: String(tag.id), label: tag.name || String(tag.id) };
+        }),
+        excluded: [],
+        depth: 0,
+      },
+    });
+  }
+
   /* Is one of the page's decoded c= params exactly this criterion? Compared
      decoded, so a URL Stash has re-encoded counts the same. */
   function searchHasCriterion(search, criterion) {
@@ -2291,10 +2308,13 @@
     }
   }
 
-  /* The scenes toolbar's third toggle: jump to the scenes list with the
-     link-state tags excluded, so nothing known-broken shows. One click from
-     any scenes view, and the toggle off goes back to the plain list. */
-  function HideBrokenToggle() {
+  /* The scenes toolbar's link-state toggles: "Hide broken" goes to the
+     scenes list with the link-state tags excluded (nothing known-broken
+     shows), "Show broken" to only the scenes carrying them (the repair
+     list's working set). Both are plain Stash filters - one click from any
+     scenes view, and an active toggle goes back to the plain list. */
+  function BrokenScenesToggle(props) {
+    var mode = props && props.mode === "show" ? "show" : "hide";
     var shared = useSharedData();
     var settings = shared ? shared.settings : null;
     var offsiteTag = useTagByName(settingsOffsiteTagName(settings));
@@ -2310,7 +2330,11 @@
     var tags = [offsiteTag, nolinkTag].filter(function (tag) {
       return tag && tag.id != null;
     });
-    var criterion = tags.length ? tagExcludesCriterion(tags) : null;
+    var criterion = tags.length
+      ? mode === "show"
+        ? tagIncludesCriterion(tags)
+        : tagExcludesCriterion(tags)
+      : null;
     var targetUrl = criterion ? "/scenes?c=" + criterion : null;
     var isActive = searchHasCriterion(location.search, criterion);
     var names = tags
@@ -2318,6 +2342,18 @@
         return '"' + tag.name + '"';
       })
       .join(" / ");
+    var title;
+    if (!criterion) {
+      title = 'The "Off-site link" / "No link" tags do not exist yet - run the sync or tag task first';
+    } else if (mode === "show") {
+      title = isActive
+        ? "Showing only the scenes whose streaming link is broken - click to go back to the full list"
+        : "Show only the scenes whose streaming link is broken (" + names + ") - the repair list's working set";
+    } else {
+      title = isActive
+        ? "The scenes list is hiding " + names + " - click to show everything again"
+        : "Show the scenes list with " + names + " excluded - every known-broken streaming link out of the way until it is repaired";
+    }
 
     var button = h(
       Button,
@@ -2325,11 +2361,7 @@
         variant: isActive ? "primary" : "secondary",
         className: "sm-subscribed-toggle sm-toolbar-btn",
         disabled: !criterion,
-        title: !criterion
-          ? 'The "Off-site link" / "No link" tags do not exist yet - run the sync or tag task first'
-          : isActive
-          ? "The scenes list is hiding " + names + " - click to show everything again"
-          : "Show the scenes list with " + names + " excluded - every known-broken streaming link out of the way until it is repaired",
+        title: title,
         onClick: function () {
           if (!targetUrl) {
             return;
@@ -2337,7 +2369,7 @@
           history.push(isActive ? "/scenes" : targetUrl);
         },
       },
-      "Hide broken"
+      mode === "show" ? "Show broken" : "Hide broken"
     );
 
     return ReactDOM.createPortal(button, target);
@@ -10669,7 +10701,8 @@
       patchResult(arguments),
       h(SubscribedOnlyToggle, null),
       h(MissingDownloadsToggle, null),
-      h(HideBrokenToggle, null)
+      h(BrokenScenesToggle, { key: "hide-broken", mode: "hide" }),
+      h(BrokenScenesToggle, { key: "show-broken", mode: "show" })
     );
   });
 
