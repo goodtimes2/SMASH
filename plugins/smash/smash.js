@@ -2143,17 +2143,22 @@
       return null;
     }
 
-    var targetUrl = tag ? NavUtils.makeTagScenesUrl({ id: tag.id, name: tag.name }) : null;
-    var isActive = !!targetUrl && location.pathname + location.search === targetUrl;
+    /* Add/remove just the tag criterion - the current search and filters
+       stay, so this refines the view instead of replacing it. */
+    var criterion = tag && tag.id != null ? tagIncludesCriterion([tag]) : null;
+    var isActive = searchHasCriterion(location.search, criterion);
+    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
 
     var button = h(
       Button,
       {
         variant: isActive ? "primary" : "secondary",
         className: "sm-subscribed-toggle sm-toolbar-btn",
-        disabled: !tag,
+        disabled: !criterion,
         title: tag
-          ? 'Show only scenes with the "' + tag.name + '" tag (everything covered by enabled subscriptions)'
+          ? (isActive
+              ? 'Showing only scenes with the "' + tag.name + '" tag next to your filters - click to take it off'
+              : 'Also show only scenes with the "' + tag.name + '" tag (everything covered by enabled subscriptions) - your current filters stay')
           : 'The "' + DEFAULT_TAG_NAME + '" tag does not exist yet - run the sync task or create it on the SMASH page',
         onClick: function () {
           if (targetUrl) {
@@ -2181,17 +2186,20 @@
       return null;
     }
 
-    var targetUrl = tag ? NavUtils.makeTagScenesUrl({ id: tag.id, name: tag.name }) : null;
-    var isActive = !!targetUrl && location.pathname + location.search === targetUrl;
+    var criterion = tag && tag.id != null ? tagIncludesCriterion([tag]) : null;
+    var isActive = searchHasCriterion(location.search, criterion);
+    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
 
     var button = h(
       Button,
       {
         variant: isActive ? "primary" : "secondary",
         className: "sm-subscribed-toggle sm-toolbar-btn",
-        disabled: !tag,
+        disabled: !criterion,
         title: tag
-          ? 'Show only subscribed scenes without a local file ("' + tag.name + '" tag) - run the tag task on the SMASH page to refresh it'
+          ? (isActive
+              ? 'Showing only subscribed scenes without a local file ("' + tag.name + '" tag) next to your filters - click to take it off'
+              : 'Also show only subscribed scenes without a local file ("' + tag.name + '" tag) - run the tag task on the SMASH page to refresh it; your current filters stay')
           : 'The "' + DEFAULT_MISSING_TAG + '" tag does not exist yet - run the tag task on the SMASH page',
         onClick: function () {
           if (targetUrl) {
@@ -2308,6 +2316,36 @@
     }
   }
 
+  /* The scenes list URL with our criterion added to - or removed from - the
+     current filter. Every other criterion (a search term, a saved filter's
+     tags, a studio filter) and list option stays, so a toggle refines the
+     view instead of replacing it; the page number is dropped so the result
+     starts on page one. */
+  function sceneUrlWithCriterion(search, criterion, remove) {
+    var wanted = "";
+    if (criterion) {
+      try {
+        wanted = decodeURIComponent(criterion);
+      } catch (e) {
+        wanted = criterion;
+      }
+    }
+    var params = new URLSearchParams(search || "");
+    var kept = params.getAll("c").filter(function (value) {
+      return !wanted || value !== wanted;
+    });
+    params.delete("c");
+    kept.forEach(function (value) {
+      params.append("c", value);
+    });
+    if (wanted && !remove) {
+      params.append("c", wanted);
+    }
+    params.delete("p");
+    var query = params.toString();
+    return query ? "/scenes?" + query : "/scenes";
+  }
+
   /* The scenes toolbar's link-state toggles: "Hide broken" goes to the
      scenes list with the link-state tags excluded (nothing known-broken
      shows), "Show broken" to only the scenes carrying them (the repair
@@ -2335,8 +2373,8 @@
         ? tagIncludesCriterion(tags)
         : tagExcludesCriterion(tags)
       : null;
-    var targetUrl = criterion ? "/scenes?c=" + criterion : null;
     var isActive = searchHasCriterion(location.search, criterion);
+    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
     var names = tags
       .map(function (tag) {
         return '"' + tag.name + '"';
@@ -2347,12 +2385,12 @@
       title = 'The "Off-site link" / "No link" tags do not exist yet - run the sync or tag task first';
     } else if (mode === "show") {
       title = isActive
-        ? "Showing only the scenes whose streaming link is broken - click to go back to the full list"
-        : "Show only the scenes whose streaming link is broken (" + names + ") - the repair list's working set";
+        ? "Showing only the scenes whose streaming link is broken - click to take it off (your other filters stay)"
+        : "Also show only the scenes whose streaming link is broken (" + names + ") - the repair list's working set; your current filters stay";
     } else {
       title = isActive
-        ? "The scenes list is hiding " + names + " - click to show everything again"
-        : "Show the scenes list with " + names + " excluded - every known-broken streaming link out of the way until it is repaired";
+        ? "The scenes list is hiding " + names + " next to your filters - click to show them again"
+        : "Also hide the scenes carrying " + names + " - every known-broken streaming link out of the way until it is repaired; your current filters stay";
     }
 
     var button = h(
@@ -2363,10 +2401,9 @@
         disabled: !criterion,
         title: title,
         onClick: function () {
-          if (!targetUrl) {
-            return;
+          if (targetUrl) {
+            history.push(targetUrl);
           }
-          history.push(isActive ? "/scenes" : targetUrl);
         },
       },
       mode === "show" ? "Show broken" : "Hide broken"

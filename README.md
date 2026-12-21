@@ -332,6 +332,9 @@ identify by URL* or assign the file; the plugin will detect
   filtered by the `Subscribed` tag.
 * Click **Missing downloads** to see subscribed scenes with no local file
   (the `Missing` tag).
+* Both are refinements: when a search or another filter is already applied
+  they add their tag criterion to it (and clicking the active toggle takes
+  only that criterion off again), so the current view is never replaced.
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
 * Use the `Off-site link` and `No link` tags to find scenes whose watch
@@ -473,15 +476,16 @@ route to:
   the flag (and the link-state tags that no longer fit the link);
   **Repair** and **Delete** in the list clear it as well.
 * **Work the scenes list around broken links** - two toggles sit next to
-  *Subscribed Only* and *Missing downloads*: **Hide broken** switches the
-  list to everything that does **not** carry the link-state tags (every
-  known-broken streaming link out of the way until it is repaired), and
-  **Show broken** to only the scenes carrying them (the repair list's
-  working set). They are plain Stash filters - the toolbar shows the usual
-  "Tags excludes/includes Off-site link, No link" chip (its × clears it
-  too), the active toggle turns blue, and clicking it again restores the
-  full list. Works from any scenes view and touches no Stash or SMASH
-  settings.
+  *Subscribed Only* and *Missing downloads*: **Hide broken** adds an
+  "Off-site link / No link excluded" filter (every known-broken streaming
+  link out of the way until it is repaired), **Show broken** adds the
+  opposite (only the scenes carrying those tags - the repair list's working
+  set). They **refine the current view instead of replacing it**: a search
+  or saved filter stays, the toolbar shows the extra "Tags
+  excludes/includes Off-site link, No link" chip (its × removes just that
+  criterion), the active toggle turns blue, and clicking it again takes only
+  its criterion off. Plain Stash filters, no Stash or SMASH settings
+  touched.
 * **Tags** - `Off-site link` marks those scenes and `No link` marks
   subscribed scenes with nothing the watch button can open (no URLs, or
   metadata sites such as theporndb/data18/iafd only). Both names are
