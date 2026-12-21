@@ -1133,6 +1133,34 @@
     });
   }
 
+  /* Drop the link-state tags that no longer fit the scene's link - the
+     unflag path shared by the scene page button and the panel's Unflag
+     action. A tag removal that fails is left to the next tag run; the flag
+     record is the thing that must go. */
+  function removeUnfittingLinkTags(scene, shared) {
+    if (!scene || scene.id == null) {
+      return Promise.resolve();
+    }
+    var state = sceneLinkState(scene, shared).state;
+    var settings = shared ? shared.settings : null;
+    var names = [];
+    if (state !== "archived" && state !== "external") {
+      names.push(settingsOffsiteTagName(settings));
+    }
+    if (state !== "no_link") {
+      names.push(settingsNoLinkTagName(settings));
+    }
+    return Promise.all(
+      names.map(function (name) {
+        return findTagIdByName(name).then(function (tagId) {
+          return tagId ? setSceneTag(scene.id, tagId, "REMOVE") : null;
+        });
+      })
+    ).catch(function () {
+      return null;
+    });
+  }
+
   /* Hosts the user's rewrites / member areas route through - links already
      on those are treated as official, same as in the backend. */
   function officialExtraHosts(shared) {
@@ -1981,33 +2009,14 @@
       if (entry) {
         /* Unflag: the scene goes back to its automatic state, so the
            link-state tags that no longer fit its current link go too. */
-        var removals = [];
-        if (state !== "archived" && state !== "external") {
-          removals.push(findTagIdByName(settingsOffsiteTagName(settings)));
-        }
-        if (state !== "no_link") {
-          removals.push(findTagIdByName(settingsNoLinkTagName(settings)));
-        }
-        Promise.all(
-          removals.map(function (idPromise) {
-            return idPromise.then(function (tagId) {
-              return tagId ? setSceneTag(sceneId, tagId, "REMOVE") : null;
-            });
-          })
-        )
-          .catch(function () {
-            /* The flag record is what matters - a tag removal can wait for
-               the next tag run. */
-            return null;
-          })
-          .then(function () {
-            persist(
-              storedList.filter(function (candidate) {
-                return !candidate || String(candidate.scene_id) !== sceneId;
-              }),
-              "Broken-link flag removed."
-            );
-          });
+        removeUnfittingLinkTags(scene, shared).then(function () {
+          persist(
+            storedList.filter(function (candidate) {
+              return !candidate || String(candidate.scene_id) !== sceneId;
+            }),
+            "Broken-link flag removed."
+          );
+        });
         return;
       }
       /* Flag: add the tag that puts the scene in the panel's list (off-site
@@ -5724,6 +5733,21 @@
       var flagSceneId = String(flagEntry.scene_id);
       return !knownMissingByScene[flagSceneId] && !droppedScenes[flagSceneId] && !silencedByScene[flagSceneId];
     }).length;
+    /* The Reported broken links block: the user's own shortlist, above the
+       automatic groups, with the fix actions right there. Open by default. */
+    var flaggedOpenState = useState(true);
+    var flaggedOpen = flaggedOpenState[0];
+    var setFlaggedOpen = flaggedOpenState[1];
+    /* Live scene details (title, year, performers, cover) for the block's
+       rows - the stored record is only a snapshot. */
+    var flaggedSceneInfoState = useState({});
+    var flaggedSceneInfo = flaggedSceneInfoState[0];
+    var setFlaggedSceneInfo = flaggedSceneInfoState[1];
+    var flaggedIdsKey = flaggedEntries
+      .map(function (flagEntry) {
+        return String(flagEntry.scene_id);
+      })
+      .join(",");
 
     /* Keep the panel's collapse state across refreshes. */
     useEffect(function () {
@@ -5780,6 +5804,54 @@
         cancelled = true;
       };
     }, [pendingIdsKey]);
+
+    /* Same for the reported-broken scenes: the block's rows use the live
+       scene so Repair/Open/Delete behave exactly like the studio rows. */
+    useEffect(function () {
+      var missing = (flaggedIdsKey ? flaggedIdsKey.split(",") : []).filter(function (id) {
+        return !flaggedSceneInfo[id];
+      });
+      var numeric = [];
+      missing.forEach(function (id) {
+        var parsed = parseInt(id, 10);
+        if (!isNaN(parsed)) {
+          numeric.push(parsed);
+        }
+      });
+      if (!numeric.length) {
+        return undefined;
+      }
+      var cancelled = false;
+      getClient()
+        .query({
+          query: SCENES_BY_IDS_DOC,
+          variables: { ids: numeric, page: 1 },
+          fetchPolicy: "network-only",
+        })
+        .then(function (result) {
+          if (cancelled) {
+            return;
+          }
+          var block = (result.data && result.data.findScenes) || {};
+          var found = {};
+          (block.scenes || []).forEach(function (scene) {
+            found[String(scene.id)] = scene;
+          });
+          setFlaggedSceneInfo(function (prev) {
+            var next = Object.assign({}, prev);
+            missing.forEach(function (id) {
+              next[String(id)] = found[String(id)] || null;
+            });
+            return next;
+          });
+        })
+        .catch(function () {
+          /* The stored snapshot still renders the row. */
+        });
+      return function () {
+        cancelled = true;
+      };
+    }, [flaggedIdsKey]);
 
     if (!hasData) {
       return null;
@@ -6230,6 +6302,16 @@
       setFlaggedOverride(next);
       saveSettingsPatch({ flagged_links: JSON.stringify(next) }).catch(function (err) {
         Toast.error("Could not clear the broken-link flag: " + (err && err.message ? err.message : err));
+      });
+    }
+
+    /* Unflag from the panel: the record goes and, when the link no longer
+       needs a link-state tag, the tag goes too - the row drops out of the
+       automatic lists as well, exactly like the scene page's toggle. */
+    function unflagFlaggedScene(scene) {
+      removeUnfittingLinkTags(scene, shared).then(function () {
+        clearFlag(scene.id);
+        Toast.success("Removed from Reported broken links.");
       });
     }
 
@@ -7721,6 +7803,21 @@
             },
             "Open \u2197"
           ),
+          flaggedEntry
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "sm-unflag-btn",
+                  title:
+                    "Remove the manual report - the link-state tag comes off too when the link no longer needs it",
+                  onClick: function () {
+                    unflagFlaggedScene(scene);
+                  },
+                },
+                "Unflag"
+              )
+            : null,
           hasFiles
             ? null
             : h(
@@ -7738,8 +7835,10 @@
         ),
       ];
       /* A box opened from the StashDB inbox (fromPending) renders under the
-         pending row instead - the scene can sit in both places. */
-      if (isRepairing && !repair.fromPending) {
+         pending row instead - the scene can sit in both places. A scene can
+         also sit in the Reported broken links block and its studio row -
+         each list renders the box from its own key only. */
+      if (isRepairing && !repair.fromPending && repair.listKey === listKey) {
         rows.push(repairBox(scene));
       }
       return rows;
@@ -8074,6 +8173,73 @@
             rows = rows.concat(buildStudioRow(child, false));
           });
         }
+      });
+      return rows;
+    }
+
+    /* The Reported broken links block: scenes flagged by hand from their
+       scene page. It sits above the automatic groups so the user's own
+       reports are the first thing to work through; each row carries the
+       same Repair/Open/Delete actions as the studio lists plus Unflag, to
+       take the report back. */
+    function flaggedBlock() {
+      if (!flaggedEntries.length) {
+        return null;
+      }
+      var visible = flaggedEntries
+        .filter(function (flagEntry) {
+          var flagSceneId = String(flagEntry.scene_id);
+          return !knownMissingByScene[flagSceneId] && !droppedScenes[flagSceneId] && !silencedByScene[flagSceneId];
+        })
+        .sort(function (a, b) {
+          return String((b && b.flagged_at) || "").localeCompare(String((a && a.flagged_at) || ""));
+        });
+      var rows = [
+        h(
+          "div",
+          { key: "reported-head", className: "sm-linkcheck-head sm-linkcheck-flagged" },
+          h("span", { className: "name" }, "\u2691 Reported broken links"),
+          h("span", { className: "num" }, formatCount(visible.length) + (visible.length === 1 ? " scene" : " scenes")),
+          h("span", { className: "sm-small sm-muted" }, "flagged by hand from the scene page"),
+          h("span", { className: "sm-grow" }),
+          h(
+            "button",
+            {
+              type: "button",
+              className: "sm-studios-toggle sm-small",
+              onClick: function () {
+                setFlaggedOpen(!flaggedOpen);
+              },
+            },
+            flaggedOpen ? "Hide list" : "Show list"
+          )
+        ),
+      ];
+      if (!flaggedOpen) {
+        return rows;
+      }
+      if (!visible.length) {
+        rows.push(
+          h(
+            "div",
+            { key: "reported-empty", className: "sm-small sm-muted" },
+            "Nothing to fix here - every reported scene has left the list (repaired, deleted, known missing or silenced)."
+          )
+        );
+        return rows;
+      }
+      visible.forEach(function (flagEntry) {
+        var flagSceneId = String(flagEntry.scene_id);
+        var live = flaggedSceneInfo[flagSceneId];
+        var scene =
+          live ||
+          {
+            id: flagEntry.scene_id,
+            title: flagEntry.title || "",
+            urls: flagEntry.url ? [flagEntry.url] : [],
+            studio: { id: flagEntry.studio_id || null, name: flagEntry.studio || "" },
+          };
+        rows = rows.concat(sceneRow(scene, null, "flagged"));
       });
       return rows;
     }
@@ -8728,6 +8894,7 @@
           allExpanded ? "Collapse all" : "Expand all"
         )
       ),
+      flaggedBlock(),
       groupBlock("offsite"),
       groupBlock("nolink"),
       knownMissingBlock(),

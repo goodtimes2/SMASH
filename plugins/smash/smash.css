@@ -1269,6 +1269,24 @@ a.sm-coverage-link:hover {
   border-color: #9ec5ff;
 }
 
+/* Unflag: take a hand-written report back (Reported broken links rows). */
+.sm-unflag-btn {
+  background: transparent;
+  border: 1px solid rgba(236, 72, 153, 0.5);
+  color: #f9a8d4;
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.72rem;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.sm-unflag-btn:hover {
+  background: rgba(236, 72, 153, 0.15);
+  border-color: #f9a8d4;
+}
+
 .sm-linkcheck-open {
   color: #9ec5ff;
   text-decoration: none;
@@ -1444,6 +1462,18 @@ a.sm-coverage-link:hover {
 
 .sm-linkcheck-known .num {
   color: #9cd6a8;
+}
+
+/* Reported broken links: the user's own report list, in the flag pink so
+   it reads as theirs and apart from the amber automatic groups. */
+.sm-linkcheck-flagged {
+  background: rgba(236, 72, 153, 0.07);
+  border-color: rgba(236, 72, 153, 0.4);
+}
+
+.sm-linkcheck-flagged .name,
+.sm-linkcheck-flagged .num {
+  color: #f9a8d4;
 }
 
 /* Silenced sub-sites: their current scenes are hidden until restored. */
