@@ -2316,34 +2316,57 @@
     }
   }
 
-  /* The scenes list URL with our criterion added to - or removed from - the
-     current filter. Every other criterion (a search term, a saved filter's
-     tags, a studio filter) and list option stays, so a toggle refines the
-     view instead of replacing it; the page number is dropped so the result
-     starts on page one. */
-  function sceneUrlWithCriterion(search, criterion, remove) {
-    var wanted = "";
-    if (criterion) {
+  /* The scenes list URL with the given criteria dropped (decoded forms, so
+     a URL Stash has re-encoded matches) and one optional criterion added.
+     Every other criterion (a search term, a saved filter's tags, a studio
+     filter) and list option stays, so a toggle refines the view instead of
+     replacing it; the page number is dropped so the result starts on page
+     one. */
+  function sceneUrlWithCriteria(search, removeCriteria, addCriterion) {
+    function decoded(value) {
+      if (!value) {
+        return "";
+      }
       try {
-        wanted = decodeURIComponent(criterion);
+        return decodeURIComponent(value);
       } catch (e) {
-        wanted = criterion;
+        return value;
       }
     }
+    var remove = {};
+    (removeCriteria || []).forEach(function (value) {
+      var clean = decoded(value);
+      if (clean) {
+        remove[clean] = true;
+      }
+    });
     var params = new URLSearchParams(search || "");
     var kept = params.getAll("c").filter(function (value) {
-      return !wanted || value !== wanted;
+      return !remove[value];
     });
     params.delete("c");
     kept.forEach(function (value) {
       params.append("c", value);
     });
-    if (wanted && !remove) {
+    var wanted = decoded(addCriterion);
+    if (
+      wanted &&
+      !kept.some(function (value) {
+        return value === wanted;
+      })
+    ) {
       params.append("c", wanted);
     }
     params.delete("p");
     var query = params.toString();
     return query ? "/scenes?" + query : "/scenes";
+  }
+
+  /* One criterion in or out - the subscription toggles' shorthand. */
+  function sceneUrlWithCriterion(search, criterion, remove) {
+    return remove
+      ? sceneUrlWithCriteria(search, [criterion], null)
+      : sceneUrlWithCriteria(search, [], criterion);
   }
 
   /* The scenes toolbar's link-state toggles: "Hide broken" goes to the
@@ -2368,13 +2391,16 @@
     var tags = [offsiteTag, nolinkTag].filter(function (tag) {
       return tag && tag.id != null;
     });
-    var criterion = tags.length
-      ? mode === "show"
-        ? tagIncludesCriterion(tags)
-        : tagExcludesCriterion(tags)
-      : null;
+    var hideCriterion = tags.length ? tagExcludesCriterion(tags) : null;
+    var showCriterion = tags.length ? tagIncludesCriterion(tags) : null;
+    var criterion = mode === "show" ? showCriterion : hideCriterion;
     var isActive = searchHasCriterion(location.search, criterion);
-    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
+    /* The two are opposites: switching one on takes the other off, so the
+       filter never carries an include and an exclude of the same tags
+       (which would match nothing). */
+    var targetUrl = criterion
+      ? sceneUrlWithCriteria(location.search, [hideCriterion, showCriterion], isActive ? null : criterion)
+      : null;
     var names = tags
       .map(function (tag) {
         return '"' + tag.name + '"';

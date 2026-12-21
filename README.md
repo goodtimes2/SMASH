@@ -484,8 +484,9 @@ route to:
   or saved filter stays, the toolbar shows the extra "Tags
   excludes/includes Off-site link, No link" chip (its × removes just that
   criterion), the active toggle turns blue, and clicking it again takes only
-  its criterion off. Plain Stash filters, no Stash or SMASH settings
-  touched.
+  its criterion off. The two are opposites, so switching one on switches the
+  other off - the filter never carries an include and an exclude of the same
+  tags. Plain Stash filters, no Stash or SMASH settings touched.
 * **Tags** - `Off-site link` marks those scenes and `No link` marks
   subscribed scenes with nothing the watch button can open (no URLs, or
   metadata sites such as theporndb/data18/iafd only). Both names are
