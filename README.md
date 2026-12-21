@@ -472,6 +472,14 @@ route to:
   Clicking the scene page button again or **Unflag** in the block clears
   the flag (and the link-state tags that no longer fit the link);
   **Repair** and **Delete** in the list clear it as well.
+* **Hide them from the scenes list** - the scenes toolbar's **Hide broken**
+  toggle (next to *Subscribed Only* and *Missing downloads*) switches the
+  list to everything that does **not** carry the link-state tags: every
+  known-broken streaming link out of the way until it is repaired. It is a
+  plain Stash filter - the toolbar shows the usual "Tags excludes Off-site
+  link, No link" chip (its × clears it too), the toggle turns blue while it
+  is on, and clicking it again restores the full list. Works from any
+  scenes view and touches no Stash or SMASH settings.
 * **Tags** - `Off-site link` marks those scenes and `No link` marks
   subscribed scenes with nothing the watch button can open (no URLs, or
   metadata sites such as theporndb/data18/iafd only). Both names are

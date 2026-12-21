@@ -14,7 +14,9 @@
  *     repair list, marked "Flagged manually" there,
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
- *     for subscribed scenes without a local file,
+ *     for subscribed scenes without a local file and a "Hide broken" toggle
+ *     that excludes the link-state tags (the broken streaming links) from
+ *     the list,
  *   - expiry-aware treatments: stream-only scenes of expired accounts get a
  *     locked badge / renew overlay, and the nav link shows a dot when a
  *     subscription is expired or expiring,
@@ -2198,6 +2200,144 @@
         },
       },
       "Missing downloads"
+    );
+
+    return ReactDOM.createPortal(button, target);
+  }
+
+  /* Encode one scenes-filter criterion the way Stash itself does when it
+     writes the filter into the URL (ListFilterModel in
+     ui/v2.5/src/models/list-filter/filter.ts): JSON -> braces become parens
+     outside strings -> encodeURI -> escape the query separators. This is
+     the same form NavUtils' filter URLs carry, so the scenes page decodes
+     it from its c= query params like any other filter link. */
+  function encodeFilterCriterion(criterion) {
+    var json = JSON.stringify(criterion);
+    var translated = "";
+    var inString = false;
+    var escaped = false;
+    for (var i = 0; i < json.length; i++) {
+      var ch = json.charAt(i);
+      if (escaped) {
+        escaped = false;
+        translated += ch;
+        continue;
+      }
+      if (ch === "\\" && inString) {
+        /* The next character is escaped; copy both untouched. */
+        escaped = true;
+        translated += ch;
+        continue;
+      }
+      if (ch === '"') {
+        inString = !inString;
+        translated += ch;
+        continue;
+      }
+      if (!inString && ch === "{") {
+        translated += "(";
+      } else if (!inString && ch === "}") {
+        translated += ")";
+      } else {
+        translated += ch;
+      }
+    }
+    return encodeURI(translated)
+      .replace(/\?/g, "%3F")
+      .replace(/#/g, "%23")
+      .replace(/&/g, "%26")
+      .replace(/;/g, "%3B")
+      .replace(/=/g, "%3D")
+      .replace(/\+/g, "%2B");
+  }
+
+  /* The c= value for a scenes filter that excludes the given tags (Stash's
+     tag criterion holds excludes next to includes, so an empty include list
+     and a filled exclude list means "everything except these"). */
+  function tagExcludesCriterion(tags) {
+    return encodeFilterCriterion({
+      type: "tags",
+      modifier: "INCLUDES",
+      value: {
+        items: [],
+        excluded: tags.map(function (tag) {
+          return { id: String(tag.id), label: tag.name || String(tag.id) };
+        }),
+        depth: 0,
+      },
+    });
+  }
+
+  /* Is one of the page's decoded c= params exactly this criterion? Compared
+     decoded, so a URL Stash has re-encoded counts the same. */
+  function searchHasCriterion(search, criterion) {
+    if (!criterion) {
+      return false;
+    }
+    var wanted = criterion;
+    try {
+      wanted = decodeURIComponent(criterion);
+    } catch (e) {
+      return false;
+    }
+    try {
+      return new URLSearchParams(search || "")
+        .getAll("c")
+        .some(function (value) {
+          return value === wanted;
+        });
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /* The scenes toolbar's third toggle: jump to the scenes list with the
+     link-state tags excluded, so nothing known-broken shows. One click from
+     any scenes view, and the toggle off goes back to the plain list. */
+  function HideBrokenToggle() {
+    var shared = useSharedData();
+    var settings = shared ? shared.settings : null;
+    var offsiteTag = useTagByName(settingsOffsiteTagName(settings));
+    var nolinkTag = useTagByName(settingsNoLinkTagName(settings));
+    var target = usePortalTarget(".filtered-list-toolbar", []);
+    var history = Router.useHistory();
+    var location = Router.useLocation();
+
+    if (!target) {
+      return null;
+    }
+
+    var tags = [offsiteTag, nolinkTag].filter(function (tag) {
+      return tag && tag.id != null;
+    });
+    var criterion = tags.length ? tagExcludesCriterion(tags) : null;
+    var targetUrl = criterion ? "/scenes?c=" + criterion : null;
+    var isActive = searchHasCriterion(location.search, criterion);
+    var names = tags
+      .map(function (tag) {
+        return '"' + tag.name + '"';
+      })
+      .join(" / ");
+
+    var button = h(
+      Button,
+      {
+        variant: isActive ? "primary" : "secondary",
+        className: "sm-subscribed-toggle sm-toolbar-btn",
+        disabled: !criterion,
+        title: !criterion
+          ? 'The "Off-site link" / "No link" tags do not exist yet - run the sync or tag task first'
+          : isActive
+          ? "The scenes list is hiding " + names + " - click to show everything again"
+          : "Show the scenes list with " + names + " excluded - every known-broken streaming link out of the way until it is repaired",
+        onClick: function () {
+          if (!targetUrl) {
+            return;
+          }
+          history.push(isActive ? "/scenes" : targetUrl);
+        },
+      },
+      "Hide broken"
     );
 
     return ReactDOM.createPortal(button, target);
@@ -10523,7 +10663,14 @@
   });
 
   api.patch.after("FilteredSceneList", function () {
-    return h(Fragment, null, patchResult(arguments), h(SubscribedOnlyToggle, null), h(MissingDownloadsToggle, null));
+    return h(
+      Fragment,
+      null,
+      patchResult(arguments),
+      h(SubscribedOnlyToggle, null),
+      h(MissingDownloadsToggle, null),
+      h(HideBrokenToggle, null)
+    );
   });
 
   patchMainNav();
