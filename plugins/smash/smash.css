@@ -643,6 +643,9 @@
   border-radius: 999px;
   flex: none;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* --------------------------------------------------------------- nav bar -- */
@@ -924,11 +927,21 @@
   cursor: default;
 }
 
-/* The scene actions the plugin adds (Open on <Site>, Report broken): let the
-   chips wrap onto a new line as whole units instead of crushing the narrow
-   actions column or clipping. */
-.sm-scene-toolbar-group {
+/* The scene actions the plugin adds (Open on <Site>, Report broken): the
+   stock scene toolbar packs its groups into one row, which clips the chips
+   on the narrow details column. Let the toolbar wrap and give the plugin's
+   group a full line of its own - the chips then flow onto further lines as
+   whole units instead of running off the page. */
+.scene-toolbar {
   flex-wrap: wrap;
+  row-gap: 0.25rem;
+}
+
+.scene-toolbar > .sm-scene-toolbar-group {
+  flex: 1 1 100%;
+  justify-content: flex-end;
+  row-gap: 0.25rem;
+  width: auto;
 }
 
 /* The flag action in the scene actions row (a scene with a local file): the
