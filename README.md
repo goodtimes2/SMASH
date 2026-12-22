@@ -35,7 +35,7 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   Finds and fixes broken streaming links from your subs; verified fixes sync
   to StashDB. A link the checker cannot judge - a dead page that still looks
   right, say - can be flagged by hand from its scene page (a pill over a
-  stream-only scene's watch overlay, a chip in the actions row when you own
+  stream-only scene's watch overlay, a link in the actions row when you own
   the file).
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
@@ -191,6 +191,9 @@ Either click **Sync now** on the plugin page, or go to
 * **Fetch performers** fills the photos missing from performers linked to
   StashDB - one paced lookup per performer, resumable, and queued
   automatically after every sync too (see [Performer photos](#performer-photos)).
+* **Fetch studios** fills the missing logos of the studios your subscriptions
+  cover - the same quick backfill every sync runs, there for starting it on
+  its own.
 * **Apply subscription tags** only reconciles the `Subscribed` tag and runs
   the blocked-tags cleanup (fileless matches deleted, kept ones tagged) - no
   StashDB import.
@@ -502,7 +505,7 @@ route to:
   with a local file).
 * **Report broken by hand** - the scene page carries a **"⚑ Report broken
   link"** action. On a stream-only scene it is a pill over the watch overlay;
-  on a scene you have locally it is a chip in the actions row, so nothing
+  on a scene you have locally it is a link in the actions row, so nothing
   floats over the video you are watching. One click flags the
   scene into the repair list: the matching tag goes on (`Off-site link`, or
   `No link` when there is nothing the watch button can open) and its row in
@@ -733,6 +736,7 @@ plugins/smash/
 | Sync Subscriptions (StashDB) | `sync` | Import/update scenes (blocked-tag scenes skipped) + reconcile tags and the blocked-tags cleanup (queues the covers pass at the end) |
 | Fetch Cover Images | `covers` | Download covers for imported scenes missing one (rate-limited, resumable; queued automatically after each sync) |
 | Fetch Performer Images | `performers` | Fill the photos missing from StashDB-linked performers (one paced lookup per performer, resumable; queued automatically after each sync) |
+| Fetch Studio Images | `studio_images` | Fill the covered studios' missing StashDB logos (the same backfill each sync runs) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |

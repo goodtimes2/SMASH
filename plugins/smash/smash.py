@@ -101,6 +101,9 @@ PERFORMERS_REPORT_SETTING = "performer_images_report"
 PERFORMERS_TASK_NAME = "Fetch Performer Images"
 # One StashDB lookup per performer - log progress in batches.
 PERFORMERS_PROGRESS_EVERY = 25
+# Studio logo pass ("Fetch Studio Images" task) - the same covered-studios
+# backfill every sync/reconcile runs, exposed as a task of its own.
+STUDIOS_TASK_NAME = "Fetch Studio Images"
 # Safety cap on the StashDB page walks the covers pass uses to resolve a
 # large missing set; beyond this the rest is resolved one by one.
 COVERS_WALK_PAGE_CAP = 300
@@ -3121,7 +3124,11 @@ class SyncEngine:
             if not box_id:
                 continue
             if box_id not in self._studio_image_cache:
-                self._studio_image_cache[box_id] = self.box.studio_image_url(box_id)
+                try:
+                    self._studio_image_cache[box_id] = self.box.studio_image_url(box_id)
+                except ApiError as exc:
+                    log_warning(f"Could not resolve the studio image for '{local.get('name')}': {exc}")
+                    self._studio_image_cache[box_id] = None
             image_url = self._studio_image_cache.get(box_id)
             if not image_url:
                 continue
@@ -3131,6 +3138,31 @@ class SyncEngine:
             self.stats["studio_images"] += filled
             log_info(f"Studio images: filled {filled} missing logo(s) from StashDB")
         return filled
+
+    def run_studio_images(self) -> Dict[str, Any]:
+        """Fill the missing logos for the studios the subscriptions cover.
+
+        The same backfill every sync/reconcile runs, exposed as a task so it
+        can be started on its own. Only the image URL is handed to Stash,
+        which downloads and stores the logo.
+        """
+        if self.box is None:
+            raise ApiError(
+                "No StashDB endpoint/API key available. Configure StashDB under "
+                "Settings -> Metadata Providers, or set the overrides on the "
+                f"SMASH page ({PLUGIN_PAGE})."
+            )
+        index = self.stash.ensure_studio_index()
+        allowed: Set[str] = set()
+        for target in collect_targets(self.state):
+            _, target_allowed = self._target_local_set(target, index)
+            allowed |= target_allowed
+        if not allowed:
+            log_warning("Studio images: no enabled subscriptions resolved to local studios; nothing to do")
+            return {"covered": 0, "filled": 0}
+        filled = self.backfill_studio_images(index, allowed)
+        log_info(f"Studio images: {len(allowed)} covered studio(s), {filled} logo(s) filled")
+        return {"covered": len(allowed), "filled": filled}
 
     @staticmethod
     def fetch_cover_data_uri(session: requests.Session, url: str) -> Optional[str]:
@@ -5800,6 +5832,16 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 )
         return "\n".join(lines)
 
+    if mode == "studio_images":
+        if not result.get("covered"):
+            lines.append(f"{prefix}Studio images: no covered studios resolved; nothing to do.")
+        else:
+            lines.append(
+                f"{prefix}Studio images: {result.get('covered', 0)} covered studio(s), "
+                f"{result.get('filled', 0)} missing logo(s) filled."
+            )
+        return "\n".join(lines)
+
     if engine is not None:
         stats = engine.stats
         lines.append(
@@ -5873,7 +5915,7 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "covers", "performers", "status", "export", "submit"):
+    if mode in ("sync", "covers", "performers", "studio_images", "status", "export", "submit"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -5889,6 +5931,11 @@ def main(argv: Sequence[str]) -> int:
         elif not api_key and mode == "performers":
             log_warning(
                 "No StashDB API key configured; performer photos cannot be resolved. "
+                "Set one under Settings -> Metadata Providers -> Stash-boxes."
+            )
+        elif not api_key and mode == "studio_images":
+            log_warning(
+                "No StashDB API key configured; studio logos cannot be resolved. "
                 "Set one under Settings -> Metadata Providers -> Stash-boxes."
             )
         elif not api_key and mode == "export":
@@ -5934,6 +5981,9 @@ def main(argv: Sequence[str]) -> int:
             summary = format_summary(mode, options, engine, result)
         elif mode == "performers":
             result = engine.run_performers()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "studio_images":
+            result = engine.run_studio_images()
             summary = format_summary(mode, options, engine, result)
         elif mode == "reconcile":
             result = engine.run_reconcile()

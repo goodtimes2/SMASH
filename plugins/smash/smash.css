@@ -643,6 +643,9 @@
   border-radius: 999px;
   flex: none;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* --------------------------------------------------------------- nav bar -- */
@@ -924,24 +927,41 @@
   cursor: default;
 }
 
-/* The scene actions the plugin adds (Open on <Site>, Report broken): let the
-   chips wrap onto a new line as whole units instead of crushing the narrow
-   actions column or clipping. */
-.sm-scene-toolbar-group {
+/* The scene actions the plugin adds (Open on <Site>, Report broken): the
+   stock scene toolbar packs its groups into one row, which clipped the chips
+   on the narrow details column. They now get a row of their own under the
+   toolbar (ported into the header wrapper), left-aligned with the details
+   column, flowing onto further lines as whole chips. */
+.sm-scene-actions {
+  align-items: center;
+  display: flex;
   flex-wrap: wrap;
+  gap: 0.25rem;
+  justify-content: flex-start;
+  margin-top: 0.35rem;
 }
 
-/* The flag action in the scene actions row (a scene with a local file): the
-   same chip as the "Open on <Site>" action beside it, so nothing floats over
-   the video being watched. Never wraps inside itself - it moves to the next
-   line as one unit instead. Amber once flagged, to match the corner pill. */
-.btn.sm-flag-toolbar {
-  flex: none;
-  white-space: nowrap;
+/* The flag action in the scene actions row (a scene with a local file):
+   a plain link beside the "Open on <Site>" chip, so nothing floats over the
+   video being watched. Amber once flagged, to match the corner pill. */
+.btn.sm-flag-link {
+  color: inherit;
+  font-family: inherit;
+  font-size: 1rem;
+  line-height: inherit;
+  padding: 0;
+  text-decoration: none;
+  vertical-align: baseline;
 }
 
-.btn.sm-flag-toolbar.flagged,
-.btn.sm-flag-toolbar.flagged:hover:not(:disabled) {
+.btn.sm-flag-link:hover:not(:disabled),
+.btn.sm-flag-link:focus {
+  color: #fff;
+  text-decoration: underline;
+}
+
+.btn.sm-flag-link.flagged,
+.btn.sm-flag-link.flagged:hover:not(:disabled) {
   color: #ffe4bd;
 }
 

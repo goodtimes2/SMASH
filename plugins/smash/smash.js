@@ -91,6 +91,7 @@
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
   var TASK_COVERS = "Fetch Cover Images";
   var TASK_PERFORMERS = "Fetch Performer Images";
+  var TASK_STUDIOS = "Fetch Studio Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
 
@@ -2171,13 +2172,13 @@
       return h(
         Button,
         {
-          variant: "secondary",
-          className: "minimal sm-toolbar-chip sm-flag-toolbar" + (entry ? " flagged" : ""),
+          variant: "link",
+          className: "sm-flag-link" + (entry ? " flagged" : ""),
           disabled: busy,
           title: title,
           onClick: toggle,
         },
-        busy ? "\u2026" : "\u2691 " + (entry ? "Flagged" : "Report broken")
+        busy ? "\u2026" : "\u2691 " + label
       );
     }
     /* Pill variant: floats over the player area of a stream-only scene. */
@@ -2396,7 +2397,10 @@
     var sceneId = scene ? scene.id : null;
 
     var playerTarget = usePortalTarget(".scene-player-container", [sceneId]);
-    var toolbarTarget = usePortalTarget(".scene-toolbar", [sceneId]);
+    /* The plugin's scene actions get their own line under the stock scene
+       toolbar: portal into the header wrapper, so React appends the row
+       after .scene-toolbar and before the tabs. */
+    var actionsTarget = usePortalTarget(".scene-tabs > div:first-child", [sceneId]);
     /* The counters group (play count, O counter, organized) is the second
        group in the scene details toolbar - the quick tags slot in next to
        those icons (their CSS order pulls them to the start of the group). */
@@ -2439,16 +2443,16 @@
         }
         nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
       }
-    } else if (toolbarTarget && urls.length) {
+    } else if (actionsTarget && urls.length) {
       nodes.push(
         ReactDOM.createPortal(
           h(
-            "span",
-            { className: "scene-toolbar-group sm-scene-toolbar-group" },
+            "div",
+            { className: "sm-scene-actions" },
             h(OpenOnSiteButton, { key: "open-" + sceneId, scene: scene }),
             h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene, variant: "toolbar" })
           ),
-          toolbarTarget
+          actionsTarget
         )
       );
     }
@@ -2945,6 +2949,7 @@
     var onFullSync = props.onFullSync;
     var onFetchCovers = props.onFetchCovers;
     var onFetchPerformers = props.onFetchPerformers;
+    var onFetchStudios = props.onFetchStudios;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
@@ -3130,6 +3135,17 @@
             onClick: onFetchPerformers,
           },
           "Fetch performers"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Fill the missing StashDB logos for the studios your subscriptions cover - quick, and also runs after every sync.",
+            onClick: onFetchStudios,
+          },
+          "Fetch studios"
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
         h(
@@ -11410,6 +11426,9 @@
           },
           onFetchPerformers: function () {
             queueTask(TASK_PERFORMERS, {});
+          },
+          onFetchStudios: function () {
+            queueTask(TASK_STUDIOS, {});
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
