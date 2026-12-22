@@ -945,7 +945,7 @@
    a plain link beside the "Open on <Site>" chip, so nothing floats over the
    video being watched. Amber once flagged, to match the corner pill. */
 .btn.sm-flag-link {
-  color: var(--sm-text-muted);
+  color: inherit;
   font-family: inherit;
   font-size: 1rem;
   line-height: inherit;
@@ -956,7 +956,7 @@
 
 .btn.sm-flag-link:hover:not(:disabled),
 .btn.sm-flag-link:focus {
-  color: #ffd9a0;
+  color: #fff;
   text-decoration: underline;
 }
 
