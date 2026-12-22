@@ -9,9 +9,11 @@
  *     fileless scenes (opening the official scene URL in a new tab),
  *   - an "Open on Site" button next to the scene actions when a local file
  *     exists,
- *   - a "Report broken link" button fixed in the scene page's bottom-right
- *     corner: one click flags the scene into the "Broken or missing links"
- *     repair list, marked "Flagged manually" there,
+ *   - a "Report broken link" action on the scene page - a pill over the
+ *     watch overlay of a stream-only scene, or a chip in the actions row for
+ *     a scene with a local file (so nothing floats over the video you are
+ *     watching): one click flags the scene into the "Broken or missing
+ *     links" repair list, marked "Flagged manually" there,
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
  *     for subscribed scenes without a local file, and "Hide broken" /
@@ -1958,13 +1960,15 @@
   }
 
   /*
-   * The scene page's "Report broken link" button: a pill fixed in the
-   * bottom-right corner. One click flags the scene's link for repair - the
-   * matching link-state tag (Off-site link / No link) goes on the scene so
-   * it lands in the "Broken or missing links" repair list right away, and
-   * the flagged_links record marks the row "Flagged manually" there.
-   * Clicking again clears the flag and drops the link-state tags that no
-   * longer fit the scene's link.
+   * The scene page's "Report broken link" action, in two skins: a pill
+   * floating over a stream-only scene's watch overlay, or a chip in the
+   * scene actions row for a scene with a local file (so nothing floats over
+   * the video you are watching). One click flags the scene's link for
+   * repair - the matching link-state tag (Off-site link / No link) goes on
+   * the scene so it lands in the "Broken or missing links" repair list
+   * right away, and the flagged_links record marks the row "Flagged
+   * manually" there. Clicking again clears the flag and drops the link-state
+   * tags that no longer fit the scene's link.
    */
   function FlagBrokenButton(props) {
     var scene = props.scene;
@@ -2063,6 +2067,26 @@
     if (!sceneId) {
       return null;
     }
+    var label = entry ? "Flagged as broken" : "Report broken link";
+    var title = entry
+      ? "Flagged as broken for the repair list - click to remove the flag"
+      : 'Report this scene\'s link as broken: it lands in the "Broken or missing links" repair list on the SMASH page, marked "Flagged manually"';
+    /* Toolbar variant: a chip in the scene actions row (for a scene with a
+       local file, so nothing floats over the video being watched). */
+    if (props.variant === "toolbar") {
+      return h(
+        Button,
+        {
+          variant: "secondary",
+          className: "minimal sm-toolbar-chip sm-flag-toolbar" + (entry ? " flagged" : ""),
+          disabled: busy,
+          title: title,
+          onClick: toggle,
+        },
+        busy ? "\u2026" : "\u2691 " + (entry ? "Flagged" : "Report broken")
+      );
+    }
+    /* Pill variant: floats over the player area of a stream-only scene. */
     return ReactDOM.createPortal(
       h(
         "button",
@@ -2070,12 +2094,10 @@
           type: "button",
           className: "sm-flag-broken" + (entry ? " flagged" : ""),
           disabled: busy,
-          title: entry
-            ? "Flagged as broken for the repair list - click to remove the flag"
-            : 'Report this scene\'s link as broken: it lands in the "Broken or missing links" repair list on the SMASH page, marked "Flagged manually"',
+          title: title,
           onClick: toggle,
         },
-        busy ? "\u2026" : entry ? "\u2691 Flagged as broken" : "\u2691 Report broken link"
+        busy ? "\u2026" : "\u2691 " + label
       ),
       document.body
     );
@@ -2105,25 +2127,32 @@
       return null;
     }
 
+    /* The flag action is on every scene page with a link - it feeds the
+       repair list for links the automatic check cannot judge (dead pages
+       that still look fine, wrong targets). Where it sits depends on the
+       scene: stream-only scenes get the pill over the watch overlay, while
+       a scene you have locally gets it in the actions row so nothing ever
+       floats over the video you are watching. */
     if (!sceneHasFiles(scene)) {
       if (playerTarget) {
         nodes.push(ReactDOM.createPortal(h(WatchPanel, { scene: scene }), playerTarget));
       } else {
         nodes.push(h(WatchPanel, { scene: scene, inline: true }));
       }
+      nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
     } else if (toolbarTarget) {
       nodes.push(
         ReactDOM.createPortal(
-          h("span", { className: "scene-toolbar-group sm-scene-toolbar-group" }, h(OpenOnSiteButton, { scene: scene })),
+          h(
+            "span",
+            { className: "scene-toolbar-group sm-scene-toolbar-group" },
+            h(OpenOnSiteButton, { scene: scene }),
+            h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene, variant: "toolbar" })
+          ),
           toolbarTarget
         )
       );
     }
-
-    /* The flag button rides along on every scene page with a link - it is
-       what feeds the repair list for links the automatic check cannot judge
-       (dead pages that still look fine, wrong targets). */
-    nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
 
     if (!nodes.length) {
       return null;

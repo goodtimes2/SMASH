@@ -641,6 +641,8 @@
 
 .sm-toolbar-chip {
   border-radius: 999px;
+  flex: none;
+  white-space: nowrap;
 }
 
 /* --------------------------------------------------------------- nav bar -- */
@@ -883,7 +885,7 @@
 .sm-flag-broken {
   position: fixed;
   right: 18px;
-  bottom: 18px;
+  bottom: 140px;
   z-index: 30;
   display: inline-flex;
   align-items: center;
@@ -920,6 +922,27 @@
 .sm-flag-broken:disabled {
   opacity: 0.65;
   cursor: default;
+}
+
+/* The scene actions the plugin adds (Open on <Site>, Report broken): let the
+   chips wrap onto a new line as whole units instead of crushing the narrow
+   actions column or clipping. */
+.sm-scene-toolbar-group {
+  flex-wrap: wrap;
+}
+
+/* The flag action in the scene actions row (a scene with a local file): the
+   same chip as the "Open on <Site>" action beside it, so nothing floats over
+   the video being watched. Never wraps inside itself - it moves to the next
+   line as one unit instead. Amber once flagged, to match the corner pill. */
+.btn.sm-flag-toolbar {
+  flex: none;
+  white-space: nowrap;
+}
+
+.btn.sm-flag-toolbar.flagged,
+.btn.sm-flag-toolbar.flagged:hover:not(:disabled) {
+  color: #ffe4bd;
 }
 
 /* -------------------------------------------------------------- nav dot -- */

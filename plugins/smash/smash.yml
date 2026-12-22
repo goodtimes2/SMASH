@@ -213,8 +213,10 @@ settings:
   flagged_links:
     displayName: Manually flagged scenes (JSON, managed by the UI)
     description: >-
-      Scenes reported as broken by hand from the scene page's "Report broken
-      link" button (bottom-right corner). The matching link-state tag
+      Scenes reported as broken by hand from a scene page's "Report broken
+      link" action (a pill over a stream-only scene's watch overlay, or a
+      chip in the actions row for a scene with a local file). The matching
+      link-state tag
       ("Off-site link" / "No link") goes on at flag time so the scene lands
       in the "Broken or missing links" repair list, where the panel's
       "Reported broken links" block lists it for repair (marked "Flagged
