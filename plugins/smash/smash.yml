@@ -45,6 +45,14 @@ tasks:
       setting is off.
     defaultArgs:
       mode: performers
+  - name: Fetch Studio Images
+    description: >-
+      Fill the missing StashDB logos for the studios the enabled subscriptions
+      cover. This is the same backfill the sync and tag tasks run
+      automatically - the task exists for starting it on its own. Only the
+      image URL is handed to Stash, which downloads and stores the logo.
+    defaultArgs:
+      mode: studio_images
   - name: Apply Subscription Tags
     description: >-
       Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across

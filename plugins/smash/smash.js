@@ -91,6 +91,7 @@
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
   var TASK_COVERS = "Fetch Cover Images";
   var TASK_PERFORMERS = "Fetch Performer Images";
+  var TASK_STUDIOS = "Fetch Studio Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
 
@@ -2945,6 +2946,7 @@
     var onFullSync = props.onFullSync;
     var onFetchCovers = props.onFetchCovers;
     var onFetchPerformers = props.onFetchPerformers;
+    var onFetchStudios = props.onFetchStudios;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
@@ -3130,6 +3132,17 @@
             onClick: onFetchPerformers,
           },
           "Fetch performers"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Fill the missing StashDB logos for the studios your subscriptions cover - quick, and also runs after every sync.",
+            onClick: onFetchStudios,
+          },
+          "Fetch studios"
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
         h(
@@ -11410,6 +11423,9 @@
           },
           onFetchPerformers: function () {
             queueTask(TASK_PERFORMERS, {});
+          },
+          onFetchStudios: function () {
+            queueTask(TASK_STUDIOS, {});
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
