@@ -14,6 +14,10 @@
  *     a scene with a local file (so nothing floats over the video you are
  *     watching): one click flags the scene into the "Broken or missing
  *     links" repair list, marked "Flagged manually" there,
+ *   - quick scene tags in the scene details toolbar, next to the play / O /
+ *     organized icons: a clock toggles "Watch Later" and a bolt / fire pair
+ *     is a quick good / best rating. Personal tags - the sync, the tag
+ *     reconcile and StashDB never touch them.
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
  *     for subscribed scenes without a local file, and "Hide broken" /
@@ -95,6 +99,12 @@
   var DEFAULT_OFFSITE_TAG = "Off-site link";
   var DEFAULT_NOLINK_TAG = "No link";
   var DEFAULT_BLOCKED_TAG = "Blocked";
+  /* The "1_" prefixes sort these to the top of Stash's tag picker (the
+     picker queries tags by name, ascending). Rename them in the plugin
+     settings if you prefer other names. */
+  var DEFAULT_WATCH_LATER_TAG = "1_watch_later";
+  var DEFAULT_GOOD_TAG = "1_good_bolt";
+  var DEFAULT_BEST_TAG = "1_best_fire";
   var LINK_CHECK_TITLE = "Broken or missing links";
   var DEFAULT_REMIND_DAYS = 14;
   var DEFAULT_MAX_SCENES = 0;
@@ -345,6 +355,29 @@
 
   function settingsBlockedTagName(settings) {
     return settingsNamedTag(settings, "blocked_tag_name", DEFAULT_BLOCKED_TAG);
+  }
+
+  /* Quick-tag names: unlike the tag-name settings above, an explicitly
+     cleared value hides the button instead of falling back to the default
+     (an unset setting keeps the default). */
+  function settingsQuickTagName(settings, key, fallback) {
+    var name = settings && settings[key];
+    if (typeof name === "string") {
+      return name.trim();
+    }
+    return fallback;
+  }
+
+  function settingsWatchLaterTagName(settings) {
+    return settingsQuickTagName(settings, "watch_later_tag_name", DEFAULT_WATCH_LATER_TAG);
+  }
+
+  function settingsGoodTagName(settings) {
+    return settingsQuickTagName(settings, "good_tag_name", DEFAULT_GOOD_TAG);
+  }
+
+  function settingsBestTagName(settings) {
+    return settingsQuickTagName(settings, "best_tag_name", DEFAULT_BEST_TAG);
   }
 
   /* ------------------------------------------------- expiry / lifecycle -- */
@@ -2104,6 +2137,194 @@
   }
 
   /*
+   * Quick scene tags: a clock for "watch later" and a bolt / fire pair for
+   * a quick good / best rating. One click toggles the tag on the scene; the
+   * icon colors up while the tag is on. The tags are personal: the sync,
+   * the tag reconcile and StashDB never touch them.
+   */
+  function sceneHasTagName(scene, name) {
+    var wanted = String(name || "").trim().toLowerCase();
+    if (!wanted || !scene || !scene.tags) {
+      return false;
+    }
+    for (var i = 0; i < scene.tags.length; i++) {
+      var tag = scene.tags[i];
+      if (tag && String(tag.name || "").trim().toLowerCase() === wanted) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* Font Awesome Free 6 icons (CC BY 4.0), inlined so the plugin needs no
+     webfont of its own. */
+  var QUICK_ICONS = {
+    clock: {
+      viewBox: "0 0 512 512",
+      d: "M464 256A208 208 0 1 1 48 256a208 208 0 1 1 416 0zM0 256a256 256 0 1 0 512 0A256 256 0 1 0 0 256zM232 120l0 136c0 8 4 15.5 10.7 20l96 64c11 7.4 25.9 4.4 33.3-6.7s4.4-25.9-6.7-33.3L280 243.2 280 120c0-13.3-10.7-24-24-24s-24 10.7-24 24z",
+    },
+    bolt: {
+      viewBox: "0 0 448 512",
+      d: "M349.4 44.6c5.9-13.7 1.5-29.7-10.6-38.5s-28.6-8-39.9 1.8l-256 224c-10 8.8-13.6 22.9-8.9 35.3S50.7 288 64 288l111.5 0L98.6 467.4c-5.9 13.7-1.5 29.7 10.6 38.5s28.6 8 39.9-1.8l256-224c10-8.8 13.6-22.9 8.9-35.3s-16.6-20.7-30-20.7l-111.5 0L349.4 44.6z",
+    },
+    fire: {
+      viewBox: "0 0 448 512",
+      d: "M159.3 5.4c7.8-7.3 19.9-7.2 27.7 .1c27.6 25.9 53.5 53.8 77.7 84c11-14.4 23.5-30.1 37-42.9c7.9-7.4 20.1-7.4 28 .1c34.6 33 63.9 76.6 84.5 118c20.3 40.8 33.8 82.5 33.8 111.9C448 404.2 348.2 512 224 512C98.4 512 0 404.1 0 276.5c0-38.4 17.8-85.3 45.4-131.7C73.3 97.7 112.7 48.6 159.3 5.4zM225.7 416c25.3 0 47.7-7 68.8-21c42.1-29.4 53.4-88.2 28.1-134.4c-4.5-9-16-9.6-22.5-2l-25.2 29.3c-6.6 7.6-18.5 7.4-24.7-.5c-16.5-21-46-58.5-62.8-79.8c-6.3-8-18.3-8.1-24.7-.1c-33.8 42.5-50.8 69.3-50.8 99.4C112 375.4 162.6 416 225.7 416z",
+    },
+  };
+
+  function QuickIcon(props) {
+    return h(
+      "svg",
+      {
+        className: "sm-quick-icon",
+        viewBox: props.viewBox,
+        "aria-hidden": "true",
+        focusable: "false",
+      },
+      h("path", { fill: "currentColor", d: props.d })
+    );
+  }
+
+  function QuickTagButtons(props) {
+    var scene = props.scene;
+    var shared = useSharedData();
+    var Toast = api.hooks.useToast();
+    var busyState = useState(false);
+    var busy = busyState[0];
+    var setBusy = busyState[1];
+    var overridesState = useState({});
+    var overrides = overridesState[0];
+    var setOverrides = overridesState[1];
+
+    var settings = shared ? shared.settings : null;
+    var sceneId = scene && scene.id != null ? String(scene.id) : "";
+
+    var buttons = [
+      {
+        key: "watch",
+        icon: "clock",
+        label: "Watch later",
+        name: settingsWatchLaterTagName(settings),
+        clears: [],
+      },
+      {
+        key: "good",
+        icon: "bolt",
+        label: "Good",
+        name: settingsGoodTagName(settings),
+        clears: ["best"],
+      },
+      {
+        key: "best",
+        icon: "fire",
+        label: "Best",
+        name: settingsBestTagName(settings),
+        clears: ["good"],
+      },
+    ];
+    var namesByKey = {};
+    buttons.forEach(function (button) {
+      namesByKey[button.key] = button.name;
+    });
+
+    function isActive(key) {
+      if (!namesByKey[key]) {
+        return false;
+      }
+      if (Object.prototype.hasOwnProperty.call(overrides, key)) {
+        return overrides[key];
+      }
+      return sceneHasTagName(scene, namesByKey[key]);
+    }
+
+    function click(button) {
+      if (busy || !sceneId || !button.name) {
+        return;
+      }
+      var on = isActive(button.key);
+      setBusy(true);
+      ensureTagIdByName(button.name)
+        .then(function (tagId) {
+          if (!tagId) {
+            throw new Error('The "' + button.name + '" tag is unavailable');
+          }
+          if (on) {
+            return setSceneTag(sceneId, tagId, "REMOVE");
+          }
+          var ops = [setSceneTag(sceneId, tagId, "ADD")];
+          button.clears.forEach(function (otherKey) {
+            if (!isActive(otherKey)) {
+              return;
+            }
+            ops.push(
+              findTagIdByName(namesByKey[otherKey]).then(function (otherId) {
+                return otherId ? setSceneTag(sceneId, otherId, "REMOVE") : null;
+              })
+            );
+          });
+          return Promise.all(ops);
+        })
+        .then(function () {
+          var next = {};
+          Object.keys(overrides).forEach(function (key) {
+            next[key] = overrides[key];
+          });
+          next[button.key] = !on;
+          button.clears.forEach(function (otherKey) {
+            next[otherKey] = false;
+          });
+          setOverrides(next);
+          setBusy(false);
+        })
+        .catch(function (err) {
+          setBusy(false);
+          Toast.error(
+            "Could not update the tag: " + (err && err.message ? err.message : err)
+          );
+        });
+    }
+
+    function buttonTitle(button, on) {
+      if (on) {
+        return '"' + button.name + '" is on - click to remove the tag';
+      }
+      return 'Tag this scene "' + button.name + '"';
+    }
+
+    var visible = buttons.filter(function (button) {
+      return !!button.name;
+    });
+    if (!visible.length) {
+      return null;
+    }
+
+    return h(
+      Fragment,
+      null,
+      visible.map(function (button) {
+        var on = isActive(button.key);
+        return h(
+          Button,
+          {
+            key: button.key,
+            variant: "minimal",
+            className:
+              "sm-quick-inline sm-quick-inline-" + button.key + (on ? " active" : ""),
+            disabled: busy,
+            title: buttonTitle(button, on),
+            "aria-label": button.label,
+            onClick: function () {
+              click(button);
+            },
+          },
+          h(QuickIcon, QUICK_ICONS[button.icon])
+        );
+      })
+    );
+  }
+
+  /*
    * Appended after <ScenePage>. Uses portals so the watch overlay sits over
    * the missing-video player area and the "Open on <Studio>" chip sits next
    * to the scene action buttons (both are DOM regions we cannot wrap from
@@ -2115,6 +2336,13 @@
 
     var playerTarget = usePortalTarget(".scene-player-container", [sceneId]);
     var toolbarTarget = usePortalTarget(".scene-toolbar", [sceneId]);
+    /* The counters group (play count, O counter, organized) is the second
+       group in the scene details toolbar - the quick tags slot in next to
+       those icons (their CSS order pulls them to the start of the group). */
+    var quickTarget = usePortalTarget(
+      ".scene-toolbar > .scene-toolbar-group:nth-of-type(2)",
+      [sceneId]
+    );
 
     if (!scene) {
       return null;
@@ -2123,30 +2351,40 @@
     var urls = sceneUrls(scene);
     var nodes = [];
 
-    if (!urls.length) {
-      return null;
+    /* Quick tags (watch later / good / best) are pure tags, so they render
+       on every scene - in the details toolbar, next to the play / O /
+       organized icons. */
+    if (quickTarget) {
+      nodes.push(
+        ReactDOM.createPortal(
+          h(QuickTagButtons, { key: "quick-" + sceneId, scene: scene }),
+          quickTarget
+        )
+      );
     }
 
-    /* The flag action is on every scene page with a link - it feeds the
-       repair list for links the automatic check cannot judge (dead pages
-       that still look fine, wrong targets). Where it sits depends on the
-       scene: stream-only scenes get the pill over the watch overlay, while
-       a scene you have locally gets it in the actions row so nothing ever
-       floats over the video you are watching. */
+    /* The watch overlay and the flag action need a link to work on. The
+       flag action feeds the repair list for links the automatic check
+       cannot judge (dead pages that still look fine, wrong targets):
+       stream-only scenes get the pill over the watch overlay, while a scene
+       you have locally gets it in the actions row so nothing ever floats
+       over the video you are watching. */
     if (!sceneHasFiles(scene)) {
-      if (playerTarget) {
-        nodes.push(ReactDOM.createPortal(h(WatchPanel, { scene: scene }), playerTarget));
-      } else {
-        nodes.push(h(WatchPanel, { scene: scene, inline: true }));
+      if (urls.length) {
+        if (playerTarget) {
+          nodes.push(ReactDOM.createPortal(h(WatchPanel, { scene: scene }), playerTarget));
+        } else {
+          nodes.push(h(WatchPanel, { scene: scene, inline: true }));
+        }
+        nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
       }
-      nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
-    } else if (toolbarTarget) {
+    } else if (toolbarTarget && urls.length) {
       nodes.push(
         ReactDOM.createPortal(
           h(
             "span",
             { className: "scene-toolbar-group sm-scene-toolbar-group" },
-            h(OpenOnSiteButton, { scene: scene }),
+            h(OpenOnSiteButton, { key: "open-" + sceneId, scene: scene }),
             h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene, variant: "toolbar" })
           ),
           toolbarTarget

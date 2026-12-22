@@ -19,7 +19,10 @@ tasks:
       cleaned up by the tag reconcile at the end of the run. Cover images are
       fetched by the separate "Fetch Cover Images" task, which this sync
       queues automatically at the end (turn that off with the "Fetch covers
-      after each sync" setting).
+      after each sync" setting). Missing studio logos and performer photos
+      are filled from StashDB as scenes import (the image URL is handed to
+      Stash, which downloads and stores it), and each run backfills the
+      covered studios' missing logos.
     defaultArgs:
       mode: sync
   - name: Fetch Cover Images
@@ -149,6 +152,35 @@ settings:
       Tag applied to scenes that carry a blocked tag but have a local file and
       are therefore kept (downloaded is yours). Removed again when the scene
       no longer carries a blocked tag. Defaults to "Blocked".
+    type: STRING
+  watch_later_tag_name:
+    displayName: Watch later tag name
+    description: >-
+      Tag toggled by the clock button in a scene page's details toolbar
+      (next to the play / O / organized icons). Clicking adds the tag,
+      clicking again removes it. The tag is personal: the sync and the tag reconcile never
+      touch it, and it is never submitted to StashDB. Defaults to
+      "1_watch_later" (the "1_" prefix sorts it to the top of Stash's tag
+      picker); clear the name to hide the button.
+    type: STRING
+  good_tag_name:
+    displayName: Quick rating tag - good
+    description: >-
+      Tag toggled by the bolt button next to the clock in the scene details
+      toolbar - the "not quite fire" step of the quick rating pair (bolt =
+      good, fire = best). The two are one ladder: picking one clears the other, clicking
+      the active one clears it. Never touched by the sync or the tag
+      reconcile. Defaults to "1_good_bolt"; clear the name to hide the
+      button.
+    type: STRING
+  best_tag_name:
+    displayName: Quick rating tag - best
+    description: >-
+      Tag toggled by the fire button - the top of the quick rating pair in
+      the scene details toolbar (bolt = good, fire = best). Picking it clears the "good" tag, clicking
+      it again clears it. Never touched by the sync or the tag reconcile and
+      never submitted to StashDB. Defaults to "Best"; clear the name to hide
+      the button. Defaults to "1_best_fire".
     type: STRING
   blocked_tags:
     displayName: Blocked tags (JSON, managed by the UI)

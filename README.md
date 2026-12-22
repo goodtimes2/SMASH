@@ -17,6 +17,17 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Blazing-fast search, powered by Stash.**
   Your normal Stash experience, upgraded with links where needed.
   No more bs websites.
+- **Quick scene tags.**
+  A clock, bolt and fire button in the scene page's details toolbar, next
+  to the play / O / organized icons: Watch Later plus a quick good / best
+  rating, one click each. The defaults (`1_watch_later`, `1_good_bolt`,
+  `1_best_fire`) sort to the top of Stash's tag picker. Personal tags - the
+  sync and StashDB never touch them.
+- **Studio logos and performer photos.**
+  Imported studios and performers get their StashDB image automatically:
+  new ones at import, the covered studios' missing logos on every sync, and
+  performer photos as their scenes sync. Only the image URL is handed to
+  Stash, which downloads and stores it.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Link repair handling.**
@@ -146,8 +157,10 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Subscribed tag name | `Subscribed` | Tag applied to subscribed content |
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
-Five more tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
-`No link tag`, `Blocked tag name`), the server-side `Export directory` and the
+More tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
+`No link tag`, `Blocked tag name`, plus the quick-tag names `Watch later tag
+name`, `Quick rating tag - good` and `Quick rating tag - best`), the
+server-side `Export directory` and the
 `Fetch covers after each sync` switch live in the same settings list - see
 [Expiry, coverage & prospects](#6-expiry-coverage--prospects),
 [Blocked tags](#blocked-tags) and
@@ -656,6 +669,10 @@ plugins/smash/
   (throttled to the stash-box rate limit); existing scenes are enriched
   additively - titles, details, dates, URLs, performers and tags are never
   cleared, and scenes with local files keep their user-edited metadata.
+  The same sync fills a studio's or performer's missing image from StashDB
+  (the URL is handed to Stash, which downloads and stores it), and every run
+  backfills the covered studios' missing logos - so studio logos and
+  performer photos arrive without a manual step.
 * `Subscribed`, `Sub: <account>` and `Missing` tags are reconciled with
   `bulkSceneUpdate` / `bulkStudioUpdate` after every sync; the `Locked` tag
   follows the account expiry state, and a local-studio → account map
