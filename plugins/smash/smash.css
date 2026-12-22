@@ -946,6 +946,9 @@
    video being watched. Amber once flagged, to match the corner pill. */
 .btn.sm-flag-link {
   color: var(--sm-text-muted);
+  font-family: inherit;
+  font-size: 0.82rem;
+  line-height: inherit;
   padding: 0;
   text-decoration: none;
   vertical-align: baseline;
