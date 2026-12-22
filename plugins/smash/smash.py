@@ -96,6 +96,11 @@ COVERS_REPORT_SETTING = "covers_report"
 # Plugin task queued by the sync when the covers pass should run right after
 # it (must match the task name in smash.yml).
 COVERS_TASK_NAME = "Fetch Cover Images"
+# Performer photos pass ("Fetch Performer Images" task).
+PERFORMERS_REPORT_SETTING = "performer_images_report"
+PERFORMERS_TASK_NAME = "Fetch Performer Images"
+# One StashDB lookup per performer - log progress in batches.
+PERFORMERS_PROGRESS_EVERY = 25
 # Safety cap on the StashDB page walks the covers pass uses to resolve a
 # large missing set; beyond this the rest is resolved one by one.
 COVERS_WALK_PAGE_CAP = 300
@@ -647,6 +652,7 @@ query SM_AllStudios {
     studios {
       id
       name
+      image_path
       urls
       parent_studio {
         id
@@ -668,6 +674,23 @@ query SM_AllTags {
     tags {
       id
       name
+    }
+  }
+}
+"""
+
+Q_ALL_PERFORMERS = """
+query SM_AllPerformers {
+  findPerformers(filter: { per_page: -1 }) {
+    count
+    performers {
+      id
+      name
+      image_path
+      stash_ids {
+        endpoint
+        stash_id
+      }
     }
   }
 }
@@ -718,6 +741,7 @@ mutation SM_StudioCreate($input: StudioCreateInput!) {
   studioCreate(input: $input) {
     id
     name
+    image_path
     parent_studio {
       id
       name
@@ -735,6 +759,7 @@ mutation SM_StudioUpdate($input: StudioUpdateInput!) {
   studioUpdate(input: $input) {
     id
     name
+    image_path
     parent_studio {
       id
       name
@@ -752,6 +777,7 @@ mutation SM_PerformerCreate($input: PerformerCreateInput!) {
   performerCreate(input: $input) {
     id
     name
+    image_path
     stash_ids {
       endpoint
       stash_id
@@ -765,6 +791,7 @@ mutation SM_PerformerUpdate($input: PerformerUpdateInput!) {
   performerUpdate(input: $input) {
     id
     name
+    image_path
     stash_ids {
       endpoint
       stash_id
@@ -785,6 +812,7 @@ query SM_PerformersByStashID($endpoint: String!, $stash_id: String!) {
     performers {
       id
       name
+      image_path
       stash_ids {
         endpoint
         stash_id
@@ -804,6 +832,7 @@ query SM_PerformersByName($name: String!) {
     performers {
       id
       name
+      image_path
       stash_ids {
         endpoint
         stash_id
@@ -913,6 +942,12 @@ mutation SM_SceneUpdate($input: SceneUpdateInput!) {
     id
     title
   }
+}
+"""
+
+M_SCENES_DESTROY = """
+mutation SM_ScenesDestroy($input: ScenesDestroyInput!) {
+  scenesDestroy(input: $input)
 }
 """
 
@@ -1061,11 +1096,14 @@ def build_box_scenes_query(
     urls_are_objects: bool,
     include_images: bool,
     include_updated: bool = True,
+    include_studio_images: bool = True,
 ) -> str:
     date_fields = "release_date\n      date" if include_release_date else "date"
     updated_field = "\n      updated" if include_updated else ""
     urls_field = "urls { url }" if urls_are_objects else "urls"
     image_field = "\n      images { url }" if include_images else ""
+    studio_image_field = "\n        images { url }" if include_studio_images else ""
+    performer_image_field = "\n          images { url }" if include_studio_images else ""
     return f"""
 query SM_BoxScenes($input: SceneQueryInput!) {{
   queryScenes(input: $input) {{
@@ -1084,13 +1122,13 @@ query SM_BoxScenes($input: SceneQueryInput!) {{
         name
         urls {{
           url
-        }}
+        }}{studio_image_field}
         parent {{
           id
-          name
+          name{studio_image_field}
           parent {{
             id
-            name
+            name{studio_image_field}
           }}
         }}
       }}
@@ -1098,7 +1136,7 @@ query SM_BoxScenes($input: SceneQueryInput!) {{
         as
         performer {{
           id
-          name
+          name{performer_image_field}
         }}
       }}
       tags {{
@@ -1131,6 +1169,28 @@ query SM_BoxSceneImagePage($input: SceneQueryInput!) {
       images {
         url
       }
+    }
+  }
+}
+"""
+
+BOX_QUERY_STUDIO_IMAGES = """
+query SM_BoxStudioImages($id: ID!) {
+  findStudio(id: $id) {
+    id
+    images {
+      url
+    }
+  }
+}
+"""
+
+BOX_QUERY_PERFORMER_IMAGES = """
+query SM_BoxPerformerImages($id: ID!) {
+  findPerformer(id: $id) {
+    id
+    images {
+      url
     }
   }
 }
@@ -1513,6 +1573,20 @@ class StashClient(GraphQLClient):
         studio["urls"] = clean
         self.ensure_studio_index().add(studio)
 
+    def update_studio_image(self, studio: Dict[str, Any], url: str) -> None:
+        """Set a studio's image from a URL.
+
+        Only the URL is sent - Stash downloads and stores the image itself.
+        """
+        result = self.gql(
+            M_STUDIO_UPDATE,
+            {"input": {"id": str(studio["id"]), "image": str(url)}},
+        )
+        updated = result.get("studioUpdate") or {}
+        if updated:
+            studio.update(updated)
+        self.ensure_studio_index().add(studio)
+
     def ensure_studio_url(self, studio: Dict[str, Any], url: str) -> bool:
         """Append one URL to a studio's list, unless it is already there.
 
@@ -1576,6 +1650,19 @@ class StashClient(GraphQLClient):
         )
         self._performer_cache[("stash", f"{endpoint}:{box_id}")] = str(performer["id"])
 
+    def update_performer_image(self, performer: Dict[str, Any], url: str) -> None:
+        """Set a performer's image from a URL.
+
+        Only the URL is sent - Stash downloads and stores the image itself.
+        """
+        result = self.gql(
+            M_PERFORMER_UPDATE,
+            {"input": {"id": str(performer["id"]), "image": str(url)}},
+        )
+        updated = result.get("performerUpdate") or {}
+        if updated:
+            performer.update(updated)
+
     def create_performer(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         result = self.gql(M_PERFORMER_CREATE, {"input": payload})
         performer = result.get("performerCreate") or {}
@@ -1633,6 +1720,20 @@ class StashClient(GraphQLClient):
         data = self.gql(Q_SCENE, {"id": scene_id})
         scene = data.get("findScene")
         return scene if isinstance(scene, dict) else None
+
+    def bulk_destroy_scenes(self, scene_ids: Sequence[str]) -> None:
+        """Delete scenes with Stash's bulk destroy (the standard UI path).
+
+        Only ids are sent; file deletion is left off - these are fileless
+        scenes by construction.
+        """
+        clean = [str(scene_id) for scene_id in scene_ids if str(scene_id)]
+        if not clean:
+            return
+        self.gql(
+            M_SCENES_DESTROY,
+            {"input": {"ids": clean, "delete_file": False, "delete_generated": False}},
+        )
 
     def destroy_scene(self, scene_id: str) -> None:
         """Delete a scene (used by the blocked-tags cleanup - fileless only)."""
@@ -1776,6 +1877,7 @@ class StashBoxClient(GraphQLClient):
         self.scene_variant = 0  # index into the scenes query variants
         self.studio_query_variant = 0
         self.sub_studios_variant = 0
+        self.include_studio_images = True  # studio/performer images in scene queries
 
     def throttle(self, extra_interval: float = 0.0) -> None:
         """Sleep until the next StashDB request slot and claim it.
@@ -1800,8 +1902,10 @@ class StashBoxClient(GraphQLClient):
     def query_scenes(self, input_obj: Dict[str, Any]) -> Dict[str, Any]:
         # The sync no longer needs scene images - the covers pass fetches them
         # in its own rate-limited run - so the variants only degrade over
-        # release_date / urls / updated. ``build_box_scenes_query`` keeps the
-        # include_images parameter for callers that do need them.
+        # release_date / urls / updated. Studio and performer images ride
+        # along when the schema has them (the sync uses them to fill studio
+        # logos and performer photos); a schema without them flips the flag
+        # off once and the sync keeps going without.
         variants = [
             (True, True, True),
             (False, True, True),
@@ -1813,7 +1917,11 @@ class StashBoxClient(GraphQLClient):
         while self.scene_variant < len(variants):
             include_release_date, urls_are_objects, include_updated = variants[self.scene_variant]
             query = build_box_scenes_query(
-                include_release_date, urls_are_objects, False, include_updated
+                include_release_date,
+                urls_are_objects,
+                False,
+                include_updated,
+                include_studio_images=self.include_studio_images,
             )
             try:
                 data = self.gql(query, {"input": input_obj})
@@ -1835,6 +1943,12 @@ class StashBoxClient(GraphQLClient):
                     log_info(
                         "StashDB schema has no scene 'updated' field; incremental sync "
                         "will fall back to full walks"
+                    )
+                    continue
+                if "images" in lowered and self.include_studio_images:
+                    self.include_studio_images = False
+                    log_debug(
+                        "StashDB schema has no studio/performer images; adapting query"
                     )
                     continue
                 raise
@@ -1864,6 +1978,52 @@ class StashBoxClient(GraphQLClient):
         """One queryScenes page of scene ids + image URLs (covers pass)."""
         data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
         return data.get("queryScenes") or {"count": 0, "scenes": []}
+
+    def studio_image_url(self, studio_id: str) -> Optional[str]:
+        """First image URL of one stash-box studio (None when it has none).
+
+        Used by the covered-studios backfill to resolve a missing logo.
+        Schemas without the studio images field resolve to None.
+        """
+        try:
+            data = self.gql(BOX_QUERY_STUDIO_IMAGES, {"id": studio_id})
+        except GraphQLResponseError as exc:
+            message = str(exc).lower()
+            if "images" in message:
+                log_debug("StashDB schema has no studio images; studio logos cannot be resolved")
+                return None
+            if "findstudio" in message:
+                log_debug("StashDB schema has no findStudio query; studio logos cannot be resolved")
+                return None
+            raise
+        studio = data.get("findStudio") or {}
+        for image in studio.get("images") or []:
+            if isinstance(image, dict) and image.get("url"):
+                return str(image["url"])
+        return None
+
+    def performer_image_url(self, performer_id: str) -> Optional[str]:
+        """First image URL of one stash-box performer (None when it has none).
+
+        Used by the performer photos pass. Schemas without the performer
+        images field resolve to None.
+        """
+        try:
+            data = self.gql(BOX_QUERY_PERFORMER_IMAGES, {"id": performer_id})
+        except GraphQLResponseError as exc:
+            message = str(exc).lower()
+            if "images" in message:
+                log_debug("StashDB schema has no performer images; photos cannot be resolved")
+                return None
+            if "findperformer" in message:
+                log_debug("StashDB schema has no findPerformer query; photos cannot be resolved")
+                return None
+            raise
+        performer = data.get("findPerformer") or {}
+        for image in performer.get("images") or []:
+            if isinstance(image, dict) and image.get("url"):
+                return str(image["url"])
+        return None
 
     # ------------------------------------------------------------ studios --
 
@@ -2026,6 +2186,7 @@ def normalize_box_scene(raw: Dict[str, Any]) -> Dict[str, Any]:
                 {
                     "id": str(performer_id),
                     "name": performer.get("name") or f"Performer {performer_id}",
+                    "image": box_image_url(performer),
                 }
             )
 
@@ -2075,6 +2236,30 @@ def box_studio_urls(box_studio: Optional[Dict[str, Any]]) -> List[str]:
             if clean not in urls:
                 urls.append(clean)
     return urls
+
+
+def box_image_url(box_item: Optional[Dict[str, Any]]) -> str:
+    """First image URL of a StashDB studio/performer dict ("" when none).
+
+    The URL is handed to Stash as-is (studioUpdate / performerUpdate
+    ``image``) - Stash downloads and stores the image itself.
+    """
+    if not isinstance(box_item, dict):
+        return ""
+    for image in box_item.get("images") or []:
+        if isinstance(image, dict) and image.get("url"):
+            return str(image["url"]).strip()
+    return ""
+
+
+def has_custom_image(entity: Dict[str, Any]) -> bool:
+    """True when a local studio/performer has its own image.
+
+    ``image_path`` is always set - without a custom image Stash points it
+    at the placeholder (``...&default=true``), so that marker decides.
+    """
+    path = str(entity.get("image_path") or "")
+    return bool(path) and "default=true" not in path
 
 
 def studio_name_slug(name: str) -> str:
@@ -2211,6 +2396,7 @@ class SyncOptions:
     export_path: str = ""
     tag_enabled: bool = True
     auto_covers: bool = True  # chain the "Fetch Cover Images" task after a sync
+    auto_performer_images: bool = True  # chain the performer photos pass after a sync
     max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
     box_page_size: int = 100  # stash-box max page size
     url_rewrites: List[Dict[str, Any]] = field(default_factory=list)
@@ -2243,9 +2429,9 @@ class SyncOptions:
         options.only_target = str(target_raw).strip() or None
 
         limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
-        if options.mode == "covers":
-            # Covers mode: only an explicit limit caps the run. The sync's
-            # per-studio import setting must not throttle cover fetching.
+        if options.mode in ("covers", "performers"):
+            # Covers/performer mode: only an explicit limit caps the run. The
+            # sync's per-studio import setting must not throttle image fetching.
             limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", 0)
         try:
             options.limit = int(limit_raw)
@@ -2318,6 +2504,12 @@ class SyncOptions:
         options.auto_covers = cls._as_bool(settings.get("auto_covers"), True)
         if "auto_covers" in task_args:
             options.auto_covers = cls._as_bool(task_args.get("auto_covers"), options.auto_covers)
+
+        options.auto_performer_images = cls._as_bool(settings.get("auto_performer_images"), True)
+        if "auto_performer_images" in task_args:
+            options.auto_performer_images = cls._as_bool(
+                task_args.get("auto_performer_images"), options.auto_performer_images
+            )
 
         scene_arg = task_args.get("scene_id")
         options.submit_scene_id = str(scene_arg).strip() if scene_arg else None
@@ -2615,6 +2807,8 @@ class SyncEngine:
 
         self._studio_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
         self._performer_id_cache: Dict[Tuple[str, str], Optional[str]] = {}
+        # StashDB studio image URL per box studio id (queried once per run).
+        self._studio_image_cache: Dict[str, Optional[str]] = {}
         # Member-area host of the target currently being processed (set in
         # run_target when the entry is flagged "via member").
         self._active_member_host: Optional[str] = None
@@ -2652,7 +2846,12 @@ class SyncEngine:
             "blocked_untagged": 0,
             "errors": 0,
             "studios_created": 0,
+            "studio_images": 0,
             "performers_created": 0,
+            "performers_missing": 0,
+            "performers_fetched": 0,
+            "performers_failed": 0,
+            "performers_no_image": 0,
             "tags_created": 0,
             "scenes_tagged": 0,
             "scenes_untagged": 0,
@@ -2707,6 +2906,9 @@ class SyncEngine:
             box_urls = box_studio_urls(box_studio)
             if box_urls:
                 payload["urls"] = box_urls
+            image_url = box_image_url(box_studio)
+            if image_url:
+                payload["image"] = image_url
             payload["stash_ids"] = [{"endpoint": self.endpoint, "stash_id": box_id}]
             try:
                 created = self.stash.create_studio(payload)
@@ -2739,6 +2941,13 @@ class SyncEngine:
                 box_urls = box_studio_urls(box_studio)
                 if box_urls:
                     self.stash.update_studio_urls(local, box_urls)
+
+            # Fill a studio's missing logo from StashDB. The URL is handed
+            # to Stash as-is; Stash downloads and stores the image.
+            if not has_custom_image(local):
+                image_url = box_image_url(box_studio)
+                if image_url:
+                    self.fill_studio_image(local, image_url)
 
             self._link_studio_page(local, box_id, (box_studio.get("name") or "").strip())
 
@@ -2789,6 +2998,11 @@ class SyncEngine:
             existing = self.stash.find_performer_by_stash_id(self.endpoint, performer_id)
             if existing:
                 self._performer_id_cache[cache_key] = str(existing["id"])
+                # Fill a missing performer photo from StashDB (the URL is
+                # handed to Stash as-is). Dicts without image_path are cache
+                # stubs from an earlier full resolve in this run.
+                if "image_path" in existing:
+                    self.fill_performer_image(existing, box_performer)
                 return str(existing["id"])
 
         if name:
@@ -2797,6 +3011,7 @@ class SyncEngine:
                 performer = matches[0]
                 if performer_id and not self.options.dry_run:
                     self.stash.attach_performer_stash_id(performer, self.endpoint, performer_id)
+                self.fill_performer_image(performer, box_performer)
                 self._performer_id_cache[cache_key] = str(performer["id"])
                 return str(performer["id"])
 
@@ -2810,6 +3025,9 @@ class SyncEngine:
         payload: Dict[str, Any] = {"name": name}
         if performer_id:
             payload["stash_ids"] = [{"endpoint": self.endpoint, "stash_id": performer_id}]
+        image_url = box_image_url(box_performer)
+        if image_url:
+            payload["image"] = image_url
         try:
             created = self.stash.create_performer(payload)
             self.stats["performers_created"] += 1
@@ -2842,6 +3060,77 @@ class SyncEngine:
             log_warning(f"Could not create tag '{name}': {exc}")
             self.stats["errors"] += 1
             return None
+
+    def fill_studio_image(self, local: Dict[str, Any], image_url: str) -> bool:
+        """Set a studio's image from a StashDB URL.
+
+        Only the URL is handed over - Stash downloads and stores the image
+        itself (studioUpdate ``image``), so nothing is fetched here. Used at
+        resolve time (a studio seen in a scene) and by the covered-studios
+        backfill.
+        """
+        if self.options.dry_run or not local or not image_url:
+            return False
+        try:
+            self.stash.update_studio_image(local, image_url)
+        except ApiError as exc:
+            log_warning(f"Could not fetch the studio image for '{local.get('name')}': {exc}")
+            return False
+        log_debug(f"Studio image for '{local.get('name')}': {image_url}")
+        return True
+
+    def fill_performer_image(self, local: Dict[str, Any], box_performer: Dict[str, Any]) -> bool:
+        """Set a performer's missing photo from the StashDB record (URL only)."""
+        if self.options.dry_run or not local or has_custom_image(local):
+            return False
+        image_url = box_image_url(box_performer)
+        if not image_url:
+            return False
+        try:
+            self.stash.update_performer_image(local, image_url)
+        except ApiError as exc:
+            log_warning(f"Could not fetch the performer image for '{local.get('name')}': {exc}")
+            return False
+        log_debug(f"Performer image for '{local.get('name')}': {image_url}")
+        return True
+
+    def backfill_studio_images(self, index: StudioIndex, allowed: Set[str]) -> int:
+        """Fill missing logos for studios covered by the enabled subscriptions.
+
+        The scene-import enrichment only touches studios seen in a scraped
+        scene, so incremental runs would leave already-imported studios
+        without a logo. This walks the covered set once per run (a no-op
+        after the first fill) and resolves each missing studio's image URL
+        from StashDB - Stash downloads and stores the image itself.
+        """
+        if not allowed:
+            return 0
+        if self.options.dry_run:
+            log_debug("DRY RUN - not fetching studio images")
+            return 0
+        filled = 0
+        for studio_id in sorted(allowed):
+            local = index.by_id.get(str(studio_id))
+            if local is None or has_custom_image(local):
+                continue
+            box_id = ""
+            for stash_id in local.get("stash_ids") or []:
+                if stash_id.get("endpoint") == self.endpoint and stash_id.get("stash_id"):
+                    box_id = str(stash_id["stash_id"])
+                    break
+            if not box_id:
+                continue
+            if box_id not in self._studio_image_cache:
+                self._studio_image_cache[box_id] = self.box.studio_image_url(box_id)
+            image_url = self._studio_image_cache.get(box_id)
+            if not image_url:
+                continue
+            if self.fill_studio_image(local, image_url):
+                filled += 1
+        if filled:
+            self.stats["studio_images"] += filled
+            log_info(f"Studio images: filled {filled} missing logo(s) from StashDB")
+        return filled
 
     @staticmethod
     def fetch_cover_data_uri(session: requests.Session, url: str) -> Optional[str]:
@@ -3447,6 +3736,9 @@ class SyncEngine:
         self._save_studio_map(studio_map)
         ok_hosts = collect_ok_hosts(self.state, self.stash.get_plugin_settings())
         self._save_studio_hosts(index)
+        # Studios whose scenes were not re-synced this run still get their
+        # missing logo from StashDB (no-op once a studio has one).
+        self.backfill_studio_images(index, allowed_all)
 
         if not allowed_all:
             log_warning("Tag reconcile: no enabled subscriptions resolved to local studios; nothing to do")
@@ -3788,6 +4080,7 @@ class SyncEngine:
         if blocked_scenes:
             deleted = 0
             kept: List[str] = []
+            doomed: List[str] = []
             for scene_id, has_files in blocked_scenes.items():
                 if has_files:
                     kept.append(scene_id)
@@ -3795,13 +4088,19 @@ class SyncEngine:
                 if self.options.dry_run:
                     deleted += 1
                     continue
+                doomed.append(scene_id)
+            # The standard Stash bulk delete (the same mutation the UI uses
+            # for a selection). Fileless scenes only; nothing on disk is
+            # touched.
+            for start in range(0, len(doomed), 100):
+                chunk = doomed[start : start + 100]
                 try:
-                    self.stash.destroy_scene(scene_id)
-                    deleted += 1
+                    self.stash.bulk_destroy_scenes(chunk)
+                    deleted += len(chunk)
                 except ApiError as exc:
-                    log_warning(f"Could not delete blocked scene {scene_id}: {exc}")
+                    log_warning(f"Could not delete blocked scenes: {exc}")
                     self.stats["errors"] += 1
-                    kept.append(scene_id)
+                    kept.extend(chunk)
             if kept and not self.options.dry_run:
                 keep_ids = sorted(kept)
                 self.stash.bulk_scene_tags(keep_ids, subscribed_tag_id, "REMOVE")
@@ -4744,14 +5043,130 @@ class SyncEngine:
                 log_progress(position / total)
         return self._finish_covers(fetched=fetched, failed=failed, no_image=no_image, total_missing=total_missing, started=started)
 
-    def _covers_task_queued(self) -> bool:
-        """True when a covers task is already queued or running on the server."""
+    def _task_queued(self, task_name: str) -> bool:
+        """True when one of this plugin's tasks is already queued or running."""
         try:
             jobs = self.stash.job_queue()
         except ApiError as exc:
             log_debug(f"Could not inspect the job queue: {exc}")
             return False
-        return any(COVERS_TASK_NAME in str(job.get("description") or "") for job in jobs)
+        return any(task_name in str(job.get("description") or "") for job in jobs)
+
+    def _performers_missing_images(self) -> List[Tuple[str, str]]:
+        """(local performer id, StashDB performer id) for performers missing a photo.
+
+        Only performers linked to the active stash-box endpoint are resolved -
+        the others have no image source. Placeholder image paths (Stash's
+        ``...&default=true`` marker) count as missing.
+        """
+        data = self.stash.gql(Q_ALL_PERFORMERS)
+        performers = ((data.get("findPerformers") or {}).get("performers")) or []
+        missing: List[Tuple[str, str]] = []
+        seen: Set[str] = set()
+        for performer in performers:
+            if has_custom_image(performer):
+                continue
+            box_id = ""
+            for entry in performer.get("stash_ids") or []:
+                if str(entry.get("endpoint") or "") == self.endpoint:
+                    box_id = str(entry.get("stash_id") or "")
+                    break
+            performer_id = str(performer.get("id") or "")
+            if box_id and performer_id and box_id not in seen:
+                seen.add(box_id)
+                missing.append((performer_id, box_id))
+        return missing
+
+    def run_performers(self) -> Dict[str, Any]:
+        """Fetch StashDB photos for performers missing one.
+
+        Only the image URL is handed to Stash (performerUpdate ``image``) -
+        Stash downloads and stores the photo itself. The missing set is
+        recomputed from the local database on every run, so the pass is
+        resumable; StashDB lookups share the configured requests/min budget
+        through the stash-box throttle.
+        """
+        if self.box is None:
+            raise ApiError(
+                "No StashDB endpoint/API key available. Configure StashDB under "
+                "Settings -> Metadata Providers, or set the overrides on the "
+                f"SMASH page ({PLUGIN_PAGE})."
+            )
+
+        started = time.monotonic()
+        missing = self._performers_missing_images()
+        total_missing = len(missing)
+        self.stats["performers_missing"] = total_missing
+        max_fetch = self.options.limit or 0
+        if max_fetch:
+            missing = missing[:max_fetch]
+
+        if not missing:
+            log_info("Performers: every linked performer already has a photo; nothing to do")
+            return self._finish_performers(
+                fetched=0, failed=0, no_image=0, total_missing=total_missing, started=started
+            )
+
+        if self.options.dry_run:
+            log_info(f"DRY RUN: would fetch photos for {len(missing)} performer(s)")
+            result = self._finish_performers(
+                fetched=0, failed=0, no_image=0, total_missing=total_missing, started=started
+            )
+            result["would_fetch"] = len(missing)
+            return result
+
+        log_info(f"Performers: {len(missing)} performer(s) missing a photo, resolving StashDB images ...")
+        fetched = failed = no_image = 0
+        total = len(missing)
+        for position, (performer_id, box_id) in enumerate(missing, start=1):
+            image_url = self.box.performer_image_url(box_id)
+            if not image_url:
+                no_image += 1
+            else:
+                try:
+                    self.stash.update_performer_image({"id": performer_id}, image_url)
+                    fetched += 1
+                except ApiError as exc:
+                    failed += 1
+                    log_warning(f"Could not store the photo for performer {performer_id}: {exc}")
+            if position % PERFORMERS_PROGRESS_EVERY == 0 or position == total:
+                log_info(
+                    f"Performers: {position}/{total} processed "
+                    f"({fetched} fetched, {no_image} without image, {failed} failed)"
+                )
+                log_progress(position / total)
+        return self._finish_performers(
+            fetched=fetched, failed=failed, no_image=no_image, total_missing=total_missing, started=started
+        )
+
+    def _finish_performers(
+        self, *, fetched: int, failed: int, no_image: int, total_missing: int, started: float
+    ) -> Dict[str, Any]:
+        """Store the performer photos report setting and build the task result."""
+        remaining = max(total_missing - fetched, 0)
+        report = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "missing": total_missing,
+            "fetched": fetched,
+            "failed": failed,
+            "no_image": no_image,
+            "remaining": remaining,
+            "duration_s": round(time.monotonic() - started, 1),
+        }
+        self.stats["performers_missing"] = total_missing
+        self.stats["performers_fetched"] = fetched
+        self.stats["performers_failed"] = failed
+        self.stats["performers_no_image"] = no_image
+        if self.options.dry_run:
+            log_debug(f"DRY RUN - not storing the performer photos report: {json.dumps(report)}")
+        else:
+            try:
+                self.stash.save_plugin_setting(PERFORMERS_REPORT_SETTING, json.dumps(report))
+            except ApiError as exc:
+                log_warning(f"Could not store the performer photos report: {exc}")
+        result = dict(report)
+        result.pop("finished_at")
+        return result
 
     def run_sync(self) -> Dict[str, Any]:
         targets = collect_targets(self.state)
@@ -4833,7 +5248,7 @@ class SyncEngine:
         # server (tasks are serialized, so it starts right after this one). If
         # queueing is unavailable, run the pass inline instead.
         if self.options.auto_covers and not self.options.dry_run:
-            if self._covers_task_queued():
+            if self._task_queued(COVERS_TASK_NAME):
                 log_info(f"'{COVERS_TASK_NAME}' is already queued or running; not queueing it again")
             else:
                 job_id: Optional[str] = None
@@ -4857,6 +5272,24 @@ class SyncEngine:
                             f"Covers: {covers['fetched']} fetched, {covers['no_image']} without an "
                             f"image, {covers['failed']} failed; {covers['remaining']} still missing"
                         )
+
+        # Chain the performer photos pass too: tasks are serialized, so it
+        # starts after the covers pass and fills the photos the import left
+        # blank. Only the image URL is handed to Stash.
+        if self.options.auto_performer_images and not self.options.dry_run:
+            if self._task_queued(PERFORMERS_TASK_NAME):
+                log_info(f"'{PERFORMERS_TASK_NAME}' is already queued or running; not queueing it again")
+            else:
+                performers_job: Optional[str] = None
+                try:
+                    performers_job = self.stash.run_plugin_task(PERFORMERS_TASK_NAME)
+                except ApiError as exc:
+                    log_warning(
+                        f"Could not queue the '{PERFORMERS_TASK_NAME}' task ({exc}); "
+                        "run it from Settings -> Tasks when needed"
+                    )
+                if performers_job:
+                    log_info(f"Queued '{PERFORMERS_TASK_NAME}' as job {performers_job}; it runs after this task")
 
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
@@ -5345,6 +5778,28 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 )
         return "\n".join(lines)
 
+    if mode == "performers":
+        missing = result.get("missing", 0)
+        if not missing:
+            lines.append(f"{prefix}Performers: every linked performer already has a photo; nothing to do.")
+        elif options.dry_run:
+            lines.append(
+                f"{prefix}Performers: {missing} performer(s) missing a photo; would fetch "
+                f"{result.get('would_fetch', 0)}."
+            )
+        else:
+            lines.append(
+                f"{prefix}Performers: {missing} performer(s) were missing a photo; "
+                f"{result.get('fetched', 0)} fetched, {result.get('no_image', 0)} without a "
+                f"StashDB image, {result.get('failed', 0)} failed."
+            )
+            remaining = result.get("remaining", 0)
+            if remaining:
+                lines.append(
+                    f"  {remaining} still missing - re-run this task (or let the next sync continue)."
+                )
+        return "\n".join(lines)
+
     if engine is not None:
         stats = engine.stats
         lines.append(
@@ -5418,7 +5873,7 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "covers", "status", "export", "submit"):
+    if mode in ("sync", "covers", "performers", "status", "export", "submit"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -5429,6 +5884,11 @@ def main(argv: Sequence[str]) -> int:
         elif not api_key and mode == "covers":
             log_warning(
                 "No StashDB API key configured; cover images cannot be resolved. "
+                "Set one under Settings -> Metadata Providers -> Stash-boxes."
+            )
+        elif not api_key and mode == "performers":
+            log_warning(
+                "No StashDB API key configured; performer photos cannot be resolved. "
                 "Set one under Settings -> Metadata Providers -> Stash-boxes."
             )
         elif not api_key and mode == "export":
@@ -5471,6 +5931,9 @@ def main(argv: Sequence[str]) -> int:
             summary = format_summary(mode, options, engine, result)
         elif mode == "covers":
             result = engine.run_covers()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "performers":
+            result = engine.run_performers()
             summary = format_summary(mode, options, engine, result)
         elif mode == "reconcile":
             result = engine.run_reconcile()

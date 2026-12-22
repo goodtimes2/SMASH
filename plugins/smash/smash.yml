@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 26.12.22
+version: 26.12.22.2
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -19,7 +19,10 @@ tasks:
       cleaned up by the tag reconcile at the end of the run. Cover images are
       fetched by the separate "Fetch Cover Images" task, which this sync
       queues automatically at the end (turn that off with the "Fetch covers
-      after each sync" setting).
+      after each sync" setting). Missing studio logos and performer photos
+      are filled from StashDB as scenes import (the image URL is handed to
+      Stash, which downloads and stores it), and each run backfills the
+      covered studios' missing logos.
     defaultArgs:
       mode: sync
   - name: Fetch Cover Images
@@ -31,6 +34,17 @@ tasks:
       "Fetch covers after each sync" setting is off.
     defaultArgs:
       mode: covers
+  - name: Fetch Performer Images
+    description: >-
+      Fetch the missing performer photos from StashDB for performers linked to
+      the configured stash-box. Only the image URL is handed to Stash, which
+      downloads and stores it; lookups stay inside the StashDB requests/min
+      budget. Resumable: performers that already have a photo are skipped and
+      re-running continues where the last run stopped. Queued automatically
+      after each sync unless the "Fetch performer images after each sync"
+      setting is off.
+    defaultArgs:
+      mode: performers
   - name: Apply Subscription Tags
     description: >-
       Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across
@@ -92,6 +106,13 @@ settings:
       Written by the "Fetch Cover Images" task: how many covers the last run
       fetched, failed or found missing on StashDB. Rendered on the SMASH page.
     type: STRING
+  performer_images_report:
+    displayName: Performer photos report (JSON, managed by the photos task)
+    description: >-
+      Written by the "Fetch Performer Images" task: how many photos the last
+      run fetched, failed or found missing on StashDB. Rendered on the SMASH
+      page.
+    type: STRING
   auto_covers:
     displayName: Fetch covers after each sync
     description: >-
@@ -99,6 +120,16 @@ settings:
       when it finishes, so imported scenes get their covers without a second
       manual step. Turn it off to fetch covers only when you run the task
       yourself.
+    type: BOOLEAN
+  auto_performer_images:
+    displayName: Fetch performer images after each sync
+    description: >-
+      When enabled (default), each sync queues the "Fetch Performer Images"
+      task when it finishes, so imported performers get their photos without
+      a second manual step. The pass looks up each linked performer on
+      StashDB (one request per performer, paced), so the first run on a large
+      library takes a while; later runs only fill what is still missing. Turn
+      it off to fetch photos only when you run the task yourself.
     type: BOOLEAN
   sync_watermarks:
     displayName: Sync watermarks (JSON, managed by the sync task)
@@ -149,6 +180,35 @@ settings:
       Tag applied to scenes that carry a blocked tag but have a local file and
       are therefore kept (downloaded is yours). Removed again when the scene
       no longer carries a blocked tag. Defaults to "Blocked".
+    type: STRING
+  watch_later_tag_name:
+    displayName: Watch later tag name
+    description: >-
+      Tag toggled by the clock button in a scene page's details toolbar
+      (next to the play / O / organized icons). Clicking adds the tag,
+      clicking again removes it. The tag is personal: the sync and the tag reconcile never
+      touch it, and it is never submitted to StashDB. Defaults to
+      "1_watch_later" (the "1_" prefix sorts it to the top of Stash's tag
+      picker); clear the name to hide the button.
+    type: STRING
+  good_tag_name:
+    displayName: Quick rating tag - good
+    description: >-
+      Tag toggled by the bolt button next to the clock in the scene details
+      toolbar - the "not quite fire" step of the quick rating pair (bolt =
+      good, fire = best). The two are one ladder: picking one clears the other, clicking
+      the active one clears it. Never touched by the sync or the tag
+      reconcile. Defaults to "1_good_bolt"; clear the name to hide the
+      button.
+    type: STRING
+  best_tag_name:
+    displayName: Quick rating tag - best
+    description: >-
+      Tag toggled by the fire button - the top of the quick rating pair in
+      the scene details toolbar (bolt = good, fire = best). Picking it clears the "good" tag, clicking
+      it again clears it. Never touched by the sync or the tag reconcile and
+      never submitted to StashDB. Defaults to "Best"; clear the name to hide
+      the button. Defaults to "1_best_fire".
     type: STRING
   blocked_tags:
     displayName: Blocked tags (JSON, managed by the UI)
