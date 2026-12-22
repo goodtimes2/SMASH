@@ -2178,7 +2178,7 @@
           title: title,
           onClick: toggle,
         },
-        busy ? "\u2026" : "\u2691 " + (entry ? "Flagged" : "Report broken")
+        busy ? "\u2026" : "\u2691 " + label
       );
     }
     /* Pill variant: floats over the player area of a stream-only scene. */
