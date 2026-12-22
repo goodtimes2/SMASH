@@ -2397,7 +2397,10 @@
     var sceneId = scene ? scene.id : null;
 
     var playerTarget = usePortalTarget(".scene-player-container", [sceneId]);
-    var toolbarTarget = usePortalTarget(".scene-toolbar", [sceneId]);
+    /* The plugin's scene actions get their own line under the stock scene
+       toolbar: portal into the header wrapper, so React appends the row
+       after .scene-toolbar and before the tabs. */
+    var actionsTarget = usePortalTarget(".scene-tabs > div:first-child", [sceneId]);
     /* The counters group (play count, O counter, organized) is the second
        group in the scene details toolbar - the quick tags slot in next to
        those icons (their CSS order pulls them to the start of the group). */
@@ -2440,16 +2443,16 @@
         }
         nodes.push(h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene }));
       }
-    } else if (toolbarTarget && urls.length) {
+    } else if (actionsTarget && urls.length) {
       nodes.push(
         ReactDOM.createPortal(
           h(
-            "span",
-            { className: "scene-toolbar-group sm-scene-toolbar-group" },
+            "div",
+            { className: "sm-scene-actions" },
             h(OpenOnSiteButton, { key: "open-" + sceneId, scene: scene }),
             h(FlagBrokenButton, { key: "flag-" + sceneId, scene: scene, variant: "toolbar" })
           ),
-          toolbarTarget
+          actionsTarget
         )
       );
     }
