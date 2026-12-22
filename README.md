@@ -372,7 +372,9 @@ identify by URL* or assign the file; the plugin will detect
 ### Filter integration
 
 * Click **Subscribed Only** in the scenes toolbar to jump to a scene list
-  filtered by the `Subscribed` tag.
+  filtered by the `Subscribed` tag. **Local only** narrows the same view to
+  the scenes that have a local file (a file-count criterion, no tags
+  involved); it refines the current filter and clicks off the same way.
 * Click **Missing downloads** to see subscribed scenes with no local file
   (the `Missing` tag).
 * Both are refinements: when a search or another filter is already applied

@@ -20,9 +20,10 @@
  *     reconcile and StashDB never touch them.
  *   - a "Subscribed Only" toggle in the scenes list toolbar that filters the
  *     wall down to the subscription tag, plus a "Missing downloads" toggle
- *     for subscribed scenes without a local file, and "Hide broken" /
- *     "Show broken" toggles around the link-state tags (out of the way, or
- *     only the broken streaming links),
+ *     for subscribed scenes without a local file, a "Local only" toggle for
+ *     scenes with a file, and "Hide broken" / "Show broken" toggles around
+ *     the link-state tags (out of the way, or only the broken streaming
+ *     links),
  *   - expiry-aware treatments: stream-only scenes of expired accounts get a
  *     locked badge / renew overlay, and the nav link shows a dot when a
  *     subscription is expired or expiring,
@@ -2506,6 +2507,46 @@
 
   /* Same pattern for the "Missing" tag: subscribed scenes without a local
      file (reconciled by the tag task). */
+  /* "Local only": keep just the scenes that have a local file. A plain
+     Stash file-count criterion (above zero), refining the current filter
+     like the other toolbar toggles - clicks off the same way. */
+  function LocalOnlyToggle() {
+    var target = usePortalTarget(".filtered-list-toolbar", []);
+    var history = Router.useHistory();
+    var location = Router.useLocation();
+
+    if (!target) {
+      return null;
+    }
+
+    var criterion = encodeFilterCriterion({
+      type: "file_count",
+      modifier: "GREATER_THAN",
+      value: { value: 0 },
+    });
+    var isActive = searchHasCriterion(location.search, criterion);
+    var targetUrl = sceneUrlWithCriterion(location.search, criterion, isActive);
+
+    var button = h(
+      Button,
+      {
+        variant: isActive ? "primary" : "secondary",
+        className: "sm-subscribed-toggle sm-toolbar-btn",
+        title: isActive
+          ? "Showing only scenes with a local file - click to take it off (your other filters stay)"
+          : "Also show only scenes with a local file (a file-count filter) - your current filters and tags stay",
+        onClick: function () {
+          if (targetUrl) {
+            history.push(targetUrl);
+          }
+        },
+      },
+      "Local only"
+    );
+
+    return ReactDOM.createPortal(button, target);
+  }
+
   function MissingDownloadsToggle() {
     var shared = useSharedData();
     var missingName = shared ? settingsMissingTagName(shared.settings) : null;
@@ -11616,6 +11657,7 @@
       patchResult(arguments),
       h(SubscribedOnlyToggle, null),
       h(MissingDownloadsToggle, null),
+      h(LocalOnlyToggle, null),
       h(BrokenScenesToggle, { key: "hide-broken", mode: "hide" }),
       h(BrokenScenesToggle, { key: "show-broken", mode: "show" })
     );
