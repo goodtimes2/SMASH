@@ -26,8 +26,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Studio logos and performer photos.**
   Imported studios and performers get their StashDB image automatically:
   new ones at import, the covered studios' missing logos on every sync, and
-  performer photos as their scenes sync. Only the image URL is handed to
-  Stash, which downloads and stores it.
+  the rest from the **Fetch Performer Images** pass (one paced lookup per
+  performer, resumable, queued after each sync). Only the image URL is
+  handed to Stash, which downloads and stores it.
 - **Stats for streams, not just local plays.**
   Play count, last played, history - tracked.
 - **Link repair handling.**
@@ -139,6 +140,13 @@ has a **Collapse all / Expand all** control. Collapsing only hides an
 account's settings and studio list - a network's sub-studio grid keeps
 whatever open/closed state it had.
 
+Studio names in the account list open that studio's page in Stash. Unchecking
+a sub-studio (or disabling an entry/account) does not remove its scenes - the
+account's **Remove disabled content** button deletes the fileless scenes of its
+disabled studios on request, after showing the count and asking to confirm
+(local files are never touched). The **Blocked tags** row has the same
+**Remove blocked content** action for scenes carrying a blocked tag.
+
 Optionally, give the account a **login** - the member-area user id/password
 you type when a Watch link opens the member site: click **Set credentials**
 on the account card, and the card and every entry row then offer one-tap
@@ -160,8 +168,9 @@ On the same page (or **Settings → Plugins → SMASH**):
 More tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
 `No link tag`, `Blocked tag name`, plus the quick-tag names `Watch later tag
 name`, `Quick rating tag - good` and `Quick rating tag - best`), the
-server-side `Export directory` and the
-`Fetch covers after each sync` switch live in the same settings list - see
+server-side `Export directory`, and the `Fetch covers after each sync` /
+`Fetch performer images after each sync` switches live in the same settings
+list - see
 [Expiry, coverage & prospects](#6-expiry-coverage--prospects),
 [Blocked tags](#blocked-tags) and
 [Covers](#covers).
@@ -179,6 +188,9 @@ Either click **Sync now** on the plugin page, or go to
 * **Fetch covers** downloads the cover images for imported scenes that are
   missing one - rate-limited, resumable, and queued automatically after every
   sync (see [Covers](#covers)).
+* **Fetch performers** fills the photos missing from performers linked to
+  StashDB - one paced lookup per performer, resumable, and queued
+  automatically after every sync too (see [Performer photos](#performer-photos)).
 * **Apply subscription tags** only reconciles the `Subscribed` tag and runs
   the blocked-tags cleanup (fileless matches deleted, kept ones tagged) - no
   StashDB import.
@@ -247,6 +259,20 @@ cover downloads are rate-limited to the same StashDB requests/min budget.
   local files keep their own screenshots.
 * The page shows the last run's result next to the sync buttons ("Covers: +N
   fetched ..."), and the **Fetch covers** button starts a pass yourself.
+
+### Performer photos
+
+Performer photos are filled by the separate **Fetch Performer Images** task:
+for every performer linked to the active stash-box that has no photo, it looks
+the performer up on StashDB (one paced request per performer) and hands the
+image URL to Stash, which downloads and stores it.
+
+* Only the URL goes to Stash - SMASH never downloads the photos itself.
+* Resumable: performers that already have a photo are skipped, so an
+  interrupted run continues where it stopped and later runs are quick.
+* Queued automatically after every sync unless **Fetch performer images after
+  each sync** is off; the page shows the last run's result ("Performers: +N
+  fetched ...") and the **Fetch performers** button starts a pass yourself.
 
 ### Optional: route addon networks through your bundle
 
@@ -433,9 +459,10 @@ all your tags drop down, most-used first, to pick from (scroll it), or type
 to search (each result shows its scene count, and the term stays put so a run
 of tags can be blocked with one click each). The **Blocked tags** button next
 to it unfolds the picked tags as chips with an × to remove them and how the
-cleanup works; once something is blocked, a **Clean up now** button sits
-right in the row and runs the tag task on the spot (the open state sticks per
-browser; the button shows the count while folded). Matching
+cleanup works (the open state sticks per browser; the button shows the count
+while folded). **Remove blocked content** sits in the row: it counts the
+fileless scenes carrying the blocked tags, asks, and deletes them on the spot.
+Matching
 is by name, case-insensitively, and applies across all accounts.
 
 * **Nothing new appears.** The sync skips a StashDB scene carrying one of the
@@ -450,9 +477,10 @@ is by name, case-insensitively, and applies across all accounts.
     `Blocked` tag instead.
 * The deletion sticks: a deleted scene is skipped by the import check even if
   a full sync walks past it again on StashDB.
-* **Clean up now** queues the tag task straight away; the panel then shows
-  the last cleanup's result (`N deleted`, `N kept (local file)`, marker
-  removals).
+* **Remove blocked content** counts the matching fileless scenes and deletes
+  them after a confirm - no task run needed. The tag task (or **Apply
+  Subscription Tags**) does the same cleanup automatically and shows the last
+  result (`N deleted`, `N kept (local file)`, marker removals) in the panel.
 * Unblocking stops future blocking; anything left with the `Blocked` marker
   drops it on the next tag run (its regular tags are untouched).
 
@@ -704,6 +732,7 @@ plugins/smash/
 | --- | --- | --- |
 | Sync Subscriptions (StashDB) | `sync` | Import/update scenes (blocked-tag scenes skipped) + reconcile tags and the blocked-tags cleanup (queues the covers pass at the end) |
 | Fetch Cover Images | `covers` | Download covers for imported scenes missing one (rate-limited, resumable; queued automatically after each sync) |
+| Fetch Performer Images | `performers` | Fill the photos missing from StashDB-linked performers (one paced lookup per performer, resumable; queued automatically after each sync) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |

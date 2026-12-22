@@ -96,6 +96,11 @@ COVERS_REPORT_SETTING = "covers_report"
 # Plugin task queued by the sync when the covers pass should run right after
 # it (must match the task name in smash.yml).
 COVERS_TASK_NAME = "Fetch Cover Images"
+# Performer photos pass ("Fetch Performer Images" task).
+PERFORMERS_REPORT_SETTING = "performer_images_report"
+PERFORMERS_TASK_NAME = "Fetch Performer Images"
+# One StashDB lookup per performer - log progress in batches.
+PERFORMERS_PROGRESS_EVERY = 25
 # Safety cap on the StashDB page walks the covers pass uses to resolve a
 # large missing set; beyond this the rest is resolved one by one.
 COVERS_WALK_PAGE_CAP = 300
@@ -674,6 +679,23 @@ query SM_AllTags {
 }
 """
 
+Q_ALL_PERFORMERS = """
+query SM_AllPerformers {
+  findPerformers(filter: { per_page: -1 }) {
+    count
+    performers {
+      id
+      name
+      image_path
+      stash_ids {
+        endpoint
+        stash_id
+      }
+    }
+  }
+}
+"""
+
 Q_STUDIOS_BY_STASH_ID = """
 query SM_StudiosByStashID($endpoint: String!, $stash_id: String!) {
   findStudios(
@@ -923,6 +945,12 @@ mutation SM_SceneUpdate($input: SceneUpdateInput!) {
 }
 """
 
+M_SCENES_DESTROY = """
+mutation SM_ScenesDestroy($input: ScenesDestroyInput!) {
+  scenesDestroy(input: $input)
+}
+"""
+
 M_SCENE_DESTROY = """
 mutation SM_SceneDestroy($id: ID!) {
   sceneDestroy(input: { id: $id })
@@ -1149,6 +1177,17 @@ query SM_BoxSceneImagePage($input: SceneQueryInput!) {
 BOX_QUERY_STUDIO_IMAGES = """
 query SM_BoxStudioImages($id: ID!) {
   findStudio(id: $id) {
+    id
+    images {
+      url
+    }
+  }
+}
+"""
+
+BOX_QUERY_PERFORMER_IMAGES = """
+query SM_BoxPerformerImages($id: ID!) {
+  findPerformer(id: $id) {
     id
     images {
       url
@@ -1682,6 +1721,20 @@ class StashClient(GraphQLClient):
         scene = data.get("findScene")
         return scene if isinstance(scene, dict) else None
 
+    def bulk_destroy_scenes(self, scene_ids: Sequence[str]) -> None:
+        """Delete scenes with Stash's bulk destroy (the standard UI path).
+
+        Only ids are sent; file deletion is left off - these are fileless
+        scenes by construction.
+        """
+        clean = [str(scene_id) for scene_id in scene_ids if str(scene_id)]
+        if not clean:
+            return
+        self.gql(
+            M_SCENES_DESTROY,
+            {"input": {"ids": clean, "delete_file": False, "delete_generated": False}},
+        )
+
     def destroy_scene(self, scene_id: str) -> None:
         """Delete a scene (used by the blocked-tags cleanup - fileless only)."""
         self.gql(M_SCENE_DESTROY, {"id": str(scene_id)})
@@ -1945,6 +1998,29 @@ class StashBoxClient(GraphQLClient):
             raise
         studio = data.get("findStudio") or {}
         for image in studio.get("images") or []:
+            if isinstance(image, dict) and image.get("url"):
+                return str(image["url"])
+        return None
+
+    def performer_image_url(self, performer_id: str) -> Optional[str]:
+        """First image URL of one stash-box performer (None when it has none).
+
+        Used by the performer photos pass. Schemas without the performer
+        images field resolve to None.
+        """
+        try:
+            data = self.gql(BOX_QUERY_PERFORMER_IMAGES, {"id": performer_id})
+        except GraphQLResponseError as exc:
+            message = str(exc).lower()
+            if "images" in message:
+                log_debug("StashDB schema has no performer images; photos cannot be resolved")
+                return None
+            if "findperformer" in message:
+                log_debug("StashDB schema has no findPerformer query; photos cannot be resolved")
+                return None
+            raise
+        performer = data.get("findPerformer") or {}
+        for image in performer.get("images") or []:
             if isinstance(image, dict) and image.get("url"):
                 return str(image["url"])
         return None
@@ -2320,6 +2396,7 @@ class SyncOptions:
     export_path: str = ""
     tag_enabled: bool = True
     auto_covers: bool = True  # chain the "Fetch Cover Images" task after a sync
+    auto_performer_images: bool = True  # chain the performer photos pass after a sync
     max_pages: int = 0  # 0 = auto (600 pages when unlimited, else 50)
     box_page_size: int = 100  # stash-box max page size
     url_rewrites: List[Dict[str, Any]] = field(default_factory=list)
@@ -2352,9 +2429,9 @@ class SyncOptions:
         options.only_target = str(target_raw).strip() or None
 
         limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", settings.get("max_scenes_per_studio", 0))
-        if options.mode == "covers":
-            # Covers mode: only an explicit limit caps the run. The sync's
-            # per-studio import setting must not throttle cover fetching.
+        if options.mode in ("covers", "performers"):
+            # Covers/performer mode: only an explicit limit caps the run. The
+            # sync's per-studio import setting must not throttle image fetching.
             limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", 0)
         try:
             options.limit = int(limit_raw)
@@ -2427,6 +2504,12 @@ class SyncOptions:
         options.auto_covers = cls._as_bool(settings.get("auto_covers"), True)
         if "auto_covers" in task_args:
             options.auto_covers = cls._as_bool(task_args.get("auto_covers"), options.auto_covers)
+
+        options.auto_performer_images = cls._as_bool(settings.get("auto_performer_images"), True)
+        if "auto_performer_images" in task_args:
+            options.auto_performer_images = cls._as_bool(
+                task_args.get("auto_performer_images"), options.auto_performer_images
+            )
 
         scene_arg = task_args.get("scene_id")
         options.submit_scene_id = str(scene_arg).strip() if scene_arg else None
@@ -2765,6 +2848,10 @@ class SyncEngine:
             "studios_created": 0,
             "studio_images": 0,
             "performers_created": 0,
+            "performers_missing": 0,
+            "performers_fetched": 0,
+            "performers_failed": 0,
+            "performers_no_image": 0,
             "tags_created": 0,
             "scenes_tagged": 0,
             "scenes_untagged": 0,
@@ -3993,6 +4080,7 @@ class SyncEngine:
         if blocked_scenes:
             deleted = 0
             kept: List[str] = []
+            doomed: List[str] = []
             for scene_id, has_files in blocked_scenes.items():
                 if has_files:
                     kept.append(scene_id)
@@ -4000,13 +4088,19 @@ class SyncEngine:
                 if self.options.dry_run:
                     deleted += 1
                     continue
+                doomed.append(scene_id)
+            # The standard Stash bulk delete (the same mutation the UI uses
+            # for a selection). Fileless scenes only; nothing on disk is
+            # touched.
+            for start in range(0, len(doomed), 100):
+                chunk = doomed[start : start + 100]
                 try:
-                    self.stash.destroy_scene(scene_id)
-                    deleted += 1
+                    self.stash.bulk_destroy_scenes(chunk)
+                    deleted += len(chunk)
                 except ApiError as exc:
-                    log_warning(f"Could not delete blocked scene {scene_id}: {exc}")
+                    log_warning(f"Could not delete blocked scenes: {exc}")
                     self.stats["errors"] += 1
-                    kept.append(scene_id)
+                    kept.extend(chunk)
             if kept and not self.options.dry_run:
                 keep_ids = sorted(kept)
                 self.stash.bulk_scene_tags(keep_ids, subscribed_tag_id, "REMOVE")
@@ -4949,14 +5043,130 @@ class SyncEngine:
                 log_progress(position / total)
         return self._finish_covers(fetched=fetched, failed=failed, no_image=no_image, total_missing=total_missing, started=started)
 
-    def _covers_task_queued(self) -> bool:
-        """True when a covers task is already queued or running on the server."""
+    def _task_queued(self, task_name: str) -> bool:
+        """True when one of this plugin's tasks is already queued or running."""
         try:
             jobs = self.stash.job_queue()
         except ApiError as exc:
             log_debug(f"Could not inspect the job queue: {exc}")
             return False
-        return any(COVERS_TASK_NAME in str(job.get("description") or "") for job in jobs)
+        return any(task_name in str(job.get("description") or "") for job in jobs)
+
+    def _performers_missing_images(self) -> List[Tuple[str, str]]:
+        """(local performer id, StashDB performer id) for performers missing a photo.
+
+        Only performers linked to the active stash-box endpoint are resolved -
+        the others have no image source. Placeholder image paths (Stash's
+        ``...&default=true`` marker) count as missing.
+        """
+        data = self.stash.gql(Q_ALL_PERFORMERS)
+        performers = ((data.get("findPerformers") or {}).get("performers")) or []
+        missing: List[Tuple[str, str]] = []
+        seen: Set[str] = set()
+        for performer in performers:
+            if has_custom_image(performer):
+                continue
+            box_id = ""
+            for entry in performer.get("stash_ids") or []:
+                if str(entry.get("endpoint") or "") == self.endpoint:
+                    box_id = str(entry.get("stash_id") or "")
+                    break
+            performer_id = str(performer.get("id") or "")
+            if box_id and performer_id and box_id not in seen:
+                seen.add(box_id)
+                missing.append((performer_id, box_id))
+        return missing
+
+    def run_performers(self) -> Dict[str, Any]:
+        """Fetch StashDB photos for performers missing one.
+
+        Only the image URL is handed to Stash (performerUpdate ``image``) -
+        Stash downloads and stores the photo itself. The missing set is
+        recomputed from the local database on every run, so the pass is
+        resumable; StashDB lookups share the configured requests/min budget
+        through the stash-box throttle.
+        """
+        if self.box is None:
+            raise ApiError(
+                "No StashDB endpoint/API key available. Configure StashDB under "
+                "Settings -> Metadata Providers, or set the overrides on the "
+                f"SMASH page ({PLUGIN_PAGE})."
+            )
+
+        started = time.monotonic()
+        missing = self._performers_missing_images()
+        total_missing = len(missing)
+        self.stats["performers_missing"] = total_missing
+        max_fetch = self.options.limit or 0
+        if max_fetch:
+            missing = missing[:max_fetch]
+
+        if not missing:
+            log_info("Performers: every linked performer already has a photo; nothing to do")
+            return self._finish_performers(
+                fetched=0, failed=0, no_image=0, total_missing=total_missing, started=started
+            )
+
+        if self.options.dry_run:
+            log_info(f"DRY RUN: would fetch photos for {len(missing)} performer(s)")
+            result = self._finish_performers(
+                fetched=0, failed=0, no_image=0, total_missing=total_missing, started=started
+            )
+            result["would_fetch"] = len(missing)
+            return result
+
+        log_info(f"Performers: {len(missing)} performer(s) missing a photo, resolving StashDB images ...")
+        fetched = failed = no_image = 0
+        total = len(missing)
+        for position, (performer_id, box_id) in enumerate(missing, start=1):
+            image_url = self.box.performer_image_url(box_id)
+            if not image_url:
+                no_image += 1
+            else:
+                try:
+                    self.stash.update_performer_image({"id": performer_id}, image_url)
+                    fetched += 1
+                except ApiError as exc:
+                    failed += 1
+                    log_warning(f"Could not store the photo for performer {performer_id}: {exc}")
+            if position % PERFORMERS_PROGRESS_EVERY == 0 or position == total:
+                log_info(
+                    f"Performers: {position}/{total} processed "
+                    f"({fetched} fetched, {no_image} without image, {failed} failed)"
+                )
+                log_progress(position / total)
+        return self._finish_performers(
+            fetched=fetched, failed=failed, no_image=no_image, total_missing=total_missing, started=started
+        )
+
+    def _finish_performers(
+        self, *, fetched: int, failed: int, no_image: int, total_missing: int, started: float
+    ) -> Dict[str, Any]:
+        """Store the performer photos report setting and build the task result."""
+        remaining = max(total_missing - fetched, 0)
+        report = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "missing": total_missing,
+            "fetched": fetched,
+            "failed": failed,
+            "no_image": no_image,
+            "remaining": remaining,
+            "duration_s": round(time.monotonic() - started, 1),
+        }
+        self.stats["performers_missing"] = total_missing
+        self.stats["performers_fetched"] = fetched
+        self.stats["performers_failed"] = failed
+        self.stats["performers_no_image"] = no_image
+        if self.options.dry_run:
+            log_debug(f"DRY RUN - not storing the performer photos report: {json.dumps(report)}")
+        else:
+            try:
+                self.stash.save_plugin_setting(PERFORMERS_REPORT_SETTING, json.dumps(report))
+            except ApiError as exc:
+                log_warning(f"Could not store the performer photos report: {exc}")
+        result = dict(report)
+        result.pop("finished_at")
+        return result
 
     def run_sync(self) -> Dict[str, Any]:
         targets = collect_targets(self.state)
@@ -5038,7 +5248,7 @@ class SyncEngine:
         # server (tasks are serialized, so it starts right after this one). If
         # queueing is unavailable, run the pass inline instead.
         if self.options.auto_covers and not self.options.dry_run:
-            if self._covers_task_queued():
+            if self._task_queued(COVERS_TASK_NAME):
                 log_info(f"'{COVERS_TASK_NAME}' is already queued or running; not queueing it again")
             else:
                 job_id: Optional[str] = None
@@ -5062,6 +5272,24 @@ class SyncEngine:
                             f"Covers: {covers['fetched']} fetched, {covers['no_image']} without an "
                             f"image, {covers['failed']} failed; {covers['remaining']} still missing"
                         )
+
+        # Chain the performer photos pass too: tasks are serialized, so it
+        # starts after the covers pass and fills the photos the import left
+        # blank. Only the image URL is handed to Stash.
+        if self.options.auto_performer_images and not self.options.dry_run:
+            if self._task_queued(PERFORMERS_TASK_NAME):
+                log_info(f"'{PERFORMERS_TASK_NAME}' is already queued or running; not queueing it again")
+            else:
+                performers_job: Optional[str] = None
+                try:
+                    performers_job = self.stash.run_plugin_task(PERFORMERS_TASK_NAME)
+                except ApiError as exc:
+                    log_warning(
+                        f"Could not queue the '{PERFORMERS_TASK_NAME}' task ({exc}); "
+                        "run it from Settings -> Tasks when needed"
+                    )
+                if performers_job:
+                    log_info(f"Queued '{PERFORMERS_TASK_NAME}' as job {performers_job}; it runs after this task")
 
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
@@ -5550,6 +5778,28 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
                 )
         return "\n".join(lines)
 
+    if mode == "performers":
+        missing = result.get("missing", 0)
+        if not missing:
+            lines.append(f"{prefix}Performers: every linked performer already has a photo; nothing to do.")
+        elif options.dry_run:
+            lines.append(
+                f"{prefix}Performers: {missing} performer(s) missing a photo; would fetch "
+                f"{result.get('would_fetch', 0)}."
+            )
+        else:
+            lines.append(
+                f"{prefix}Performers: {missing} performer(s) were missing a photo; "
+                f"{result.get('fetched', 0)} fetched, {result.get('no_image', 0)} without a "
+                f"StashDB image, {result.get('failed', 0)} failed."
+            )
+            remaining = result.get("remaining", 0)
+            if remaining:
+                lines.append(
+                    f"  {remaining} still missing - re-run this task (or let the next sync continue)."
+                )
+        return "\n".join(lines)
+
     if engine is not None:
         stats = engine.stats
         lines.append(
@@ -5623,7 +5873,7 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "covers", "status", "export", "submit"):
+    if mode in ("sync", "covers", "performers", "status", "export", "submit"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -5634,6 +5884,11 @@ def main(argv: Sequence[str]) -> int:
         elif not api_key and mode == "covers":
             log_warning(
                 "No StashDB API key configured; cover images cannot be resolved. "
+                "Set one under Settings -> Metadata Providers -> Stash-boxes."
+            )
+        elif not api_key and mode == "performers":
+            log_warning(
+                "No StashDB API key configured; performer photos cannot be resolved. "
                 "Set one under Settings -> Metadata Providers -> Stash-boxes."
             )
         elif not api_key and mode == "export":
@@ -5676,6 +5931,9 @@ def main(argv: Sequence[str]) -> int:
             summary = format_summary(mode, options, engine, result)
         elif mode == "covers":
             result = engine.run_covers()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "performers":
+            result = engine.run_performers()
             summary = format_summary(mode, options, engine, result)
         elif mode == "reconcile":
             result = engine.run_reconcile()

@@ -988,6 +988,25 @@
   color: #ff8b5e;
 }
 
+/* The blocked-tags removal confirm line. */
+.sm-remove-blocked {
+  margin-top: 0.5rem;
+}
+
+/* Studio names in the account lists open the studio's Stash page. */
+.sm-studio-link {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(255, 255, 255, 0.28);
+}
+
+.sm-studio-link:hover,
+.sm-studio-link:focus {
+  color: #fff;
+  border-bottom-color: rgba(255, 255, 255, 0.65);
+  text-decoration: none;
+}
+
 /* -------------------------------------------------------------- nav dot -- */
 
 .sm-nav-dot {

@@ -90,6 +90,7 @@
   var PLUGIN_ROUTE_ALIAS = "/plugin/smash";
   var TASK_SYNC = "Sync Subscriptions (StashDB)";
   var TASK_COVERS = "Fetch Cover Images";
+  var TASK_PERFORMERS = "Fetch Performer Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
 
@@ -167,6 +168,32 @@
 
   var SCENE_DESTROY_DOC = gql(
     "mutation SM_SceneDestroy($id: ID!) { sceneDestroy(input: { id: $id }) }"
+  );
+
+  /* The standard Stash bulk delete - the same mutation the UI uses for a
+     selection of scenes. */
+  var SCENES_DESTROY_DOC = gql(
+    "mutation SM_ScenesDestroy($input: ScenesDestroyInput!) { scenesDestroy(input: $input) }"
+  );
+
+  var LOCAL_STUDIOS_BY_BOX_IDS_DOC = gql(
+    "query SM_LocalStudiosByBoxIds($endpoint: String!, $ids: [String!]!) { findStudios(studio_filter: { stash_ids_endpoint: { endpoint: $endpoint, stash_ids: $ids, modifier: EQUALS } }, filter: { per_page: -1 }) { studios { id stash_ids { endpoint stash_id } } } }"
+  );
+
+  var COUNT_FILELESS_BY_STUDIOS_DOC = gql(
+    "query SM_CountFilelessByStudios($ids: [ID!]!) { findScenes(scene_filter: { studios: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: EQUALS } }, filter: { per_page: 1 }) { count } }"
+  );
+
+  var FILELESS_SCENES_BY_STUDIOS_DOC = gql(
+    "query SM_FilelessScenesByStudios($ids: [ID!]!, $page: Int!) { findScenes(scene_filter: { studios: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: EQUALS } }, filter: { page: $page, per_page: 100 }) { count scenes { id } } }"
+  );
+
+  var COUNT_BLOCKED_FILELESS_DOC = gql(
+    "query SM_CountBlockedFileless($ids: [ID!]!) { findScenes(scene_filter: { tags: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: EQUALS } }, filter: { per_page: 1 }) { count } }"
+  );
+
+  var BLOCKED_FILELESS_SCENES_DOC = gql(
+    "query SM_BlockedFilelessScenes($ids: [ID!]!, $page: Int!) { findScenes(scene_filter: { tags: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: EQUALS } }, filter: { page: $page, per_page: 100 }) { count scenes { id } } }"
   );
 
   /* Scenes carrying a tag within one studio (for the link-check report). */
@@ -675,6 +702,40 @@
       boxName: defaultBox ? defaultBox.name : null,
       boxes: boxes,
     };
+  }
+
+  /* Local studio id per stash-box studio id - used for the in-app studio
+     links and for the disabled-studios scene cleanup. */
+  function fetchLocalStudioIds(endpoint, boxIds) {
+    var ids = (boxIds || [])
+      .map(String)
+      .filter(function (id) {
+        return !!id;
+      });
+    if (!endpoint || !ids.length) {
+      return Promise.resolve({});
+    }
+    return getClient()
+      .query({
+        query: LOCAL_STUDIOS_BY_BOX_IDS_DOC,
+        variables: { endpoint: endpoint, ids: ids },
+        fetchPolicy: "network-only",
+      })
+      .then(function (result) {
+        var map = {};
+        var studios = result && result.data && result.data.findStudios ? result.data.findStudios.studios : [];
+        (studios || []).forEach(function (studio) {
+          (studio.stash_ids || []).forEach(function (ref) {
+            if (ref && String(ref.endpoint) === String(endpoint) && ref.stash_id != null) {
+              map[String(ref.stash_id)] = String(studio.id);
+            }
+          });
+        });
+        return map;
+      })
+      .catch(function () {
+        return {};
+      });
   }
 
   /* ---------------------------------------------------------- stashdb api -- */
@@ -2883,12 +2944,14 @@
     var onRun = props.onRun;
     var onFullSync = props.onFullSync;
     var onFetchCovers = props.onFetchCovers;
+    var onFetchPerformers = props.onFetchPerformers;
     var onReconcile = props.onReconcile;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
     var report = props.report;
     var coversReport = props.coversReport;
+    var performerReport = props.performerReport;
     var syncTarget = props.syncTarget || "";
     var syncTargets = props.syncTargets || [];
     var onSyncTargetChange = props.onSyncTargetChange;
@@ -3057,6 +3120,17 @@
           },
           "Fetch covers"
         ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Fetch photos for StashDB-linked performers missing one - one paced lookup per performer, resumable. Runs automatically after each sync.",
+            onClick: onFetchPerformers,
+          },
+          "Fetch performers"
+        ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
         h(
           Button,
@@ -3074,7 +3148,6 @@
       h(BlockedTagsSelector, {
         settings: settings,
         onOptionChange: onOptionChange,
-        onCleanup: onReconcile,
       }),
       h(
         "div",
@@ -3257,6 +3330,21 @@
               onOptionChange({ auto_covers: event.target.checked });
             },
           })
+        ),
+        h(
+          "div",
+          { className: "form-check" },
+          h(Form.Check, {
+            type: "switch",
+            id: "sm-auto-performers",
+            label: "Fetch performer images after each sync",
+            checked:
+              settings.auto_performer_images !== false &&
+              String(settings.auto_performer_images) !== "false",
+            onChange: function (event) {
+              onOptionChange({ auto_performer_images: event.target.checked });
+            },
+          })
         )
       ),
       h(
@@ -3391,6 +3479,23 @@
               (coversReport.remaining || 0) +
               " still missing (last run " +
               (coversReport.finished_at || "?") +
+              ")"
+          )
+        : null,
+      performerReport
+        ? h(
+            "div",
+            { className: "mt-2 sm-small sm-muted" },
+            "Performers: +" +
+              (performerReport.fetched || 0) +
+              " fetched, " +
+              (performerReport.no_image || 0) +
+              " without a StashDB image, " +
+              (performerReport.failed || 0) +
+              " failed - " +
+              (performerReport.remaining || 0) +
+              " still missing (last run " +
+              (performerReport.finished_at || "?") +
               ")"
           )
         : null
@@ -4461,6 +4566,224 @@
     var status = accountStatus(account);
     var hasDate = !!status.expires_at;
 
+    /* Local studio ids for the stash-box ids in this account: the studio
+       names link to their Stash pages, and the disabled-studios cleanup
+       needs the ids to find those studios' scenes. */
+    var localStudioState = useState({});
+    var localStudioIds = localStudioState[0];
+    var setLocalStudioIds = localStudioState[1];
+    var accountBoxKey = [];
+    entries.forEach(function (entry) {
+      accountBoxKey.push(String(entry.box_id || ""));
+      (entry.children || []).forEach(function (child) {
+        accountBoxKey.push(String(child.box_id || ""));
+      });
+    });
+    accountBoxKey = accountBoxKey
+      .filter(function (id) {
+        return !!id;
+      })
+      .join(",");
+    useEffect(function () {
+      var boxIds = accountBoxKey ? accountBoxKey.split(",") : [];
+      if (!boxIds.length || !boxInfo || !boxInfo.endpoint) {
+        return;
+      }
+      fetchLocalStudioIds(boxInfo.endpoint, boxIds).then(function (map) {
+        setLocalStudioIds(map);
+      });
+    }, [accountBoxKey, boxInfo && boxInfo.endpoint]);
+
+    var removeDisabledState = useState({
+      open: false,
+      busy: false,
+      counting: false,
+      scenes: 0,
+      localIds: [],
+    });
+    var removeDisabled = removeDisabledState[0];
+    var setRemoveDisabled = removeDisabledState[1];
+
+    function resetRemoveDisabled() {
+      setRemoveDisabled({ open: false, busy: false, counting: false, scenes: 0, localIds: [] });
+    }
+
+    function studioNameNode(name, boxId, className) {
+      var localId = localStudioIds[String(boxId)];
+      if (!localId) {
+        return h("span", { className: className }, name);
+      }
+      return h(
+        Router.Link,
+        {
+          to: studioScenesUrl({ id: localId, name: name }),
+          className: className + " sm-studio-link",
+          title: "Open this studio in Stash",
+        },
+        name
+      );
+    }
+
+    /* The stash-box ids of this account's studios that are currently off:
+       unchecked sub-studios, disabled entries, or everything under a
+       disabled account. Their fileless scenes are the cleanup's set. */
+    function disabledBoxIdsForAccount() {
+      var disabled = {};
+      var enabled = {};
+      function add(set, id) {
+        if (id) {
+          set[String(id)] = true;
+        }
+      }
+      var accountOff = account.enabled === false;
+      entries.forEach(function (entry) {
+        var entryOff = accountOff || entry.enabled === false;
+        var children = entry.kind === "parent" && Array.isArray(entry.children) ? entry.children : [];
+        if (children.length) {
+          if (entryOff) {
+            add(disabled, entry.box_id);
+          }
+          children.forEach(function (child) {
+            var childEntry = entries.find(function (candidate) {
+              return (
+                candidate.kind === "child" &&
+                String(candidate.parent_box_id) === String(entry.box_id) &&
+                String(candidate.box_id) === String(child.box_id)
+              );
+            });
+            var checked = childEntry ? childEntry.enabled !== false : !entryOff;
+            if (!checked || entryOff) {
+              add(disabled, child.box_id);
+            } else {
+              add(enabled, child.box_id);
+            }
+          });
+          return;
+        }
+        if (entryOff) {
+          add(disabled, entry.box_id);
+        } else {
+          add(enabled, entry.box_id);
+        }
+      });
+      return Object.keys(disabled).filter(function (id) {
+        return !enabled[id];
+      });
+    }
+
+    function openRemoveDisabled() {
+      var boxIds = disabledBoxIdsForAccount();
+      if (!boxIds.length) {
+        Toast.success("No disabled studios in this account - nothing to remove");
+        return;
+      }
+      if (!boxInfo || !boxInfo.endpoint) {
+        Toast.error("No StashDB endpoint available; cannot find the local studios");
+        return;
+      }
+      setRemoveDisabled({ open: true, busy: true, counting: true, scenes: 0, localIds: [] });
+      fetchLocalStudioIds(boxInfo.endpoint, boxIds)
+        .then(function (map) {
+          var ids = [];
+          Object.keys(map).forEach(function (key) {
+            var id = map[key];
+            if (id && ids.indexOf(id) === -1) {
+              ids.push(id);
+            }
+          });
+          if (!ids.length) {
+            setRemoveDisabled({ open: true, busy: false, counting: false, scenes: 0, localIds: [] });
+            return null;
+          }
+          return getClient()
+            .query({
+              query: COUNT_FILELESS_BY_STUDIOS_DOC,
+              variables: { ids: ids },
+              fetchPolicy: "network-only",
+            })
+            .then(function (result) {
+              var count = result && result.data && result.data.findScenes ? result.data.findScenes.count : 0;
+              setRemoveDisabled({
+                open: true,
+                busy: false,
+                counting: false,
+                scenes: count || 0,
+                localIds: ids,
+              });
+            });
+        })
+        .catch(function (err) {
+          resetRemoveDisabled();
+          Toast.error("Could not look up the disabled studios: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function confirmRemoveDisabled() {
+      var ids = removeDisabled.localIds || [];
+      if (!ids.length || !removeDisabled.scenes) {
+        resetRemoveDisabled();
+        return;
+      }
+      setRemoveDisabled({
+        open: true,
+        busy: true,
+        counting: false,
+        scenes: removeDisabled.scenes,
+        localIds: ids,
+      });
+      var deleted = 0;
+      var failed = 0;
+      function deleteBatch() {
+        return getClient()
+          .query({
+            query: FILELESS_SCENES_BY_STUDIOS_DOC,
+            variables: { ids: ids, page: 1 },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            var scenes = result && result.data && result.data.findScenes ? result.data.findScenes.scenes : [];
+            if (!scenes || !scenes.length) {
+              return null;
+            }
+            var sceneIds = scenes.map(function (scene) {
+              return String(scene.id);
+            });
+            /* Stash's bulk delete, with no file-deletion flags - these are
+               fileless scenes by construction. */
+            return getClient()
+              .mutate({
+                mutation: SCENES_DESTROY_DOC,
+                variables: {
+                  input: { ids: sceneIds, delete_file: false, delete_generated: false },
+                },
+              })
+              .then(function () {
+                deleted += sceneIds.length;
+                return deleteBatch();
+              })
+              .catch(function () {
+                failed += sceneIds.length;
+                return null;
+              });
+          });
+      }
+      deleteBatch()
+        .then(function () {
+          resetRemoveDisabled();
+          if (deleted) {
+            Toast.success(
+              "Removed " + deleted + " fileless scene(s)" + (failed ? ", " + failed + " failed" : "")
+            );
+          } else {
+            Toast.error("Nothing was removed" + (failed ? " (" + failed + " failed)" : ""));
+          }
+        })
+        .catch(function (err) {
+          resetRemoveDisabled();
+          Toast.error("Could not remove the scenes: " + (err && err.message ? err.message : err));
+        });
+    }
+
     /* Sub-studio lists start shown; hiding one is remembered in the browser
        (localStorage) so it stays hidden across visits. The filter is kept
        while the page is open (per network entry). */
@@ -4780,7 +5103,7 @@
                 toggleChild(entry, child, event.target.checked);
               },
             }),
-            h("span", { className: "sm-child-name" }, child.name),
+            studioNameNode(child.name, child.box_id, "sm-child-name"),
             h("span", { className: "sm-grow" }),
             h(
               "button",
@@ -4840,7 +5163,7 @@
               onToggleEntry(account.id, entry.box_id, event.target.checked);
             },
           }),
-          h("span", { className: "sm-entry-name" }, entry.name),
+          studioNameNode(entry.name, entry.box_id, "sm-entry-name"),
           h("span", { className: "sm-entry-kind" }, isNetwork ? "network" : entry.parent_name ? "sub-studio" : "studio"),
           h(
             "button",
@@ -5345,6 +5668,56 @@
                 },
               },
               "Set credentials"
+            ),
+        removeDisabled.open
+          ? h(
+              Fragment,
+              null,
+              h(
+                Button,
+                {
+                  variant: "danger",
+                  size: "sm",
+                  className: "sm-small",
+                  disabled: removeDisabled.busy || !removeDisabled.scenes,
+                  title: "Delete the fileless scenes of this account's disabled studios - local files are never touched",
+                  onClick: function () {
+                    confirmRemoveDisabled();
+                  },
+                },
+                removeDisabled.counting
+                  ? "Counting…"
+                  : removeDisabled.busy
+                  ? "Removing…"
+                  : removeDisabled.scenes
+                  ? "Remove " + removeDisabled.scenes + " scene(s)"
+                  : "Nothing to remove"
+              ),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "ml-2",
+                  onClick: function () {
+                    resetRemoveDisabled();
+                  },
+                },
+                "Cancel"
+              )
+            )
+          : h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                title: "Delete the fileless scenes of this account's disabled studios (unchecked sub-studios, disabled entries) - local files are never touched. Asks to confirm.",
+                onClick: function () {
+                  openRemoveDisabled();
+                },
+              },
+              "Remove disabled content"
             ),
         confirmDelete
           ? h(
@@ -9874,7 +10247,6 @@
     var settings = props.settings || {};
     var Toast = api.hooks.useToast();
     var onOptionChange = props.onOptionChange;
-    var onCleanup = props.onCleanup;
     var blockedTagName = settingsBlockedTagName(settings);
     var blocked = parseBlockedTags(settings.blocked_tags);
     var blockedNames = {};
@@ -10046,6 +10418,138 @@
       );
     }
 
+    /* Remove blocked content: the same count + confirm cleanup as the
+       account's disabled studios, for fileless scenes carrying one of the
+       blocked tags. Scenes with a local file stay (the tag task keeps them
+       under the "Blocked" tag). */
+    var removeBlockedState = useState({
+      open: false,
+      busy: false,
+      counting: false,
+      scenes: 0,
+      tagIds: [],
+    });
+    var removeBlocked = removeBlockedState[0];
+    var setRemoveBlocked = removeBlockedState[1];
+
+    function resetRemoveBlocked() {
+      setRemoveBlocked({ open: false, busy: false, counting: false, scenes: 0, tagIds: [] });
+    }
+
+    function openRemoveBlocked() {
+      if (!blocked.length) {
+        return;
+      }
+      setRemoveBlocked({ open: true, busy: true, counting: true, scenes: 0, tagIds: [] });
+      Promise.all(
+        blocked.map(function (entry) {
+          var stored = String(entry.id || "").trim();
+          if (stored) {
+            return Promise.resolve(stored);
+          }
+          return findTagIdByName(entry.name);
+        })
+      )
+        .then(function (ids) {
+          var unique = [];
+          ids.forEach(function (id) {
+            if (id && unique.indexOf(id) === -1) {
+              unique.push(id);
+            }
+          });
+          if (!unique.length) {
+            setRemoveBlocked({ open: true, busy: false, counting: false, scenes: 0, tagIds: [] });
+            return null;
+          }
+          return getClient()
+            .query({
+              query: COUNT_BLOCKED_FILELESS_DOC,
+              variables: { ids: unique },
+              fetchPolicy: "network-only",
+            })
+            .then(function (result) {
+              var count = result && result.data && result.data.findScenes ? result.data.findScenes.count : 0;
+              setRemoveBlocked({
+                open: true,
+                busy: false,
+                counting: false,
+                scenes: count || 0,
+                tagIds: unique,
+              });
+            });
+        })
+        .catch(function (err) {
+          resetRemoveBlocked();
+          Toast.error("Could not look up the blocked content: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function confirmRemoveBlocked() {
+      var ids = removeBlocked.tagIds || [];
+      if (!ids.length || !removeBlocked.scenes) {
+        resetRemoveBlocked();
+        return;
+      }
+      setRemoveBlocked({
+        open: true,
+        busy: true,
+        counting: false,
+        scenes: removeBlocked.scenes,
+        tagIds: ids,
+      });
+      var deleted = 0;
+      var failed = 0;
+      function deleteBatch() {
+        return getClient()
+          .query({
+            query: BLOCKED_FILELESS_SCENES_DOC,
+            variables: { ids: ids, page: 1 },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            var scenes = result && result.data && result.data.findScenes ? result.data.findScenes.scenes : [];
+            if (!scenes || !scenes.length) {
+              return null;
+            }
+            var sceneIds = scenes.map(function (scene) {
+              return String(scene.id);
+            });
+            /* Stash's bulk delete, with no file-deletion flags - these are
+               fileless scenes by construction. */
+            return getClient()
+              .mutate({
+                mutation: SCENES_DESTROY_DOC,
+                variables: {
+                  input: { ids: sceneIds, delete_file: false, delete_generated: false },
+                },
+              })
+              .then(function () {
+                deleted += sceneIds.length;
+                return deleteBatch();
+              })
+              .catch(function () {
+                failed += sceneIds.length;
+                return null;
+              });
+          });
+      }
+      deleteBatch()
+        .then(function () {
+          resetRemoveBlocked();
+          if (deleted) {
+            Toast.success(
+              "Removed " + deleted + " blocked fileless scene(s)" + (failed ? ", " + failed + " failed" : "")
+            );
+          } else {
+            Toast.error("Nothing was removed" + (failed ? " (" + failed + " failed)" : ""));
+          }
+        })
+        .catch(function (err) {
+          resetRemoveBlocked();
+          Toast.error("Could not remove the blocked scenes: " + (err && err.message ? err.message : err));
+        });
+    }
+
     var blockedReport = null;
     if (typeof settings.blocked_report === "string" && settings.blocked_report.trim()) {
       try {
@@ -10170,25 +10674,71 @@
             "Blocked tags" +
             (blocked.length ? " (" + blocked.length + " blocked)" : "")
         ),
-        blocked.length
-          ? h(
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: !blocked.length,
+            title: blocked.length
+              ? "Delete the fileless scenes carrying one of the blocked tags right now - asks to confirm. Scenes with a local file are kept."
+              : "Block a tag first - then this deletes the fileless scenes carrying it",
+            onClick: function () {
+              openRemoveBlocked();
+            },
+          },
+          "Remove blocked content"
+        )
+      ),
+      removeBlocked.open
+        ? h(
+            "div",
+            { className: "sm-row sm-small sm-remove-blocked" },
+            removeBlocked.counting
+              ? h("span", { className: "sm-muted" }, "Counting the fileless blocked scene(s)…")
+              : h(
+                  "span",
+                  null,
+                  "Delete " +
+                    removeBlocked.scenes +
+                    " fileless scene(s) carrying a blocked tag? Scenes with a local file are kept (they keep the “" +
+                    blockedTagName +
+                    "” tag)."
+                ),
+            h(
+              Button,
+              {
+                variant: "danger",
+                size: "sm",
+                className: "sm-small",
+                disabled: removeBlocked.busy || !removeBlocked.scenes,
+                onClick: function () {
+                  confirmRemoveBlocked();
+                },
+              },
+              removeBlocked.counting
+                ? "Counting…"
+                : removeBlocked.busy
+                ? "Removing…"
+                : removeBlocked.scenes
+                ? "Remove " + removeBlocked.scenes + " scene(s)"
+                : "Nothing to remove"
+            ),
+            h(
               Button,
               {
                 variant: "secondary",
                 size: "sm",
                 className: "sm-small",
-                title:
-                  "Run the " +
-                  TASK_RECONCILE +
-                  " task now: fileless scenes carrying a blocked tag are deleted, scenes with a local file keep the '" +
-                  blockedTagName +
-                  "' tag",
-                onClick: onCleanup,
+                onClick: function () {
+                  resetRemoveBlocked();
+                },
               },
-              "Clean up now"
+              "Cancel"
             )
-          : null
-      ),
+          )
+        : null,
       error ? h("div", { className: "sm-small sm-status-bad" }, "Tag search failed: " + error) : null,
       rows.length
         ? h(
@@ -10797,6 +11347,18 @@
       }
     }
 
+    var performerReport = null;
+    if (
+      typeof settings.performer_images_report === "string" &&
+      settings.performer_images_report.trim()
+    ) {
+      try {
+        performerReport = JSON.parse(settings.performer_images_report);
+      } catch (e) {
+        performerReport = null;
+      }
+    }
+
     var content = [];
 
     if (loading) {
@@ -10828,6 +11390,7 @@
           saving: saving,
           report: report,
           coversReport: coversReport,
+          performerReport: performerReport,
           syncTarget: effectiveSyncTarget,
           syncTargets: syncTargets,
           onSyncTargetChange: setSyncTarget,
@@ -10844,6 +11407,9 @@
           },
           onFetchCovers: function () {
             queueTask(TASK_COVERS, {});
+          },
+          onFetchPerformers: function () {
+            queueTask(TASK_PERFORMERS, {});
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});

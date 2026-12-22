@@ -34,6 +34,17 @@ tasks:
       "Fetch covers after each sync" setting is off.
     defaultArgs:
       mode: covers
+  - name: Fetch Performer Images
+    description: >-
+      Fetch the missing performer photos from StashDB for performers linked to
+      the configured stash-box. Only the image URL is handed to Stash, which
+      downloads and stores it; lookups stay inside the StashDB requests/min
+      budget. Resumable: performers that already have a photo are skipped and
+      re-running continues where the last run stopped. Queued automatically
+      after each sync unless the "Fetch performer images after each sync"
+      setting is off.
+    defaultArgs:
+      mode: performers
   - name: Apply Subscription Tags
     description: >-
       Reconcile the Subscribed tag (and per-account "Sub: <name>" tags) across
@@ -95,6 +106,13 @@ settings:
       Written by the "Fetch Cover Images" task: how many covers the last run
       fetched, failed or found missing on StashDB. Rendered on the SMASH page.
     type: STRING
+  performer_images_report:
+    displayName: Performer photos report (JSON, managed by the photos task)
+    description: >-
+      Written by the "Fetch Performer Images" task: how many photos the last
+      run fetched, failed or found missing on StashDB. Rendered on the SMASH
+      page.
+    type: STRING
   auto_covers:
     displayName: Fetch covers after each sync
     description: >-
@@ -102,6 +120,16 @@ settings:
       when it finishes, so imported scenes get their covers without a second
       manual step. Turn it off to fetch covers only when you run the task
       yourself.
+    type: BOOLEAN
+  auto_performer_images:
+    displayName: Fetch performer images after each sync
+    description: >-
+      When enabled (default), each sync queues the "Fetch Performer Images"
+      task when it finishes, so imported performers get their photos without
+      a second manual step. The pass looks up each linked performer on
+      StashDB (one request per performer, paced), so the first run on a large
+      library takes a while; later runs only fill what is still missing. Turn
+      it off to fetch photos only when you run the task yourself.
     type: BOOLEAN
   sync_watermarks:
     displayName: Sync watermarks (JSON, managed by the sync task)
