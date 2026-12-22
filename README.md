@@ -22,8 +22,9 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Link repair handling.**
   Finds and fixes broken streaming links from your subs; verified fixes sync
   to StashDB. A link the checker cannot judge - a dead page that still looks
-  right, say - can be flagged by hand from its scene page: the button in the
-  bottom-right corner.
+  right, say - can be flagged by hand from its scene page (a pill over a
+  stream-only scene's watch overlay, a chip in the actions row when you own
+  the file).
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
   e-mail to ask the studio for it back.
@@ -459,7 +460,9 @@ route to:
   (the same treatment appears on the "Open on `<Studio>`" chip for scenes
   with a local file).
 * **Report broken by hand** - the scene page carries a **"⚑ Report broken
-  link"** button fixed in the bottom-right corner. One click flags the
+  link"** action. On a stream-only scene it is a pill over the watch overlay;
+  on a scene you have locally it is a chip in the actions row, so nothing
+  floats over the video you are watching. One click flags the
   scene into the repair list: the matching tag goes on (`Off-site link`, or
   `No link` when there is nothing the watch button can open) and its row in
   the panel reads **"Flagged manually"**. The flagged scenes get their own
