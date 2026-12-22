@@ -2172,8 +2172,8 @@
       return h(
         Button,
         {
-          variant: "secondary",
-          className: "minimal sm-toolbar-chip sm-flag-toolbar" + (entry ? " flagged" : ""),
+          variant: "link",
+          className: "sm-small sm-flag-link" + (entry ? " flagged" : ""),
           disabled: busy,
           title: title,
           onClick: toggle,

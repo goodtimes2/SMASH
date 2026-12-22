@@ -283,7 +283,7 @@ settings:
     description: >-
       Scenes reported as broken by hand from a scene page's "Report broken
       link" action (a pill over a stream-only scene's watch overlay, or a
-      chip in the actions row for a scene with a local file). The matching
+      link in the actions row for a scene with a local file). The matching
       link-state tag
       ("Off-site link" / "No link") goes on at flag time so the scene lands
       in the "Broken or missing links" repair list, where the panel's
