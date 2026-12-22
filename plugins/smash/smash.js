@@ -2173,7 +2173,7 @@
         Button,
         {
           variant: "link",
-          className: "sm-small sm-flag-link" + (entry ? " flagged" : ""),
+          className: "sm-flag-link" + (entry ? " flagged" : ""),
           disabled: busy,
           title: title,
           onClick: toggle,
