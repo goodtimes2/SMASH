@@ -50,7 +50,18 @@ jobs:
         # there); fall back to the commit subjects since the previous
         # release. The hash prefixes become bullets.
         last_tag=$(git describe --tags --abbrev=0)
-        notes=$(git log -1 --format=%b HEAD | sed -E 's/^[0-9a-f]{7,} /- /')
+        # The version bump can sit below a merge commit (a dev -> main PR
+        # merged as a merge commit makes the merge commit HEAD). Find the
+        # v<version> commit itself and take its curated body; only fall back
+        # to HEAD's body when that is empty.
+        notes_commit=$(git log --no-merges -1 --format=%H --grep="^v${version}$" HEAD || true)
+        notes=""
+        if [ -n "$notes_commit" ]; then
+          notes=$(git log -1 --format=%b "$notes_commit" | sed -E 's/^[0-9a-f]{7,} /- /')
+        fi
+        if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+          notes=$(git log -1 --format=%b HEAD | sed -E 's/^[0-9a-f]{7,} /- /')
+        fi
         if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
           notes=$(git log --oneline --no-decorate --reverse "$last_tag"..HEAD \
             | grep -v " $tag$" \
