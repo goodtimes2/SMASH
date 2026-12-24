@@ -3707,8 +3707,9 @@ class SyncEngine:
         # cleaned up here. The names are resolved to local tags up front
         # (they need not exist yet - the sync matches StashDB tags by name);
         # pass 1 records the matches, the cleanup runs after the
-        # per-account passes. `blocked_scenes` maps scene id -> has a local
-        # file (fileless scenes are deleted, kept ones get the marker tag).
+        # per-account passes. `blocked_scenes` maps scene id -> (has a local
+        # file, its tag ids as read); fileless scenes are deleted, kept ones
+        # get the marker tag.
         blocked_local_ids: Set[str] = set()
         for entry in self.options.blocked_tags:
             tag = self.stash.find_tag_by_name(str(entry.get("name") or ""))
@@ -3722,7 +3723,11 @@ class SyncEngine:
         blocked_tag_id: Optional[str] = None
         blocked_tag = self.stash.find_tag_by_name(self.options.blocked_tag_name)
         blocked_tag_id = str(blocked_tag["id"]) if blocked_tag else None
-        blocked_scenes: Dict[str, bool] = {}
+        # Scene id -> (has a local file, tag ids as read). The tag ids let the
+        # cleanup below write only what actually changes - kept scenes are
+        # collected on every run, so unguarded writes would bump their
+        # updated_at on every sync.
+        blocked_scenes: Dict[str, Tuple[bool, Set[str]]] = {}
 
         # Manually flagged scenes ("Report broken link" on the scene page):
         # the UI puts the matching link-state tag on at flag time, so the
@@ -3816,7 +3821,12 @@ class SyncEngine:
 
         # 1) Add the Subscribed tag to scenes of active subscriptions; collect
         #    the Missing / Off-site link / No link changes in the same pass.
-        filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+        #    depth 0: the allowed set already contains every local descendant
+        #    (see _target_local_set). depth -1 would also match sub-studios
+        #    that are switched off (they sit outside the set) and the removal
+        #    passes below would untag those scenes again in the same run - an
+        #    add/remove ping-pong rewriting the scenes on every sync.
+        filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": 0}}
         to_add: List[str] = []
         missing_add: Set[str] = set()
         missing_remove: Set[str] = set()
@@ -3829,7 +3839,7 @@ class SyncEngine:
             tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
             if blocked_local_ids and (blocked_local_ids & tag_ids):
                 # Queued for the blocked cleanup below; never (re-)tag it.
-                blocked_scenes[scene_id] = bool(scene.get("files"))
+                blocked_scenes[scene_id] = (bool(scene.get("files")), tag_ids)
             if subscribed_tag_id not in tag_ids and scene_id not in blocked_scenes:
                 to_add.append(scene_id)
             if missing_tag_id:
@@ -3981,7 +3991,9 @@ class SyncEngine:
                 if not account_tag_id or not account["allowed"]:
                     continue
                 filter_account = {
-                    "studios": {"value": sorted(account["allowed"]), "modifier": "INCLUDES", "depth": -1}
+                    # depth 0: same scope as the removal below - scenes of
+                    # switched-off sub-studios are not covered here either.
+                    "studios": {"value": sorted(account["allowed"]), "modifier": "INCLUDES", "depth": 0}
                 }
                 account_add: List[str] = []
                 for scene in pages(filter_account):
@@ -4073,8 +4085,10 @@ class SyncEngine:
             locked_add: Set[str] = set()
             locked_remove: Set[str] = set()
             if locked_tag_id and expired_allowed:
+                # depth 0: the expired set already includes descendants;
+                # depth -1 would leak switched-off sub-studios here too.
                 for scene in pages(
-                    {"studios": {"value": sorted(expired_allowed), "modifier": "INCLUDES", "depth": -1}}
+                    {"studios": {"value": sorted(expired_allowed), "modifier": "INCLUDES", "depth": 0}}
                 ):
                     scene_id = str(scene["id"])
                     tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
@@ -4113,7 +4127,7 @@ class SyncEngine:
             deleted = 0
             kept: List[str] = []
             doomed: List[str] = []
-            for scene_id, has_files in blocked_scenes.items():
+            for scene_id, (has_files, _tag_ids) in blocked_scenes.items():
                 if has_files:
                     kept.append(scene_id)
                     continue
@@ -4134,12 +4148,23 @@ class SyncEngine:
                     self.stats["errors"] += 1
                     kept.extend(chunk)
             if kept and not self.options.dry_run:
-                keep_ids = sorted(kept)
-                self.stash.bulk_scene_tags(keep_ids, subscribed_tag_id, "REMOVE")
+                # Kept scenes are collected on every run, so each write is
+                # issued only for the scenes that need it - an unguarded write
+                # would bump their updated_at on every sync forever.
+                subscribed_keep = sorted(
+                    scene_id for scene_id in kept if subscribed_tag_id in blocked_scenes[scene_id][1]
+                )
+                if subscribed_keep:
+                    self.stash.bulk_scene_tags(subscribed_keep, subscribed_tag_id, "REMOVE")
                 for account in per_account.values():
                     account_tag_id = account.get("tag_id")
-                    if account_tag_id:
-                        self.stash.bulk_scene_tags(keep_ids, account_tag_id, "REMOVE")
+                    if not account_tag_id:
+                        continue
+                    account_keep = sorted(
+                        scene_id for scene_id in kept if account_tag_id in blocked_scenes[scene_id][1]
+                    )
+                    if account_keep:
+                        self.stash.bulk_scene_tags(account_keep, account_tag_id, "REMOVE")
                 if blocked_tag_id is None:
                     created = self.stash.ensure_tag(self.options.blocked_tag_name)
                     blocked_tag_id = str(created["id"]) if created else None
@@ -4149,7 +4174,11 @@ class SyncEngine:
                             "the kept scenes will not be marked"
                         )
                 if blocked_tag_id:
-                    self.stash.bulk_scene_tags(keep_ids, blocked_tag_id, "ADD")
+                    marker_keep = sorted(
+                        scene_id for scene_id in kept if blocked_tag_id not in blocked_scenes[scene_id][1]
+                    )
+                    if marker_keep:
+                        self.stash.bulk_scene_tags(marker_keep, blocked_tag_id, "ADD")
             report["blocked_deleted"] = deleted
             report["blocked_kept"] = len(kept)
             self.stats["blocked_deleted"] += deleted
@@ -4334,8 +4363,9 @@ class SyncEngine:
         per_studio: Dict[str, Dict[str, Any]] = {}
         missing_rows: List[Dict[str, Any]] = []
 
+        # depth 0: exact allowed set (descendants are included already).
         for scene in pages(
-            {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+            {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": 0}}
         ):
             studio = scene.get("studio") or {}
             studio_id = str(studio.get("id") or "")
@@ -5522,7 +5552,7 @@ class SyncEngine:
             local_scene_count = 0
             if local_id:
                 block = self.stash.scenes_page(
-                    {"studios": {"value": sorted(allowed), "modifier": "INCLUDES", "depth": -1}}, 1, 1
+                    {"studios": {"value": sorted(allowed), "modifier": "INCLUDES", "depth": 0}}, 1, 1
                 )
                 local_scene_count = block.get("count") or 0
             box_scene_count: Optional[int] = None
