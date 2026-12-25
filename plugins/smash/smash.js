@@ -95,6 +95,7 @@
   var TASK_STUDIOS = "Fetch Studio Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
   var TASK_EXPORT = "Export Coverage & Missing List";
+  var TASK_PROBE = "Check Worth-It Stats";
 
   var DEFAULT_TAG_NAME = "Subscribed";
   var DEFAULT_MISSING_TAG = "Missing";
@@ -260,14 +261,6 @@
     "query SM_BoxSubStudios($id: ID!, $page: Int!, $per_page: Int!) { findStudio(id: $id) { sub_studios(input: { page: $page, per_page: $per_page }) { count studios { id name } } } }";
   var BOX_SUB_STUDIOS_LEGACY =
     "query SM_BoxSubStudiosLegacy($id: ID!) { findStudio(id: $id) { child_studios { id name } } }";
-
-  /* Worth-it stats: scene counts / latest release for a studio or network. */
-  var BOX_SCENE_COUNT_DOC =
-    "query SM_BoxSceneCount($input: SceneQueryInput!) { queryScenes(input: $input) { count } }";
-  var BOX_LATEST_SCENE_V1 =
-    "query SM_BoxLatestScene($input: SceneQueryInput!) { queryScenes(input: $input) { scenes { date release_date } } }";
-  var BOX_LATEST_SCENE_V2 =
-    "query SM_BoxLatestScene($input: SceneQueryInput!) { queryScenes(input: $input) { scenes { date } } }";
 
   /* ------------------------------------------------------- settings/state -- */
 
@@ -3852,12 +3845,62 @@
 
   /* ---------------------------------------------------- worth-it stats -- */
 
-  function daysAgoIso(days) {
-    var d = new Date();
-    d.setDate(d.getDate() - days);
-    var m = d.getMonth() + 1;
-    var day = d.getDate();
-    return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
+  /*
+   * The "Worth it?" stats run through the "Check Worth-It Stats" plugin
+   * task: the browser cannot call StashDB directly (Stash's CSP only allows
+   * connections back to Stash itself), so the page queues the task with
+   * { box_id, kind, since, request_id } and polls the configuration for the
+   * matching stashdb_stats entry - the same server-side "mailbox" pattern
+   * the StashDB submissions use. Fresh cached entries (under 10 minutes)
+   * render without re-querying, so flipping the stats open and closed stays
+   * free on the stash-box rate limit.
+   */
+  var STATS_SETTING_KEY = "stashdb_stats";
+  var STATS_FRESH_SECONDS = 600;
+  var STATS_POLL_MS = 1500;
+  var STATS_POLL_TRIES = 80; /* ~2 minutes of polling per lookup */
+  var STATS_CLOCK_SLACK_SECONDS = 300; /* browser/server clock drift guard */
+
+  function statsKeyFor(boxId, kind, sinceDate) {
+    return String(boxId) + "|" + kind + "|" + (sinceDate || "");
+  }
+
+  function parseStatsCache(settings) {
+    var raw = settings ? settings[STATS_SETTING_KEY] : null;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        var parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return parsed;
+        }
+      } catch (e) {
+        /* malformed cache - treat as empty */
+      }
+    }
+    return {};
+  }
+
+  function statsEntryAgeSeconds(at) {
+    var seconds = Math.floor(Date.now() / 1000 - Number(at));
+    if (!isFinite(seconds) || seconds < 0) {
+      return 0;
+    }
+    return seconds;
+  }
+
+  function formatStatsAge(seconds) {
+    if (seconds < 60) {
+      return "just now";
+    }
+    var minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+      return minutes + " min ago";
+    }
+    var hours = Math.floor(minutes / 60);
+    if (hours < 48) {
+      return hours + " h ago";
+    }
+    return Math.floor(hours / 24) + " d ago";
   }
 
   function formatCount(value) {
@@ -3869,8 +3912,11 @@
 
   /*
    * "Worth it?" stats for a studio/network: StashDB catalog size, release
-   * pace, local coverage and an approximate missing count. Count queries run
-   * on demand (2-4 per lookup) so the StashDB rate limit stays happy.
+   * pace, local coverage and an approximate missing count. The StashDB
+   * numbers come from the plugin's own backend task - the browser cannot
+   * reach StashDB under Stash's CSP - while the local count comes straight
+   * from Stash. 3-4 count queries per lookup, cached, so the stash-box rate
+   * limit stays happy.
    */
   function WorthItStats(props) {
     var boxInfo = props.boxInfo;
@@ -3878,48 +3924,19 @@
     var kind = props.kind === "network" ? "network" : "studio";
     var sinceDate = props.sinceDate || null;
 
-    var dataState = useState(null);
-    var data = dataState[0];
-    var setData = dataState[1];
+    var localState = useState(null);
+    var local = localState[0];
+    var setLocal = localState[1];
+    var boxState = useState({ loading: true, entry: null, error: null, stale: false, queued: false, job: null });
+    var box = boxState[0];
+    var setBox = boxState[1];
 
     useEffect(function () {
       var cancelled = false;
       if (!boxId || !boxInfo || !boxInfo.endpoint) {
         return;
       }
-      setData({ loading: true });
-
-      var inputBase =
-        kind === "network"
-          ? { parentStudio: String(boxId) }
-          : { studios: { value: [String(boxId)], modifier: "EQUALS" } };
-
-      function countFor(extra) {
-        var input = Object.assign({ page: 1, per_page: 1, direction: "DESC", sort: "DATE" }, inputBase, extra || {});
-        return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_SCENE_COUNT_DOC, { input: input }).then(
-          function (result) {
-            return (result.queryScenes && result.queryScenes.count) || 0;
-          }
-        );
-      }
-
-      function latestRelease() {
-        var input = Object.assign({ page: 1, per_page: 1, direction: "DESC", sort: "DATE" }, inputBase);
-        return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_LATEST_SCENE_V1, { input: input })
-          .catch(function () {
-            return stashBoxRequest(boxInfo.endpoint, boxInfo.apiKey, BOX_LATEST_SCENE_V2, { input: input });
-          })
-          .then(function (result) {
-            var scenes = (result.queryScenes && result.queryScenes.scenes) || [];
-            if (!scenes.length) {
-              return null;
-            }
-            return scenes[0].release_date || scenes[0].date || null;
-          })
-          .catch(function () {
-            return null;
-          });
-      }
+      setLocal(null);
 
       function resolveLocalStats() {
         return getClient()
@@ -3951,41 +3968,148 @@
           });
       }
 
-      var promises = [
-        countFor(),
-        countFor({ date: { value: daysAgoIso(30), modifier: "GREATER_THAN" } }),
-        latestRelease(),
-        sinceDate ? countFor({ date: { value: sinceDate, modifier: "GREATER_THAN" } }) : Promise.resolve(null),
-        resolveLocalStats(),
-      ];
+      /* The local count is a same-origin Stash query - CSP does not block
+         that part; only the StashDB numbers need the backend task. */
+      resolveLocalStats().then(function (value) {
+        if (!cancelled) {
+          setLocal(value);
+        }
+      });
 
-      Promise.all(promises)
-        .then(function (values) {
+      var key = statsKeyFor(boxId, kind, sinceDate);
+      var requestId = "probe-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+      var queuedAt = Math.floor(Date.now() / 1000);
+      var before = null; /* the cached entry seen before queueing, if any */
+      var tries = 0;
+      var timer = null;
+      var out = { loading: true, entry: null, error: null, stale: false, queued: false, job: null, queueFailed: false };
+
+      function push(patch) {
+        Object.assign(out, patch);
+        if (!cancelled) {
+          setBox(Object.assign({}, out));
+        }
+      }
+
+      function readEntry(configuration) {
+        var entry = parseStatsCache(extractSettings(configuration))[key];
+        return entry && typeof entry === "object" ? entry : null;
+      }
+
+      function isFresh(entry) {
+        /* Errors are not served as fresh - a reopen retries the check. */
+        return !!entry && !entry.error && entry.at != null && statsEntryAgeSeconds(entry.at) < STATS_FRESH_SECONDS;
+      }
+
+      function isOurs(entry) {
+        if (!entry) {
+          return false;
+        }
+        if (entry.request_id != null && entry.request_id === requestId) {
+          return true;
+        }
+        if (before) {
+          return entry.at != null && Number(entry.at) > Number(before.at || 0);
+        }
+        return entry.at != null && Number(entry.at) >= queuedAt - STATS_CLOCK_SLACK_SECONDS;
+      }
+
+      function deliver(entry, stale) {
+        push({
+          loading: false,
+          entry: entry,
+          error: entry.error || null,
+          stale: !!stale,
+          queued: false,
+          queueFailed: false,
+        });
+      }
+
+      function poll() {
+        tries += 1;
+        readConfiguration()
+          .then(function (configuration) {
+            if (cancelled) {
+              return;
+            }
+            var entry = readEntry(configuration);
+            if (isOurs(entry)) {
+              deliver(entry, false);
+              return;
+            }
+            if (tries < STATS_POLL_TRIES) {
+              timer = window.setTimeout(poll, STATS_POLL_MS);
+            } else {
+              push({ loading: false, queued: true });
+            }
+          })
+          .catch(function () {
+            if (cancelled) {
+              return;
+            }
+            if (tries < STATS_POLL_TRIES) {
+              timer = window.setTimeout(poll, STATS_POLL_MS);
+            } else {
+              push({ loading: false, queued: true });
+            }
+          });
+      }
+
+      readConfiguration()
+        .then(function (configuration) {
           if (cancelled) {
-            return;
+            return null;
           }
-          setData({
-            loading: false,
-            boxTotal: values[0],
-            boxRecent30: values[1],
-            latest: values[2],
-            addedSince: values[3],
-            local: values[4],
+          var entry = readEntry(configuration);
+          if (isFresh(entry)) {
+            deliver(entry, false);
+            return null;
+          }
+          if (entry) {
+            /* Stale numbers beat a spinner - show them and refresh. */
+            before = entry;
+            deliver(entry, true);
+          }
+          return runPluginTask(TASK_PROBE, {
+            box_id: String(boxId),
+            kind: kind,
+            since: sinceDate || "",
+            request_id: requestId,
+          }).then(function (result) {
+            if (cancelled) {
+              return;
+            }
+            push({ job: result && result.data ? result.data.runPluginTask : null });
+            poll();
           });
         })
         .catch(function (err) {
-          if (!cancelled) {
-            setData({ loading: false, error: String(err && err.message ? err.message : err) });
+          if (cancelled) {
+            return;
           }
+          push({
+            loading: false,
+            error: "Could not queue the stats check (" + String(err && err.message ? err.message : err) + ").",
+            stale: false,
+            queueFailed: true,
+          });
         });
 
       return function () {
         cancelled = true;
+        if (timer) {
+          window.clearTimeout(timer);
+        }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [boxId, kind, sinceDate]);
 
-    if (!data || data.loading) {
+    var entry = box.entry;
+    var localCount = local ? local.sceneCount : null;
+    var missing = localCount != null && entry && entry.total != null ? Math.max(0, entry.total - localCount) : null;
+    var lines = [];
+
+    if (box.loading && !entry && !box.error) {
       return h(
         "div",
         { className: "sm-worthit sm-small sm-muted" },
@@ -3993,35 +4117,53 @@
         " Checking StashDB\u2026"
       );
     }
-    if (data.error) {
-      return h(
-        "div",
-        { className: "sm-worthit sm-small sm-status-bad" },
-        "Could not reach StashDB from the browser (" + data.error + "). The sync task can still import this studio."
+
+    if (entry && entry.total != null) {
+      lines.push(
+        h(
+          "div",
+          { key: "box", className: "sm-worthit-line" },
+          h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
+          " " + formatCount(entry.total) + " scene(s) \u00b7 " + formatCount(entry.recent30) + " released in the last 30 days" +
+            (entry.latest ? " \u00b7 latest " + entry.latest : "")
+        )
+      );
+    } else if (box.error) {
+      lines.push(
+        h(
+          "div",
+          { key: "box", className: "sm-worthit-line sm-status-bad" },
+          h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
+          " could not check (" + box.error + ") - the sync task can still import this studio"
+        )
+      );
+    } else {
+      lines.push(
+        h(
+          "div",
+          { key: "box", className: "sm-worthit-line sm-muted" },
+          h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
+          " check queued" + (box.job ? " (job " + box.job + ")" : "") +
+            " - it runs after the current Stash tasks; reopen the stats in a moment"
+        )
       );
     }
 
-    var localCount = data.local ? data.local.sceneCount : null;
-    var missing = localCount != null ? Math.max(0, (data.boxTotal || 0) - localCount) : null;
-    var lines = [
-      h(
-        "div",
-        { key: "box", className: "sm-worthit-line" },
-        h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
-        " " + formatCount(data.boxTotal) + " scene(s) \u00b7 " + formatCount(data.boxRecent30) + " released in the last 30 days" +
-          (data.latest ? " \u00b7 latest " + data.latest : "")
-      ),
+    lines.push(
       h(
         "div",
         { key: "local", className: "sm-worthit-line" },
         h("span", { className: "sm-worthit-label" }, "Your library:"),
         localCount == null
-          ? " could not check the local library"
-          : localCount === 0 && (!data.local || !data.local.studioId)
+          ? local
+            ? " could not check the local library"
+            : " checking\u2026"
+          : localCount === 0 && (!local || !local.studioId)
           ? " no linked local studio yet"
           : " " + formatCount(localCount) + " local scene(s)"
-      ),
-    ];
+      )
+    );
+
     if (missing != null) {
       lines.push(
         h(
@@ -4032,15 +4174,39 @@
         )
       );
     }
-    if (sinceDate && data.addedSince != null) {
+    if (sinceDate && entry && entry.since != null) {
       lines.push(
         h(
           "div",
           { key: "since", className: "sm-worthit-line sm-worthit-since" },
           h("span", { className: "sm-worthit-label" }, "Since it ended:"),
-          " " + formatCount(data.addedSince) + " scene(s) released after " + sinceDate
+          " " + formatCount(entry.since) + " scene(s) released after " + sinceDate
         )
       );
+    }
+    var note = null;
+    if (entry && entry.at) {
+      var jobNote = box.job ? " (job " + box.job + ")" : "";
+      if (box.error) {
+        if (box.queued) {
+          note = "Retry still queued" + jobNote + ".";
+        } else if (box.stale) {
+          note = "Retrying the check\u2026";
+        } else if (box.queueFailed) {
+          note = "Retry could not be queued.";
+        }
+      } else if (box.queued) {
+        note = "Refresh still queued" + jobNote + ".";
+      } else if (box.stale) {
+        note = "StashDB numbers from " + formatStatsAge(statsEntryAgeSeconds(entry.at)) + ", refreshing\u2026";
+      } else if (box.queueFailed) {
+        note = "These numbers could not be refreshed.";
+      } else {
+        note = "StashDB numbers checked " + formatStatsAge(statsEntryAgeSeconds(entry.at)) + ".";
+      }
+    }
+    if (note) {
+      lines.push(h("div", { key: "note", className: "sm-worthit-line sm-small sm-muted" }, note));
     }
     return h("div", { className: "sm-worthit sm-small" }, lines);
   }

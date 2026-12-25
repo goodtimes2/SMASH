@@ -33,6 +33,14 @@ export    Compute downloaded-vs-subscribed coverage per account/studio
           No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
+probe     Answer one worth-it stats lookup for the SMASH page ("Worth it?"
+          buttons): a studio/network's StashDB catalog size, scenes released
+          in the last 30 days, the latest release date and - when the page
+          asks for it - scenes released since a given date. The page queues
+          this task because the browser cannot reach StashDB (Stash's CSP
+          blocks external connections); the result is cached in the
+          stashdb_stats plugin setting for the page to pick up. No library
+          changes.
 
 Logging follows the Stash plugin protocol: messages are written to stderr
 prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
@@ -107,6 +115,16 @@ STUDIOS_TASK_NAME = "Fetch Studio Images"
 # Safety cap on the StashDB page walks the covers pass uses to resolve a
 # large missing set; beyond this the rest is resolved one by one.
 COVERS_WALK_PAGE_CAP = 300
+
+# Worth-it stats probe ("Check Worth-It Stats" task). Stash's CSP blocks the
+# plugin page from calling StashDB from the browser, so the page's "Worth
+# it?" buttons queue this task and poll the stashdb_stats setting for the
+# result (entries keyed "<box id>|<studio|network>|<since or empty>").
+PROBE_SETTING = "stashdb_stats"
+PROBE_MAX_AGE_SECONDS = 30 * 24 * 3600  # prune cached entries after 30 days
+PROBE_MAX_ENTRIES = 200  # cap on the cache; newest entries win
+# Scenes released in the last N days - the "release pace" number.
+PROBE_RECENT_DAYS = 30
 
 # Hosts that serve scene *metadata* rather than the scene itself. When a
 # scene has several URLs, these are pushed to the end so the watch button
@@ -2406,6 +2424,13 @@ class SyncOptions:
     # One-shot submission args (task_args scene_id/url) - unused for other modes.
     submit_scene_id: Optional[str] = None
     submit_url: Optional[str] = None
+    # One-shot worth-it probe args (task_args box_id/kind/since/request_id,
+    # or a manual --mode probe run with --target as the box id) - unused for
+    # other modes.
+    probe_box_id: Optional[str] = None
+    probe_kind: str = "studio"
+    probe_since: Optional[str] = None
+    probe_request_id: Optional[str] = None
 
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
@@ -2519,6 +2544,16 @@ class SyncOptions:
         url_arg = task_args.get("url")
         options.submit_url = str(url_arg).strip() if url_arg else None
 
+        box_arg = task_args.get("box_id")
+        probe_box = str(box_arg).strip() if box_arg else (cli.target or "")
+        options.probe_box_id = probe_box or None
+        kind_arg = str(task_args.get("kind") or "").strip().lower()
+        options.probe_kind = "network" if kind_arg == "network" else "studio"
+        since_arg = str(task_args.get("since") or "").strip()
+        options.probe_since = since_arg if DATE_RE.match(since_arg) else None
+        request_arg = task_args.get("request_id")
+        options.probe_request_id = str(request_arg).strip() if request_arg else None
+
         if cli.max_pages:
             options.max_pages = int(cli.max_pages)
 
@@ -2585,6 +2620,49 @@ def parse_stashdb_queue(raw: Any) -> List[Dict[str, Any]]:
             }
         )
     return entries
+
+
+def probe_cache_key(box_id: str, kind: str, since: Optional[str]) -> str:
+    """Key for one worth-it stats entry in the stashdb_stats setting."""
+    return f"{box_id}|{kind}|{since or ''}"
+
+
+def probe_days_ago_iso(days: int) -> str:
+    """YYYY-MM-DD `days` ago (UTC) for the date GREATER_THAN filters."""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+
+
+def _probe_entry_at(value: Any) -> int:
+    """The `at` timestamp of a stashdb_stats entry, defensively parsed."""
+    if not isinstance(value, dict):
+        return 0
+    try:
+        return int(value.get("at") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def merge_probe_cache(raw: Any, key: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Parse + prune + insert one worth-it stats entry (stashdb_stats)."""
+    parsed: Any = {}
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            log_warning("stashdb_stats is not valid JSON; rebuilding it")
+    elif isinstance(raw, dict):
+        parsed = raw
+    cache: Dict[str, Any] = {}
+    if isinstance(parsed, dict):
+        now = int(time.time())
+        for cached_key, value in parsed.items():
+            if now - _probe_entry_at(value) <= PROBE_MAX_AGE_SECONDS:
+                cache[str(cached_key)] = value
+    cache[key] = entry
+    if len(cache) > PROBE_MAX_ENTRIES:
+        newest = sorted(cache.items(), key=lambda item: _probe_entry_at(item[1]), reverse=True)
+        cache = dict(newest[:PROBE_MAX_ENTRIES])
+    return cache
 
 
 def parse_json_dict_list(raw: Any, label: str) -> List[Dict[str, Any]]:
@@ -5520,7 +5598,82 @@ class SyncEngine:
         log_progress(1.0)
         return {"tags": tags}
 
+    def run_probe(self) -> Dict[str, Any]:
+        """Answer one worth-it stats lookup for the SMASH page.
+
+        The Stash UI cannot query StashDB from the browser (Stash's CSP
+        blocks external connections), so the page's "Worth it?" buttons
+        queue this task; the result is merged into the stashdb_stats setting
+        under "<box id>|<studio|network>|<since or empty>" and the page
+        polls the setting for it. Failures are recorded on the entry so the
+        page can show what went wrong. Makes no library changes.
+        """
+        box_id = str(self.options.probe_box_id or "").strip()
+        kind = "network" if self.options.probe_kind == "network" else "studio"
+        since = self.options.probe_since
+        key = probe_cache_key(box_id, kind, since)
+        entry: Dict[str, Any] = {
+            "request_id": self.options.probe_request_id,
+            "at": int(time.time()),
+        }
+        if not box_id:
+            entry["error"] = "the page did not send a studio id"
+        elif self.box is None:
+            entry["error"] = "no stash-box is configured for SMASH"
+        else:
+            try:
+                input_base: Dict[str, Any] = {
+                    "page": 1,
+                    "per_page": 1,
+                    "direction": "DESC",
+                    "sort": "DATE",
+                }
+                if kind == "network":
+                    input_base["parentStudio"] = box_id
+                else:
+                    input_base["studios"] = {"value": [box_id], "modifier": "EQUALS"}
+
+                # One query answers the catalog size and the latest release.
+                newest = self.box.query_scenes(dict(input_base))
+                entry["total"] = int(newest.get("count") or 0)
+                scenes = newest.get("scenes") or []
+                if scenes:
+                    scene = scenes[0] or {}
+                    entry["latest"] = scene.get("release_date") or scene.get("date")
+
+                def count_with(extra: Dict[str, Any]) -> int:
+                    input_obj = dict(input_base)
+                    input_obj.update(extra)
+                    return int(self.box.query_scenes(input_obj).get("count") or 0)
+
+                entry["recent30"] = count_with(
+                    {"date": {"value": probe_days_ago_iso(PROBE_RECENT_DAYS), "modifier": "GREATER_THAN"}}
+                )
+                if since:
+                    entry["since"] = count_with(
+                        {"date": {"value": since, "modifier": "GREATER_THAN"}}
+                    )
+                log_info(
+                    f"Worth-it stats for {box_id} [{kind}]: {entry['total']} scene(s), "
+                    f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
+                    + (f", {entry['since']} since {since}" if since else "")
+                    + (f", latest {entry['latest']}" if entry.get("latest") else "")
+                )
+            except ApiError as exc:
+                entry["error"] = str(exc)
+                log_warning(f"Worth-it stats lookup for {box_id} failed: {exc}")
+        if not self.options.dry_run:
+            try:
+                current = self.stash.get_plugin_settings().get(PROBE_SETTING)
+                self.stash.save_plugin_setting(
+                    PROBE_SETTING, json.dumps(merge_probe_cache(current, key, entry))
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the worth-it stats cache: {exc}")
+        return {"key": key, "entry": entry, "box_id": box_id, "kind": kind}
+
     def run_status(self) -> Dict[str, Any]:
+        """Resolve every configured subscription against the local database."""
         index = self.stash.ensure_studio_index()
         targets = collect_targets(self.state)
         report: List[Dict[str, Any]] = []
@@ -5686,7 +5839,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit", "probe"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -5818,6 +5971,21 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         return "\n".join(lines)
 
+    if mode == "probe":
+        entry = result.get("entry") or {}
+        label = f"{result.get('box_id') or '?'} [{result.get('kind') or 'studio'}]"
+        if entry.get("error"):
+            return f"{prefix}Worth-it stats for {label} failed: {entry['error']}"
+        lines.append(
+            f"{prefix}Worth-it stats for {label}: "
+            f"{entry.get('total', '?')} scene(s) on StashDB, "
+            f"{entry.get('recent30', '?')} released in the last {PROBE_RECENT_DAYS} days"
+            + (f", latest {entry['latest']}" if entry.get("latest") else "")
+        )
+        if entry.get("since") is not None:
+            lines.append(f"  {entry['since']} scene(s) released since {options.probe_since}")
+        return "\n".join(lines)
+
     if mode == "covers":
         missing = result.get("missing", 0)
         if not missing:
@@ -5945,7 +6113,7 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "covers", "performers", "studio_images", "status", "export", "submit"):
+    if mode in ("sync", "covers", "performers", "studio_images", "status", "export", "submit", "probe"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -5976,6 +6144,11 @@ def main(argv: Sequence[str]) -> int:
         elif not api_key and mode == "submit":
             log_warning(
                 "No StashDB API key configured; URL edits cannot be submitted."
+            )
+        elif not api_key and mode == "probe":
+            log_warning(
+                "No StashDB API key configured; worth-it stats cannot be resolved "
+                "(the page will show what went wrong)."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(
@@ -6024,6 +6197,9 @@ def main(argv: Sequence[str]) -> int:
         elif mode == "submit":
             result = engine.run_submit()
             summary = format_summary(mode, options, engine, result)
+        elif mode == "probe":
+            result = engine.run_probe()
+            summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
             summary = format_summary(mode, options, None, result)
@@ -6038,7 +6214,9 @@ def main(argv: Sequence[str]) -> int:
         if mode == "status":
             report["status"] = result.get("targets")
             report["status_accounts"] = result.get("accounts")
-        if not options.dry_run:
+        # The probe's result goes to stashdb_stats (written by run_probe);
+        # it must not overwrite the sync report the page renders.
+        if mode != "probe" and not options.dry_run:
             try:
                 stash.save_plugin_setting("last_sync_report", json.dumps(report))
             except ApiError as exc:

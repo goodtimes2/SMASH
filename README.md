@@ -669,8 +669,12 @@ Before subscribing (or renewing), the **Prospects** panel and the
 * the latest release date,
 * your local scene count and an approximate missing count.
 
-The numbers are on-demand estimates (2-4 count queries per lookup, so the
-stash-box rate limit stays happy). The exact missing list only exists for
+The StashDB numbers run through the plugin's own backend: the page queues
+the **Check Worth-It Stats** task (the browser cannot reach StashDB -
+Stash's CSP blocks external connections) and picks the result up from the
+plugin settings once it lands, so the numbers can take a couple of seconds
+to appear. Lookups are 3-4 count queries, cached for ten minutes, so the
+stash-box rate limit stays happy. The exact missing list only exists for
 content you already imported. Expired accounts also get a
 **"Renew? See what you'd get"** expander with the same numbers plus
 *"N scenes released since it ended"*.
@@ -742,6 +746,7 @@ plugins/smash/
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
+| Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count), cached in `stashdb_stats`; no library changes |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
 ## Troubleshooting
@@ -755,7 +760,7 @@ plugins/smash/
 | "Subscribed Only" button is disabled | The tag does not exist yet - run the sync task or click **Create tag now** on the plugin page. |
 | "Missing downloads" button is disabled | The `Missing` tag does not exist yet - run the tag task (or the sync) on the plugin page. |
 | Locked badges / `Locked` tag stay after renewing | Run **Apply Subscription Tags** - the `Locked` tag only changes on task runs (the visual treatment already flips immediately). |
-| Prospects / "Worth it?" shows a StashDB connection error | The browser could not reach your stash-box directly (filters, split DNS, no internet on the browser side). The sync task can still import the studio. |
+| Prospects / "Worth it?" stats show a red error or stay queued | The numbers come from the **Check Worth-It Stats** task running server-side. Red text is what the task hit - usually a missing StashDB API key, or the Stash host cannot reach stashdb.org. "Check queued" means it is waiting behind other Stash tasks; reopen the stats in a moment. The sync task can still import the studio. |
 | Coverage report says "No coverage report yet" | Run **Recompute** (or the **Export Coverage & Missing List** task). |
 | Off-site links report says the tag does not exist | Run the sync or **Apply Subscription Tags** task - it creates the `Off-site link` / `No link` tags and tags the scenes. |
 | Fileless scene shows no Watch button | The scene needs at least one URL (`urls.length > 0`). Scrape/refresh the scene from StashDB first. |

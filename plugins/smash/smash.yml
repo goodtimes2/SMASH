@@ -85,6 +85,18 @@ tasks:
       are retried on the next run. Requires an API key with edit permission.
     defaultArgs:
       mode: submit
+  - name: Check Worth-It Stats
+    description: >-
+      Answer one studio/network "worth it?" lookup for the SMASH page:
+      catalog size, scenes released in the last 30 days, the latest release
+      date and (when the page asks for it) scenes released since a date. The
+      page's "Worth it?" buttons queue this task because the browser cannot
+      reach StashDB directly (Stash's CSP blocks external connections);
+      results are cached in the stashdb_stats plugin setting under
+      "<box id>|<studio|network>|<since or empty>". Makes no changes to your
+      library.
+    defaultArgs:
+      mode: probe
   - name: Subscription Status
     description: >-
       Resolve every enabled subscription against the local database and print
@@ -306,6 +318,15 @@ settings:
     description: >-
       Result of the last "Submit StashDB Updates" run: per-scene status for
       each queued URL edit. Shown on the SMASH page.
+    type: STRING
+  stashdb_stats:
+    displayName: StashDB studio stats cache (JSON, managed by the stats task)
+    description: >-
+      Cached results of the "Check Worth-It Stats" lookups queued by the
+      SMASH page's "Worth it?" buttons, keyed by
+      "<stash-box studio id>|<studio|network>|<since date or empty>". The
+      page reads fresh entries and refreshes them by queueing the task.
+      Do not edit by hand.
     type: STRING
   studio_map:
     displayName: Studio map (JSON, managed by the tag task)
