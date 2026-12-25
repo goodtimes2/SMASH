@@ -89,7 +89,8 @@ tasks:
     description: >-
       Answer one studio/network "worth it?" lookup for the SMASH page:
       catalog size, scenes released in the last 30 days, the latest release
-      date and (when the page asks for it) scenes released since a date. The
+      date, per-decade catalog counts and (when the page asks for it)
+      scenes released since a date. The
       page's "Worth it?" buttons queue this task because the browser cannot
       reach StashDB directly (Stash's CSP blocks external connections);
       results are cached in the stashdb_stats plugin setting under

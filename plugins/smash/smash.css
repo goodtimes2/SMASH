@@ -823,6 +823,24 @@
   color: #ffc266;
 }
 
+/* Refresh link in the worth-it note line (.sm-flag-link pattern, sized to
+   sit inside the small print). */
+.btn.sm-worthit-refresh {
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  line-height: inherit;
+  padding: 0;
+  margin-left: 0.4rem;
+  text-decoration: underline;
+  vertical-align: baseline;
+}
+
+.btn.sm-worthit-refresh:hover:not(:disabled),
+.btn.sm-worthit-refresh:focus {
+  color: #fff;
+}
+
 /* -------------------------------------------------------- locked badge -- */
 
 .sm-stream-badge.sm-badge-expired {

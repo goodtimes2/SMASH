@@ -125,6 +125,14 @@ PROBE_MAX_AGE_SECONDS = 30 * 24 * 3600  # prune cached entries after 30 days
 PROBE_MAX_ENTRIES = 200  # cap on the cache; newest entries win
 # Scenes released in the last N days - the "release pace" number.
 PROBE_RECENT_DAYS = 30
+# Era buckets for the "coverage by decade" line (bounded at 2000/2010/2020;
+# anything older lands in "pre-2000"). The probe only fetches the cumulative
+# counts at these boundaries and derives the buckets by subtraction.
+ERA_TIERS = (
+    ("s2000", "2000s", "2000-01-01"),
+    ("s2010", "2010s", "2010-01-01"),
+    ("s2020", "2020s", "2020-01-01"),
+)
 
 # Hosts that serve scene *metadata* rather than the scene itself. When a
 # scene has several URLs, these are pushed to the end so the watch button
@@ -5699,6 +5707,29 @@ class SyncEngine:
                     entry["since"] = count_with(
                         {"date": {"value": since, "modifier": "GREATER_THAN"}}
                     )
+
+                # Era buckets from cumulative counts - total, then how many
+                # released since each boundary. Isolated so a failing count
+                # only drops this line, not the whole lookup.
+                try:
+                    cumulative = [
+                        count_with({"date": {"value": boundary, "modifier": "GREATER_THAN"}})
+                        for _key, _label, boundary in ERA_TIERS
+                    ]
+                except ApiError as exc:
+                    log_debug(f"StashDB era counts failed for {box_id}: {exc}")
+                else:
+                    counts = [entry["total"] - cumulative[0]]
+                    for index in range(len(cumulative)):
+                        upper = cumulative[index + 1] if index + 1 < len(cumulative) else 0
+                        counts.append(cumulative[index] - upper)
+                    labels = [("pre2000", "pre-2000")] + [
+                        (key, label) for key, label, _boundary in ERA_TIERS
+                    ]
+                    entry["eras"] = [
+                        {"key": key, "label": label, "count": counts[index]}
+                        for index, (key, label) in enumerate(labels)
+                    ]
                 log_info(
                     f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} scene(s), "
                     f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"

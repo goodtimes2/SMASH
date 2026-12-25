@@ -667,19 +667,24 @@ Before subscribing (or renewing), the **Prospects** panel and the
 
 * StashDB catalog size and scenes released in the last 30 days (the pace),
 * the latest release date,
-* your local scene count and an approximate missing count.
+* your local scene count, your newest local scene and an approximate
+  missing count,
+* coverage by decade - where the catalog lives vs how much of each era
+  you already have.
 
 The StashDB numbers run through the plugin's own backend: the page queues
 the **Check Worth-It Stats** task (the browser cannot reach StashDB -
 Stash's CSP blocks external connections) and picks the result up from the
 plugin settings once it lands, so the numbers can take a couple of seconds
-to appear. Lookups are a handful of count queries, cached for ten minutes,
-so the stash-box rate limit stays happy. A studio that actually has
-sub-studios is measured as a network, so its catalog number covers the
-whole family. The exact missing list only exists for
-content you already imported. Expired accounts also get a
-**"Renew? See what you'd get"** expander with the same numbers plus
-*"N scenes released since it ended"*.
+to appear; the **Refresh** link re-runs a check on demand. Lookups are a
+handful of count queries, cached for ten minutes, so the stash-box rate
+limit stays happy. A studio that actually has sub-studios is measured as a
+network, so its catalog number covers the whole family. The exact missing
+list only exists for content you already imported. Expired accounts also
+get a **"Renew? See what you'd get"** expander with the same numbers plus
+*"N scenes released since it ended"* and *"Available since your last
+sub"* - how many of those releases are not in your library yet (no local
+file).
 
 ---
 

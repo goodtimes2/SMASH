@@ -241,6 +241,12 @@
     "query SM_LocalSceneCount($scene_filter: SceneFilterType) { findScenes(scene_filter: $scene_filter, filter: { per_page: 1 }) { count } }"
   );
 
+  /* Local stats for the worth-it panel: the count plus the newest scene's
+     date ("latest here" next to StashDB's latest release). */
+  var LOCAL_SCENE_STATS_DOC = gql(
+    "query SM_LocalSceneStats($scene_filter: SceneFilterType) { findScenes(scene_filter: $scene_filter, filter: { per_page: 1, direction: DESC, sort: \"date\" }) { count scenes { date } } }"
+  );
+
   /* Subscribed scenes (with file info) for the browser-side missing export. */
   var SUBSCRIBED_SCENES_DOC = gql(
     "query SM_SubscribedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date play_count urls files { id } studio { id name } } } }"
@@ -3861,6 +3867,14 @@
   var STATS_POLL_TRIES = 80; /* ~2 minutes of polling per lookup */
   var STATS_CLOCK_SLACK_SECONDS = 300; /* browser/server clock drift guard */
 
+  /* Inclusive start of each era bucket; anything older than the first
+     boundary lands in "pre-2000". Mirrors ERA_TIERS in smash.py. */
+  var STATS_ERA_BOUNDARIES = [
+    { key: "s2000", label: "2000s", since: "2000-01-01" },
+    { key: "s2010", label: "2010s", since: "2010-01-01" },
+    { key: "s2020", label: "2020s", since: "2020-01-01" },
+  ];
+
   function statsKeyFor(boxId, kind, sinceDate) {
     return String(boxId) + "|" + kind + "|" + (sinceDate || "");
   }
@@ -3927,9 +3941,14 @@
     var localState = useState(null);
     var local = localState[0];
     var setLocal = localState[1];
-    var boxState = useState({ loading: true, entry: null, error: null, stale: false, queued: false, job: null });
+    var boxState = useState({ loading: true, entry: null, error: null, stale: false, queued: false, job: null, queueFailed: false });
     var box = boxState[0];
     var setBox = boxState[1];
+    var refreshState = useState(0);
+    var refreshKey = refreshState[0];
+    var setRefreshKey = refreshState[1];
+    /* Set by the Refresh link - the next run bypasses the fresh-cache shortcut. */
+    var forceRef = useRef(false);
 
     useEffect(function () {
       var cancelled = false;
@@ -3937,6 +3956,34 @@
         return;
       }
       setLocal(null);
+      var forced = forceRef.current;
+      forceRef.current = false;
+
+      function localFilterFor(studioId, extra) {
+        var scene_filter = { studios: { value: [studioId], modifier: "INCLUDES", depth: -1 } };
+        if (extra) {
+          Object.assign(scene_filter, extra);
+        }
+        return scene_filter;
+      }
+
+      function localCountOf(result) {
+        var block = result && result.data ? result.data.findScenes : null;
+        return block && block.count != null ? block.count : null;
+      }
+
+      function safeLocalQuery(doc, scene_filter) {
+        return getClient()
+          .query({ query: doc, variables: { scene_filter: scene_filter }, fetchPolicy: "network-only" })
+          .then(
+            function (result) {
+              return result;
+            },
+            function () {
+              return null;
+            }
+          );
+      }
 
       function resolveLocalStats() {
         return getClient()
@@ -3948,23 +3995,53 @@
           .then(function (result) {
             var studios = (result.data && result.data.findStudios && result.data.findStudios.studios) || [];
             if (!studios.length) {
-              return { studioId: null, sceneCount: 0 };
+              return { studioId: null, sceneCount: 0, latestDate: null, sinceHave: null, eras: null };
             }
-            return getClient()
-              .query({
-                query: LOCAL_SCENE_COUNT_DOC,
-                variables: {
-                  scene_filter: { studios: { value: [studios[0].id], modifier: "INCLUDES", depth: -1 } },
-                },
-                fetchPolicy: "network-only",
-              })
-              .then(function (countResult) {
-                var count = (countResult.data && countResult.data.findScenes && countResult.data.findScenes.count) || 0;
-                return { studioId: studios[0].id, sceneCount: count };
+            var studioId = studios[0].id;
+            var requests = [safeLocalQuery(LOCAL_SCENE_STATS_DOC, localFilterFor(studioId))];
+            if (sinceDate) {
+              /* Scenes released since the expiry that have a local file -
+                 everything else (locked ghosts included) is still missing. */
+              requests.push(
+                safeLocalQuery(LOCAL_SCENE_COUNT_DOC, localFilterFor(studioId, {
+                  date: { value: sinceDate, modifier: "GREATER_THAN" },
+                  file_count: { value: 0, modifier: "GREATER_THAN" },
+                }))
+              );
+            }
+            STATS_ERA_BOUNDARIES.forEach(function (era) {
+              requests.push(
+                safeLocalQuery(LOCAL_SCENE_COUNT_DOC, localFilterFor(studioId, {
+                  date: { value: era.since, modifier: "GREATER_THAN" },
+                }))
+              );
+            });
+            return Promise.all(requests).then(function (results) {
+              var statsBlock = results[0] && results[0].data ? results[0].data.findScenes : null;
+              if (!statsBlock) {
+                return { studioId: studioId, sceneCount: null, latestDate: null, sinceHave: null, eras: null };
+              }
+              var out = {
+                studioId: studioId,
+                sceneCount: statsBlock.count || 0,
+                latestDate: statsBlock.scenes && statsBlock.scenes.length ? statsBlock.scenes[0].date || null : null,
+                sinceHave: null,
+                eras: [],
+              };
+              var index = 1;
+              if (sinceDate) {
+                out.sinceHave = localCountOf(results[index]);
+                index += 1;
+              }
+              STATS_ERA_BOUNDARIES.forEach(function () {
+                out.eras.push(localCountOf(results[index]));
+                index += 1;
               });
+              return out;
+            });
           })
           .catch(function () {
-            return { studioId: null, sceneCount: null };
+            return { studioId: null, sceneCount: null, latestDate: null, sinceHave: null, eras: null };
           });
       }
 
@@ -4061,12 +4138,13 @@
             return null;
           }
           var entry = readEntry(configuration);
-          if (isFresh(entry)) {
+          if (entry && !forced && isFresh(entry)) {
             deliver(entry, false);
             return null;
           }
           if (entry) {
-            /* Stale numbers beat a spinner - show them and refresh. */
+            /* Show what we have while the lookup runs - a forced Refresh
+               re-reads even a fresh entry. */
             before = entry;
             deliver(entry, true);
           }
@@ -4102,7 +4180,7 @@
         }
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [boxId, kind, sinceDate]);
+    }, [boxId, kind, sinceDate, refreshKey]);
 
     var entry = box.entry;
     var localCount = local ? local.sceneCount : null;
@@ -4160,7 +4238,11 @@
             : " checking\u2026"
           : localCount === 0 && (!local || !local.studioId)
           ? " no linked local studio yet"
-          : " " + formatCount(localCount) + " local scene(s)"
+          : " " + formatCount(localCount) +
+            (entry && entry.total
+              ? " of " + formatCount(entry.total) + " (" + Math.min(100, Math.round((100 * localCount) / entry.total)) + "%)"
+              : "") +
+            (local && local.latestDate ? " \u00b7 latest " + local.latestDate : "")
       )
     );
 
@@ -4174,6 +4256,50 @@
         )
       );
     }
+    if (entry && entry.eras && entry.eras.length) {
+      /* Coverage per decade: local count over the box count for the same
+         window. Falls back to the raw StashDB counts while the local side
+         is still loading (or when its era queries are unavailable). */
+      var localEraCounts = null;
+      if (
+        local &&
+        local.eras &&
+        local.sceneCount != null &&
+        local.eras[0] != null &&
+        local.eras[1] != null &&
+        local.eras[2] != null
+      ) {
+        localEraCounts = [
+          local.sceneCount - local.eras[0],
+          local.eras[0] - local.eras[1],
+          local.eras[1] - local.eras[2],
+          local.eras[2],
+        ];
+      }
+      var eraSegments = [];
+      entry.eras.forEach(function (era, index) {
+        if (!era || !era.count) {
+          return;
+        }
+        eraSegments.push(
+          era.label +
+            " " +
+            (localEraCounts
+              ? Math.min(100, Math.round((100 * Math.max(0, localEraCounts[index])) / era.count)) + "%"
+              : formatCount(era.count))
+        );
+      });
+      if (eraSegments.length) {
+        lines.push(
+          h(
+            "div",
+            { key: "eras", className: "sm-worthit-line" },
+            h("span", { className: "sm-worthit-label" }, "Coverage by decade:"),
+            " " + eraSegments.join(" \u00b7 ")
+          )
+        );
+      }
+    }
     if (sinceDate && entry && entry.since != null) {
       lines.push(
         h(
@@ -4183,6 +4309,19 @@
           " " + formatCount(entry.since) + " scene(s) released after " + sinceDate
         )
       );
+      if (local && local.sinceHave != null) {
+        var stillMissing = Math.max(0, entry.since - local.sinceHave);
+        if (stillMissing > 0) {
+          lines.push(
+            h(
+              "div",
+              { key: "since-missing", className: "sm-worthit-line sm-worthit-since" },
+              h("span", { className: "sm-worthit-label" }, "Available since your last sub:"),
+              " " + formatCount(stillMissing) + " scene(s) (not in your library yet)"
+            )
+          );
+        }
+      }
     }
     var note = null;
     if (entry && entry.at) {
@@ -4206,7 +4345,31 @@
       }
     }
     if (note) {
-      lines.push(h("div", { key: "note", className: "sm-worthit-line sm-small sm-muted" }, note));
+      var canRefresh = !box.loading && !box.stale && !box.queued;
+      lines.push(
+        h(
+          "div",
+          { key: "note", className: "sm-worthit-line sm-small sm-muted" },
+          note,
+          canRefresh
+            ? h(
+                Button,
+                {
+                  variant: "link",
+                  size: "sm",
+                  className: "sm-worthit-refresh",
+                  onClick: function () {
+                    forceRef.current = true;
+                    setRefreshKey(function (value) {
+                      return value + 1;
+                    });
+                  },
+                },
+                "Refresh"
+              )
+            : null
+        )
+      );
     }
     return h("div", { className: "sm-worthit sm-small" }, lines);
   }
@@ -11146,7 +11309,7 @@
       h(
         "div",
         { className: "sm-subtitle sm-small" },
-        "Check any studio or network on StashDB before subscribing: catalog size, release pace and how much of it you already have locally."
+        "Check any studio or network on StashDB before subscribing: catalog size, release pace, era coverage and how much of it you already have locally."
       ),
       h(
         "div",
