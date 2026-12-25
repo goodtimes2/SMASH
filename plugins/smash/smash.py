@@ -1206,6 +1206,17 @@ query SM_BoxStudioImages($id: ID!) {
 }
 """
 
+BOX_QUERY_SUB_STUDIO_COUNT = """
+query SM_BoxSubStudioCount($id: ID!) {
+  findStudio(id: $id) {
+    id
+    sub_studios(input: { page: 1, per_page: 1 }) {
+      count
+    }
+  }
+}
+"""
+
 BOX_QUERY_PERFORMER_IMAGES = """
 query SM_BoxPerformerImages($id: ID!) {
   findPerformer(id: $id) {
@@ -1999,6 +2010,32 @@ class StashBoxClient(GraphQLClient):
         """One queryScenes page of scene ids + image URLs (covers pass)."""
         data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
         return data.get("queryScenes") or {"count": 0, "scenes": []}
+
+    def sub_studio_count(self, studio_id: str) -> Optional[int]:
+        """Number of sub-studios of one stash-box studio (None when the
+        schema has no findStudio query).
+
+        The SMASH page cannot tell studios from networks (its own stash-box
+        search is blocked by Stash's CSP), so the worth-it probe uses this
+        to pick the network count semantics server-side.
+        """
+        try:
+            data = self.gql(BOX_QUERY_SUB_STUDIO_COUNT, {"id": studio_id})
+        except GraphQLResponseError as exc:
+            message = str(exc).lower()
+            if "findstudio" in message or "sub_st" in message:
+                log_debug(
+                    "StashDB schema has no sub-studio counts; "
+                    "studios are counted directly"
+                )
+                return None
+            raise
+        studio = data.get("findStudio") or {}
+        block = studio.get("sub_studios") or {}
+        try:
+            return int(block.get("count") or 0)
+        except (TypeError, ValueError):
+            return 0
 
     def studio_image_url(self, studio_id: str) -> Optional[str]:
         """First image URL of one stash-box studio (None when it has none).
@@ -5622,13 +5659,22 @@ class SyncEngine:
             entry["error"] = "no stash-box is configured for SMASH"
         else:
             try:
+                # The page cannot tell a studio from a network (its own
+                # stash-box search is blocked by Stash's CSP), so when the
+                # lookup comes in as a plain studio, the sub-studio count
+                # decides: anything with sub-studios counts as a network so
+                # the catalog number covers all of it.
+                effective_kind = kind
+                if kind == "studio" and self.box.sub_studio_count(box_id):
+                    effective_kind = "network"
+                    log_info(f"Studio {box_id} has sub-studios; counting it as a network")
                 input_base: Dict[str, Any] = {
                     "page": 1,
                     "per_page": 1,
                     "direction": "DESC",
                     "sort": "DATE",
                 }
-                if kind == "network":
+                if effective_kind == "network":
                     input_base["parentStudio"] = box_id
                 else:
                     input_base["studios"] = {"value": [box_id], "modifier": "EQUALS"}
@@ -5654,7 +5700,7 @@ class SyncEngine:
                         {"date": {"value": since, "modifier": "GREATER_THAN"}}
                     )
                 log_info(
-                    f"Worth-it stats for {box_id} [{kind}]: {entry['total']} scene(s), "
+                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} scene(s), "
                     f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
                     + (f", {entry['since']} since {since}" if since else "")
                     + (f", latest {entry['latest']}" if entry.get("latest") else "")

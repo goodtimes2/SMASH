@@ -673,8 +673,10 @@ The StashDB numbers run through the plugin's own backend: the page queues
 the **Check Worth-It Stats** task (the browser cannot reach StashDB -
 Stash's CSP blocks external connections) and picks the result up from the
 plugin settings once it lands, so the numbers can take a couple of seconds
-to appear. Lookups are 3-4 count queries, cached for ten minutes, so the
-stash-box rate limit stays happy. The exact missing list only exists for
+to appear. Lookups are a handful of count queries, cached for ten minutes,
+so the stash-box rate limit stays happy. A studio that actually has
+sub-studios is measured as a network, so its catalog number covers the
+whole family. The exact missing list only exists for
 content you already imported. Expired accounts also get a
 **"Renew? See what you'd get"** expander with the same numbers plus
 *"N scenes released since it ended"*.

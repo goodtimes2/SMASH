@@ -3915,8 +3915,8 @@
    * pace, local coverage and an approximate missing count. The StashDB
    * numbers come from the plugin's own backend task - the browser cannot
    * reach StashDB under Stash's CSP - while the local count comes straight
-   * from Stash. 3-4 count queries per lookup, cached, so the stash-box rate
-   * limit stays happy.
+   * from Stash. A few count queries per lookup, cached, so the stash-box
+   * rate limit stays happy.
    */
   function WorthItStats(props) {
     var boxInfo = props.boxInfo;
@@ -11124,6 +11124,10 @@
               ? h(
                   "div",
                   { className: "sm-prospect-stats" },
+                  /* subStudioCount is null whenever the browser-side search
+                     is CSP-blocked (the usual case) - the task re-checks
+                     sub-studios server-side, so the hint just skips a query
+                     when it is known. */
                   h(WorthItStats, {
                     boxInfo: boxInfo,
                     boxId: result.boxId,
