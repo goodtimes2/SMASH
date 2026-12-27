@@ -33,6 +33,14 @@ export    Compute downloaded-vs-subscribed coverage per account/studio
           No library changes.
 status    Resolve the configured subscriptions against the local database and
           print studio ids and scene counts without changing anything.
+probe     Answer one worth-it stats lookup for the SMASH page ("Worth it?"
+          buttons): a studio/network's StashDB catalog size, scenes released
+          in the last 30 days, the latest release date and - when the page
+          asks for it - scenes released since a given date. The page queues
+          this task because the browser cannot reach StashDB (Stash's CSP
+          blocks external connections); the result is cached in the
+          stashdb_stats plugin setting for the page to pick up. No library
+          changes.
 
 Logging follows the Stash plugin protocol: messages are written to stderr
 prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
@@ -107,6 +115,24 @@ STUDIOS_TASK_NAME = "Fetch Studio Images"
 # Safety cap on the StashDB page walks the covers pass uses to resolve a
 # large missing set; beyond this the rest is resolved one by one.
 COVERS_WALK_PAGE_CAP = 300
+
+# Worth-it stats probe ("Check Worth-It Stats" task). Stash's CSP blocks the
+# plugin page from calling StashDB from the browser, so the page's "Worth
+# it?" buttons queue this task and poll the stashdb_stats setting for the
+# result (entries keyed "<box id>|<studio|network>|<since or empty>").
+PROBE_SETTING = "stashdb_stats"
+PROBE_MAX_AGE_SECONDS = 30 * 24 * 3600  # prune cached entries after 30 days
+PROBE_MAX_ENTRIES = 200  # cap on the cache; newest entries win
+# Scenes released in the last N days - the "release pace" number.
+PROBE_RECENT_DAYS = 30
+# Era buckets for the "coverage by decade" line (bounded at 2000/2010/2020;
+# anything older lands in "pre-2000"). The probe only fetches the cumulative
+# counts at these boundaries and derives the buckets by subtraction.
+ERA_TIERS = (
+    ("s2000", "2000s", "2000-01-01"),
+    ("s2010", "2010s", "2010-01-01"),
+    ("s2020", "2020s", "2020-01-01"),
+)
 
 # Hosts that serve scene *metadata* rather than the scene itself. When a
 # scene has several URLs, these are pushed to the end so the watch button
@@ -1188,6 +1214,17 @@ query SM_BoxStudioImages($id: ID!) {
 }
 """
 
+BOX_QUERY_SUB_STUDIO_COUNT = """
+query SM_BoxSubStudioCount($id: ID!) {
+  findStudio(id: $id) {
+    id
+    sub_studios(input: { page: 1, per_page: 1 }) {
+      count
+    }
+  }
+}
+"""
+
 BOX_QUERY_PERFORMER_IMAGES = """
 query SM_BoxPerformerImages($id: ID!) {
   findPerformer(id: $id) {
@@ -1982,6 +2019,32 @@ class StashBoxClient(GraphQLClient):
         data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
         return data.get("queryScenes") or {"count": 0, "scenes": []}
 
+    def sub_studio_count(self, studio_id: str) -> Optional[int]:
+        """Number of sub-studios of one stash-box studio (None when the
+        schema has no findStudio query).
+
+        The SMASH page cannot tell studios from networks (its own stash-box
+        search is blocked by Stash's CSP), so the worth-it probe uses this
+        to pick the network count semantics server-side.
+        """
+        try:
+            data = self.gql(BOX_QUERY_SUB_STUDIO_COUNT, {"id": studio_id})
+        except GraphQLResponseError as exc:
+            message = str(exc).lower()
+            if "findstudio" in message or "sub_st" in message:
+                log_debug(
+                    "StashDB schema has no sub-studio counts; "
+                    "studios are counted directly"
+                )
+                return None
+            raise
+        studio = data.get("findStudio") or {}
+        block = studio.get("sub_studios") or {}
+        try:
+            return int(block.get("count") or 0)
+        except (TypeError, ValueError):
+            return 0
+
     def studio_image_url(self, studio_id: str) -> Optional[str]:
         """First image URL of one stash-box studio (None when it has none).
 
@@ -2406,6 +2469,13 @@ class SyncOptions:
     # One-shot submission args (task_args scene_id/url) - unused for other modes.
     submit_scene_id: Optional[str] = None
     submit_url: Optional[str] = None
+    # One-shot worth-it probe args (task_args box_id/kind/since/request_id,
+    # or a manual --mode probe run with --target as the box id) - unused for
+    # other modes.
+    probe_box_id: Optional[str] = None
+    probe_kind: str = "studio"
+    probe_since: Optional[str] = None
+    probe_request_id: Optional[str] = None
 
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
@@ -2519,6 +2589,16 @@ class SyncOptions:
         url_arg = task_args.get("url")
         options.submit_url = str(url_arg).strip() if url_arg else None
 
+        box_arg = task_args.get("box_id")
+        probe_box = str(box_arg).strip() if box_arg else (cli.target or "")
+        options.probe_box_id = probe_box or None
+        kind_arg = str(task_args.get("kind") or "").strip().lower()
+        options.probe_kind = "network" if kind_arg == "network" else "studio"
+        since_arg = str(task_args.get("since") or "").strip()
+        options.probe_since = since_arg if DATE_RE.match(since_arg) else None
+        request_arg = task_args.get("request_id")
+        options.probe_request_id = str(request_arg).strip() if request_arg else None
+
         if cli.max_pages:
             options.max_pages = int(cli.max_pages)
 
@@ -2585,6 +2665,49 @@ def parse_stashdb_queue(raw: Any) -> List[Dict[str, Any]]:
             }
         )
     return entries
+
+
+def probe_cache_key(box_id: str, kind: str, since: Optional[str]) -> str:
+    """Key for one worth-it stats entry in the stashdb_stats setting."""
+    return f"{box_id}|{kind}|{since or ''}"
+
+
+def probe_days_ago_iso(days: int) -> str:
+    """YYYY-MM-DD `days` ago (UTC) for the date GREATER_THAN filters."""
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() - days * 86400))
+
+
+def _probe_entry_at(value: Any) -> int:
+    """The `at` timestamp of a stashdb_stats entry, defensively parsed."""
+    if not isinstance(value, dict):
+        return 0
+    try:
+        return int(value.get("at") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def merge_probe_cache(raw: Any, key: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Parse + prune + insert one worth-it stats entry (stashdb_stats)."""
+    parsed: Any = {}
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            log_warning("stashdb_stats is not valid JSON; rebuilding it")
+    elif isinstance(raw, dict):
+        parsed = raw
+    cache: Dict[str, Any] = {}
+    if isinstance(parsed, dict):
+        now = int(time.time())
+        for cached_key, value in parsed.items():
+            if now - _probe_entry_at(value) <= PROBE_MAX_AGE_SECONDS:
+                cache[str(cached_key)] = value
+    cache[key] = entry
+    if len(cache) > PROBE_MAX_ENTRIES:
+        newest = sorted(cache.items(), key=lambda item: _probe_entry_at(item[1]), reverse=True)
+        cache = dict(newest[:PROBE_MAX_ENTRIES])
+    return cache
 
 
 def parse_json_dict_list(raw: Any, label: str) -> List[Dict[str, Any]]:
@@ -3707,8 +3830,9 @@ class SyncEngine:
         # cleaned up here. The names are resolved to local tags up front
         # (they need not exist yet - the sync matches StashDB tags by name);
         # pass 1 records the matches, the cleanup runs after the
-        # per-account passes. `blocked_scenes` maps scene id -> has a local
-        # file (fileless scenes are deleted, kept ones get the marker tag).
+        # per-account passes. `blocked_scenes` maps scene id -> (has a local
+        # file, its tag ids as read); fileless scenes are deleted, kept ones
+        # get the marker tag.
         blocked_local_ids: Set[str] = set()
         for entry in self.options.blocked_tags:
             tag = self.stash.find_tag_by_name(str(entry.get("name") or ""))
@@ -3722,7 +3846,11 @@ class SyncEngine:
         blocked_tag_id: Optional[str] = None
         blocked_tag = self.stash.find_tag_by_name(self.options.blocked_tag_name)
         blocked_tag_id = str(blocked_tag["id"]) if blocked_tag else None
-        blocked_scenes: Dict[str, bool] = {}
+        # Scene id -> (has a local file, tag ids as read). The tag ids let the
+        # cleanup below write only what actually changes - kept scenes are
+        # collected on every run, so unguarded writes would bump their
+        # updated_at on every sync.
+        blocked_scenes: Dict[str, Tuple[bool, Set[str]]] = {}
 
         # Manually flagged scenes ("Report broken link" on the scene page):
         # the UI puts the matching link-state tag on at flag time, so the
@@ -3816,7 +3944,12 @@ class SyncEngine:
 
         # 1) Add the Subscribed tag to scenes of active subscriptions; collect
         #    the Missing / Off-site link / No link changes in the same pass.
-        filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+        #    depth 0: the allowed set already contains every local descendant
+        #    (see _target_local_set). depth -1 would also match sub-studios
+        #    that are switched off (they sit outside the set) and the removal
+        #    passes below would untag those scenes again in the same run - an
+        #    add/remove ping-pong rewriting the scenes on every sync.
+        filter_add = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": 0}}
         to_add: List[str] = []
         missing_add: Set[str] = set()
         missing_remove: Set[str] = set()
@@ -3829,7 +3962,7 @@ class SyncEngine:
             tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
             if blocked_local_ids and (blocked_local_ids & tag_ids):
                 # Queued for the blocked cleanup below; never (re-)tag it.
-                blocked_scenes[scene_id] = bool(scene.get("files"))
+                blocked_scenes[scene_id] = (bool(scene.get("files")), tag_ids)
             if subscribed_tag_id not in tag_ids and scene_id not in blocked_scenes:
                 to_add.append(scene_id)
             if missing_tag_id:
@@ -3981,7 +4114,9 @@ class SyncEngine:
                 if not account_tag_id or not account["allowed"]:
                     continue
                 filter_account = {
-                    "studios": {"value": sorted(account["allowed"]), "modifier": "INCLUDES", "depth": -1}
+                    # depth 0: same scope as the removal below - scenes of
+                    # switched-off sub-studios are not covered here either.
+                    "studios": {"value": sorted(account["allowed"]), "modifier": "INCLUDES", "depth": 0}
                 }
                 account_add: List[str] = []
                 for scene in pages(filter_account):
@@ -4073,8 +4208,10 @@ class SyncEngine:
             locked_add: Set[str] = set()
             locked_remove: Set[str] = set()
             if locked_tag_id and expired_allowed:
+                # depth 0: the expired set already includes descendants;
+                # depth -1 would leak switched-off sub-studios here too.
                 for scene in pages(
-                    {"studios": {"value": sorted(expired_allowed), "modifier": "INCLUDES", "depth": -1}}
+                    {"studios": {"value": sorted(expired_allowed), "modifier": "INCLUDES", "depth": 0}}
                 ):
                     scene_id = str(scene["id"])
                     tag_ids = {str(t.get("id")) for t in scene.get("tags") or []}
@@ -4113,7 +4250,7 @@ class SyncEngine:
             deleted = 0
             kept: List[str] = []
             doomed: List[str] = []
-            for scene_id, has_files in blocked_scenes.items():
+            for scene_id, (has_files, _tag_ids) in blocked_scenes.items():
                 if has_files:
                     kept.append(scene_id)
                     continue
@@ -4134,12 +4271,23 @@ class SyncEngine:
                     self.stats["errors"] += 1
                     kept.extend(chunk)
             if kept and not self.options.dry_run:
-                keep_ids = sorted(kept)
-                self.stash.bulk_scene_tags(keep_ids, subscribed_tag_id, "REMOVE")
+                # Kept scenes are collected on every run, so each write is
+                # issued only for the scenes that need it - an unguarded write
+                # would bump their updated_at on every sync forever.
+                subscribed_keep = sorted(
+                    scene_id for scene_id in kept if subscribed_tag_id in blocked_scenes[scene_id][1]
+                )
+                if subscribed_keep:
+                    self.stash.bulk_scene_tags(subscribed_keep, subscribed_tag_id, "REMOVE")
                 for account in per_account.values():
                     account_tag_id = account.get("tag_id")
-                    if account_tag_id:
-                        self.stash.bulk_scene_tags(keep_ids, account_tag_id, "REMOVE")
+                    if not account_tag_id:
+                        continue
+                    account_keep = sorted(
+                        scene_id for scene_id in kept if account_tag_id in blocked_scenes[scene_id][1]
+                    )
+                    if account_keep:
+                        self.stash.bulk_scene_tags(account_keep, account_tag_id, "REMOVE")
                 if blocked_tag_id is None:
                     created = self.stash.ensure_tag(self.options.blocked_tag_name)
                     blocked_tag_id = str(created["id"]) if created else None
@@ -4149,7 +4297,11 @@ class SyncEngine:
                             "the kept scenes will not be marked"
                         )
                 if blocked_tag_id:
-                    self.stash.bulk_scene_tags(keep_ids, blocked_tag_id, "ADD")
+                    marker_keep = sorted(
+                        scene_id for scene_id in kept if blocked_tag_id not in blocked_scenes[scene_id][1]
+                    )
+                    if marker_keep:
+                        self.stash.bulk_scene_tags(marker_keep, blocked_tag_id, "ADD")
             report["blocked_deleted"] = deleted
             report["blocked_kept"] = len(kept)
             self.stats["blocked_deleted"] += deleted
@@ -4334,8 +4486,9 @@ class SyncEngine:
         per_studio: Dict[str, Dict[str, Any]] = {}
         missing_rows: List[Dict[str, Any]] = []
 
+        # depth 0: exact allowed set (descendants are included already).
         for scene in pages(
-            {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": -1}}
+            {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": 0}}
         ):
             studio = scene.get("studio") or {}
             studio_id = str(studio.get("id") or "")
@@ -5490,7 +5643,114 @@ class SyncEngine:
         log_progress(1.0)
         return {"tags": tags}
 
+    def run_probe(self) -> Dict[str, Any]:
+        """Answer one worth-it stats lookup for the SMASH page.
+
+        The Stash UI cannot query StashDB from the browser (Stash's CSP
+        blocks external connections), so the page's "Worth it?" buttons
+        queue this task; the result is merged into the stashdb_stats setting
+        under "<box id>|<studio|network>|<since or empty>" and the page
+        polls the setting for it. Failures are recorded on the entry so the
+        page can show what went wrong. Makes no library changes.
+        """
+        box_id = str(self.options.probe_box_id or "").strip()
+        kind = "network" if self.options.probe_kind == "network" else "studio"
+        since = self.options.probe_since
+        key = probe_cache_key(box_id, kind, since)
+        entry: Dict[str, Any] = {
+            "request_id": self.options.probe_request_id,
+            "at": int(time.time()),
+        }
+        if not box_id:
+            entry["error"] = "the page did not send a studio id"
+        elif self.box is None:
+            entry["error"] = "no stash-box is configured for SMASH"
+        else:
+            try:
+                # The page cannot tell a studio from a network (its own
+                # stash-box search is blocked by Stash's CSP), so when the
+                # lookup comes in as a plain studio, the sub-studio count
+                # decides: anything with sub-studios counts as a network so
+                # the catalog number covers all of it.
+                effective_kind = kind
+                if kind == "studio" and self.box.sub_studio_count(box_id):
+                    effective_kind = "network"
+                    log_info(f"Studio {box_id} has sub-studios; counting it as a network")
+                input_base: Dict[str, Any] = {
+                    "page": 1,
+                    "per_page": 1,
+                    "direction": "DESC",
+                    "sort": "DATE",
+                }
+                if effective_kind == "network":
+                    input_base["parentStudio"] = box_id
+                else:
+                    input_base["studios"] = {"value": [box_id], "modifier": "EQUALS"}
+
+                # One query answers the catalog size and the latest release.
+                newest = self.box.query_scenes(dict(input_base))
+                entry["total"] = int(newest.get("count") or 0)
+                scenes = newest.get("scenes") or []
+                if scenes:
+                    scene = scenes[0] or {}
+                    entry["latest"] = scene.get("release_date") or scene.get("date")
+
+                def count_with(extra: Dict[str, Any]) -> int:
+                    input_obj = dict(input_base)
+                    input_obj.update(extra)
+                    return int(self.box.query_scenes(input_obj).get("count") or 0)
+
+                entry["recent30"] = count_with(
+                    {"date": {"value": probe_days_ago_iso(PROBE_RECENT_DAYS), "modifier": "GREATER_THAN"}}
+                )
+                if since:
+                    entry["since"] = count_with(
+                        {"date": {"value": since, "modifier": "GREATER_THAN"}}
+                    )
+
+                # Era buckets from cumulative counts - total, then how many
+                # released since each boundary. Isolated so a failing count
+                # only drops this line, not the whole lookup.
+                try:
+                    cumulative = [
+                        count_with({"date": {"value": boundary, "modifier": "GREATER_THAN"}})
+                        for _key, _label, boundary in ERA_TIERS
+                    ]
+                except ApiError as exc:
+                    log_debug(f"StashDB era counts failed for {box_id}: {exc}")
+                else:
+                    counts = [entry["total"] - cumulative[0]]
+                    for index in range(len(cumulative)):
+                        upper = cumulative[index + 1] if index + 1 < len(cumulative) else 0
+                        counts.append(cumulative[index] - upper)
+                    labels = [("pre2000", "pre-2000")] + [
+                        (key, label) for key, label, _boundary in ERA_TIERS
+                    ]
+                    entry["eras"] = [
+                        {"key": key, "label": label, "count": counts[index]}
+                        for index, (key, label) in enumerate(labels)
+                    ]
+                log_info(
+                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} scene(s), "
+                    f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
+                    + (f", {entry['since']} since {since}" if since else "")
+                    + (f", latest {entry['latest']}" if entry.get("latest") else "")
+                )
+            except ApiError as exc:
+                entry["error"] = str(exc)
+                log_warning(f"Worth-it stats lookup for {box_id} failed: {exc}")
+        if not self.options.dry_run:
+            try:
+                current = self.stash.get_plugin_settings().get(PROBE_SETTING)
+                self.stash.save_plugin_setting(
+                    PROBE_SETTING, json.dumps(merge_probe_cache(current, key, entry))
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the worth-it stats cache: {exc}")
+        return {"key": key, "entry": entry, "box_id": box_id, "kind": kind}
+
     def run_status(self) -> Dict[str, Any]:
+        """Resolve every configured subscription against the local database."""
         index = self.stash.ensure_studio_index()
         targets = collect_targets(self.state)
         report: List[Dict[str, Any]] = []
@@ -5522,7 +5782,7 @@ class SyncEngine:
             local_scene_count = 0
             if local_id:
                 block = self.stash.scenes_page(
-                    {"studios": {"value": sorted(allowed), "modifier": "INCLUDES", "depth": -1}}, 1, 1
+                    {"studios": {"value": sorted(allowed), "modifier": "INCLUDES", "depth": 0}}, 1, 1
                 )
                 local_scene_count = block.get("count") or 0
             box_scene_count: Optional[int] = None
@@ -5656,7 +5916,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit", "probe"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -5788,6 +6048,21 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         return "\n".join(lines)
 
+    if mode == "probe":
+        entry = result.get("entry") or {}
+        label = f"{result.get('box_id') or '?'} [{result.get('kind') or 'studio'}]"
+        if entry.get("error"):
+            return f"{prefix}Worth-it stats for {label} failed: {entry['error']}"
+        lines.append(
+            f"{prefix}Worth-it stats for {label}: "
+            f"{entry.get('total', '?')} scene(s) on StashDB, "
+            f"{entry.get('recent30', '?')} released in the last {PROBE_RECENT_DAYS} days"
+            + (f", latest {entry['latest']}" if entry.get("latest") else "")
+        )
+        if entry.get("since") is not None:
+            lines.append(f"  {entry['since']} scene(s) released since {options.probe_since}")
+        return "\n".join(lines)
+
     if mode == "covers":
         missing = result.get("missing", 0)
         if not missing:
@@ -5915,7 +6190,7 @@ def main(argv: Sequence[str]) -> int:
     # StashDB client is required for sync/status/export (catalog sizes) and
     # submit (URL edits) but not for reconcile.
     box: Optional[StashBoxClient] = None
-    if mode in ("sync", "covers", "performers", "studio_images", "status", "export", "submit"):
+    if mode in ("sync", "covers", "performers", "studio_images", "status", "export", "submit", "probe"):
         endpoint, api_key, max_rpm = resolve_stash_box(configuration, settings, cli)
         if not api_key and mode == "sync":
             log_warning(
@@ -5946,6 +6221,11 @@ def main(argv: Sequence[str]) -> int:
         elif not api_key and mode == "submit":
             log_warning(
                 "No StashDB API key configured; URL edits cannot be submitted."
+            )
+        elif not api_key and mode == "probe":
+            log_warning(
+                "No StashDB API key configured; worth-it stats cannot be resolved "
+                "(the page will show what went wrong)."
             )
         box = StashBoxClient(endpoint, api_key, max_rpm)
         log_info(
@@ -5994,6 +6274,9 @@ def main(argv: Sequence[str]) -> int:
         elif mode == "submit":
             result = engine.run_submit()
             summary = format_summary(mode, options, engine, result)
+        elif mode == "probe":
+            result = engine.run_probe()
+            summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
             summary = format_summary(mode, options, None, result)
@@ -6008,7 +6291,9 @@ def main(argv: Sequence[str]) -> int:
         if mode == "status":
             report["status"] = result.get("targets")
             report["status_accounts"] = result.get("accounts")
-        if not options.dry_run:
+        # The probe's result goes to stashdb_stats (written by run_probe);
+        # it must not overwrite the sync report the page renders.
+        if mode != "probe" and not options.dry_run:
             try:
                 stash.save_plugin_setting("last_sync_report", json.dumps(report))
             except ApiError as exc:
