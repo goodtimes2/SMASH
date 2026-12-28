@@ -2987,8 +2987,9 @@
   /* The enabled sync targets for the "Sync:" dropdown, in the same shape the
      server collects them: the full studios and networks first, then the
      sub-studios of the enabled networks below them, grouped under their
-     network - picking one runs just that sub-studio (the network's own sync
-     still covers them all). */
+     network and labelled with it ("Ass Parade (sub-studio) — BangBros") -
+     picking one runs just that sub-studio (the network's own sync still
+     covers them all). */
   function syncTargetOptions(state) {
     var options = [];
     var seen = {};
@@ -2997,7 +2998,7 @@
     });
     var multiAccount = accounts.length > 1;
     accounts.forEach(function (account) {
-      var accountSuffix = multiAccount ? " \u2014 " + ((account.name || "").trim() || "Subscription") : "";
+      var accountName = (account.name || "").trim() || "Subscription";
       var entries = (account.studios || []).filter(function (entry) {
         return entry && entry.box_id && entry.enabled !== false;
       });
@@ -3027,14 +3028,14 @@
           return;
         }
         seen[id] = true;
-        var label = (name || id) + note + accountSuffix;
         options.push({
           id: id,
-          label: label,
+          label: (name || id) + note + (underName ? " \u2014 " + underName : ""),
+          account: accountName,
           /* Full studios and networks sort first; a sub-studio sorts below
              them, grouped under the network it belongs to. */
           sub: underName != null,
-          group: underName != null ? String(underName) + accountSuffix : label,
+          group: underName != null ? String(underName) : (name || id) + note,
         });
       }
 
@@ -3066,6 +3067,23 @@
         });
       });
     });
+
+    /* The account name is appended only when two options would otherwise
+       share one label. A suffix on every option read like a hierarchy that
+       is not there: with an account named after one of the networks it
+       covers, every sub-studio of every other network appeared "under" it. */
+    if (multiAccount) {
+      var howMany = {};
+      options.forEach(function (option) {
+        howMany[option.label] = (howMany[option.label] || 0) + 1;
+      });
+      options.forEach(function (option) {
+        if (howMany[option.label] > 1) {
+          option.label += " \u2014 " + option.account;
+        }
+      });
+    }
+
     options.sort(function (a, b) {
       if (a.sub !== b.sub) {
         return a.sub ? 1 : -1;
@@ -3243,7 +3261,7 @@
               style: { maxWidth: "17rem" },
               value: syncTarget,
               title:
-                "Limit Sync now, Full sync, Dry run and Repair URLs to one studio, network or sub-studio - the full studios and networks are listed first, their sub-studios below",
+                "Limit Sync now, Full sync, Dry run and Repair URLs to one studio, network or sub-studio - the full studios and networks are listed first, their sub-studios below, each labelled with its network",
               onChange: function (event) {
                 onSyncTargetChange(event.target.value);
               },
