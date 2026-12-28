@@ -65,6 +65,17 @@ tasks:
       local file, and kept under the "Blocked" tag when they have one.
     defaultArgs:
       mode: reconcile
+  - name: Repair Stream URLs
+    description: >-
+      Re-apply the "Stream URL rewrites (JSON)" rules to already-imported
+      scenes after the rules change: the stored URL list of every covered
+      scene is re-ranked with the current rules (rewritten or member link
+      first, the original kept as an alternate), so scenes imported before a
+      rule was added start opening the new link. Only scenes whose list
+      changes are patched. A local pass - no StashDB calls - run it from the
+      "Repair URLs" button next to the sync controls.
+    defaultArgs:
+      mode: rewrite
   - name: Export Coverage & Missing List
     description: >-
       Compute downloaded-vs-subscribed coverage for every enabled account

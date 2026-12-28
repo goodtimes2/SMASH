@@ -25,6 +25,11 @@ reconcile Only reconcile the subscription tags (no StashDB import): the
           Subscribed tag, per-account "Sub: <name>" tags, the Missing tag
           (subscribed scenes without a local file) and the Locked tag
           (stream-only scenes of expired accounts).
+rewrite   Re-apply the "Stream URL rewrites (JSON)" rules to already-imported
+          scenes: the stored URL list of every covered scene is re-ranked
+          with the current rules (and the via-member routing), so scenes
+          imported before a rule was added start opening the new link. Only
+          scenes whose list changes are patched; no StashDB calls.
 export    Compute downloaded-vs-subscribed coverage per account/studio
           (plus each target's StashDB catalog size) and write the
           missing-scene list to the configured export directory
@@ -1042,6 +1047,25 @@ query SM_ScenesPageCovers($scene_filter: SceneFilterType, $page: Int!, $per_page
 }
 """
 
+# The local rewrite pass: scene URLs plus the studio's own URLs, which
+# rank_scene_urls uses to keep official links above unrelated hosts.
+Q_SCENES_PAGE_STUDIO_URLS = """
+query SM_ScenesPageStudioUrls($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      urls
+      studio {
+        id
+        name
+        urls
+      }
+    }
+  }
+}
+"""
+
 Q_STUDIOS_PAGE = """
 query SM_StudiosPage($studio_filter: StudioFilterType, $page: Int!, $per_page: Int!) {
   findStudios(studio_filter: $studio_filter, filter: { page: $page, per_page: $per_page }) {
@@ -1841,6 +1865,16 @@ class StashClient(GraphQLClient):
     def scenes_page_covers(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
         """Scene page with the fields the covers pass needs (stash_ids)."""
         data = self.gql(Q_SCENES_PAGE_COVERS, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
+    def scenes_page_studio_urls(
+        self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int
+    ) -> Dict[str, Any]:
+        """Scene page with the studio's URLs, for the local rewrite pass."""
+        data = self.gql(
+            Q_SCENES_PAGE_STUDIO_URLS,
+            {"scene_filter": scene_filter, "page": page, "per_page": per_page},
+        )
         return data.get("findScenes") or {"count": 0, "scenes": []}
 
     def studios_page(self, studio_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
@@ -2819,8 +2853,14 @@ def entry_status(entry: Dict[str, Any], account: Dict[str, Any], now: Optional[d
     return account_status(merged, now)
 
 
-def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Flatten accounts/studios state into enabled sync targets."""
+def collect_targets(state: Dict[str, Any], include_covered: bool = False) -> List[Dict[str, Any]]:
+    """Flatten accounts/studios state into enabled sync targets.
+
+    ``include_covered`` also yields one target per sub-studio of an enabled
+    network (normally covered by the network target and therefore left out).
+    The sync dropdown lists those, so a single sub-studio can be picked and
+    resolved here.
+    """
     targets: List[Dict[str, Any]] = []
     seen: Set[Tuple[str, str]] = set()
 
@@ -2830,6 +2870,13 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
         account_name = (account.get("name") or "").strip() or "Subscription"
         entries = [e for e in (account.get("studios") or []) if isinstance(e, dict) and e.get("box_id")]
         enabled_parents = {str(e["box_id"]) for e in entries if e.get("kind") == "parent" and e.get("enabled")}
+        # Sub-studios switched off are skipped when a network's child list is
+        # expanded into individual targets.
+        disabled_children = {
+            str(e["box_id"])
+            for e in entries
+            if e.get("kind") == "child" and e.get("enabled") is False and e.get("box_id")
+        }
         # Per-studio page-link overrides (account -> {box_id: url}); win over
         # the account's studio_url_template for that studio.
         studio_links = account.get("studio_links")
@@ -2841,20 +2888,54 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     overrides[str(box_id)] = clean
         template = str(account.get("studio_url_template") or "").strip() or None
 
+        def add_target(
+            entry: Dict[str, Any],
+            box_id: str,
+            name: str,
+            kind: str,
+            parent_box_id: Optional[str],
+            parent_name: Optional[str],
+            excluded: Optional[List[str]] = None,
+            covered: Optional[Set[str]] = None,
+        ) -> None:
+            key = (kind, box_id)
+            if key in seen:
+                return
+            seen.add(key)
+            targets.append(
+                {
+                    "kind": "network" if kind == "parent" else "studio",
+                    "box_id": box_id,
+                    "name": name,
+                    "account_name": account_name,
+                    "account_id": str(account.get("id") or account_name),
+                    "account": account,
+                    "entry": entry,
+                    "parent_box_id": parent_box_id or None,
+                    "parent_name": parent_name or None,
+                    "excluded_box_ids": list(excluded or []),
+                    "child_count": len(entry.get("children") or []) if kind == "parent" else 0,
+                    "via_member": bool(entry.get("via_member")),
+                    "member_host": str(account.get("member_host") or "").strip() or None,
+                    "studio_url_template": template,
+                    "studio_url_overrides": overrides,
+                    "covered_box_ids": set(covered) if covered is not None else {box_id},
+                }
+            )
+
         for entry in entries:
             if not entry.get("enabled"):
                 continue
             kind = "parent" if entry.get("kind") == "parent" else "child"
-            if kind == "child" and str(entry.get("parent_box_id") or "") in enabled_parents:
+            entry_id = str(entry["box_id"])
+            name = (entry.get("name") or "").strip() or entry_id
+            parent_id = str(entry.get("parent_box_id") or "")
+            if kind == "child" and parent_id in enabled_parents and not include_covered:
                 continue  # already covered by the enabled network
-            key = (kind, str(entry["box_id"]))
-            if key in seen:
-                continue
-            seen.add(key)
             excluded: List[str] = []
             # The studios this target covers (itself + a network's sub-studios)
             # are the ones that get the account's studio-page link.
-            covered: Set[str] = {str(entry["box_id"])}
+            covered: Set[str] = {entry_id}
             if kind == "parent":
                 for child in entry.get("children") or []:
                     if isinstance(child, dict) and child.get("box_id"):
@@ -2864,29 +2945,34 @@ def collect_targets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                     for child in entries
                     if child.get("kind") == "child"
                     and child.get("enabled") is False
-                    and str(child.get("parent_box_id") or "") == str(entry["box_id"])
+                    and str(child.get("parent_box_id") or "") == entry_id
                     and child.get("box_id")
                 ]
-            targets.append(
-                {
-                    "kind": "network" if kind == "parent" else "studio",
-                    "box_id": str(entry["box_id"]),
-                    "name": (entry.get("name") or "").strip() or str(entry["box_id"]),
-                    "account_name": account_name,
-                    "account_id": str(account.get("id") or account_name),
-                    "account": account,
-                    "entry": entry,
-                    "parent_box_id": str(entry.get("parent_box_id") or "") or None,
-                    "parent_name": (entry.get("parent_name") or "").strip() or None,
-                    "excluded_box_ids": excluded,
-                    "child_count": len(entry.get("children") or []),
-                    "via_member": bool(entry.get("via_member")),
-                    "member_host": str(account.get("member_host") or "").strip() or None,
-                    "studio_url_template": template,
-                    "studio_url_overrides": overrides,
-                    "covered_box_ids": covered,
-                }
+            add_target(
+                entry,
+                entry_id,
+                name,
+                kind,
+                parent_id or None,
+                (entry.get("parent_name") or "").strip() or None,
+                excluded=excluded,
+                covered=covered,
             )
+            if kind == "parent" and include_covered:
+                for child in entry.get("children") or []:
+                    if not isinstance(child, dict) or not child.get("box_id"):
+                        continue
+                    child_id = str(child["box_id"])
+                    if child_id in disabled_children:
+                        continue
+                    add_target(
+                        entry,
+                        child_id,
+                        (child.get("name") or "").strip() or child_id,
+                        "child",
+                        entry_id,
+                        name,
+                    )
     return targets
 
 
@@ -5353,16 +5439,33 @@ class SyncEngine:
         result.pop("finished_at")
         return result
 
-    def run_sync(self) -> Dict[str, Any]:
+    def _selected_targets(self) -> List[Dict[str, Any]]:
+        """Enabled targets, narrowed to the picked sync dropdown studio.
+
+        A sub-studio covered by an enabled network is not a regular target;
+        picking it in the dropdown (or ``--target``) still selects just that
+        one.
+        """
         targets = collect_targets(self.state)
-        if self.options.only_target:
-            wanted = self.options.only_target
-            targets = [target for target in targets if target["box_id"] == wanted]
-            if not targets:
-                raise ApiError(
-                    f"No enabled subscription matches {wanted}. Pick a studio from the "
-                    "sync dropdown, or clear it to sync every enabled subscription."
-                )
+        if not self.options.only_target:
+            return targets
+        wanted = self.options.only_target
+        exact = [target for target in targets if target["box_id"] == wanted]
+        if exact:
+            return exact
+        return [
+            target
+            for target in collect_targets(self.state, include_covered=True)
+            if target["box_id"] == wanted
+        ]
+
+    def run_sync(self) -> Dict[str, Any]:
+        targets = self._selected_targets()
+        if self.options.only_target and not targets:
+            raise ApiError(
+                f"No enabled subscription matches {self.options.only_target}. Pick a studio from the "
+                "sync dropdown, or clear it to sync every enabled subscription."
+            )
         if not targets:
             raise ApiError(
                 "No enabled subscriptions found. Open "
@@ -5749,6 +5852,103 @@ class SyncEngine:
                 log_warning(f"Could not store the worth-it stats cache: {exc}")
         return {"key": key, "entry": entry, "box_id": box_id, "kind": kind}
 
+    def run_rewrite(self) -> Dict[str, Any]:
+        """Re-apply the stream URL rewrite rules to already-imported scenes.
+
+        A local pass: no StashDB calls. Scenes of the covered studios get
+        their stored URL lists re-ranked with the current rules (and the
+        via-member routing), so a scene imported before the rules were added
+        starts opening the member area. Only scenes whose list changes are
+        patched; the original URL stays in the list as an alternate.
+        """
+        report = {"updated": 0, "unchanged": 0, "errors": 0, "checked": 0, "skipped": None}
+        rules = self.options.url_rewrites
+        if not rules:
+            log_warning("No Stream URL rewrites are set; nothing to re-apply")
+            report["skipped"] = "no Stream URL rewrites are set"
+            return report
+
+        targets = self._selected_targets()
+        if self.options.only_target and not targets:
+            log_warning(
+                f"No enabled subscription matches {self.options.only_target}; nothing to re-apply"
+            )
+            report["skipped"] = f"no enabled subscription matches {self.options.only_target}"
+            return report
+
+        index = self.stash.ensure_studio_index()
+        allowed_all: Set[str] = set()
+        member_hosts: Dict[str, str] = {}
+        for target in targets:
+            local_id, allowed = self._target_local_set(target, index)
+            if local_id is None:
+                continue
+            allowed_all |= allowed
+            host = target.get("member_host") if target.get("via_member") else None
+            if host:
+                for studio_id in allowed:
+                    member_hosts.setdefault(studio_id, str(host))
+        if not allowed_all:
+            log_warning("No enabled subscriptions resolved to local studios; nothing to do")
+            report["skipped"] = "no enabled subscriptions resolved to local studios"
+            return report
+
+        # Scene rows carry their studio's URLs (ranking keeps official hosts
+        # above unrelated ones, same as a sync would).
+        rows: List[Dict[str, Any]] = []
+        page = 1
+        # depth 0: exact allowed set (descendants are included already).
+        scene_filter = {"studios": {"value": sorted(allowed_all), "modifier": "INCLUDES", "depth": 0}}
+        while page <= 200:
+            block = self.stash.scenes_page_studio_urls(scene_filter, page, 500)
+            scenes = block.get("scenes") or []
+            rows.extend(scenes)
+            if not scenes or page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+        report["checked"] = len(rows)
+        log_info(f"Checking {len(rows)} scene(s) for URL rewrites")
+
+        for scene in rows:
+            scene_id = str(scene.get("id"))
+            current = [u for u in (scene.get("urls") or []) if isinstance(u, str) and u.strip()]
+            if not current:
+                report["unchanged"] += 1
+                continue
+            studio = scene.get("studio") or {}
+            studio_id = str(studio.get("id") or "")
+            studio_urls = [u for u in (studio.get("urls") or []) if isinstance(u, str) and u.strip()]
+            ranked = rank_scene_urls(
+                current,
+                studio_urls,
+                rules,
+                member_host=member_hosts.get(studio_id),
+            )
+            if ranked == current:
+                report["unchanged"] += 1
+                continue
+            if self.options.dry_run:
+                log_info(f"DRY RUN: would rewrite the URL list of scene {scene_id}")
+                report["updated"] += 1
+                continue
+            try:
+                self.stash.update_scene(scene_id, {"urls": ranked})
+                report["updated"] += 1
+            except ApiError as exc:
+                report["errors"] += 1
+                log_warning(f"Could not rewrite scene {scene_id}: {exc}")
+        # Mirror into the run stats so the page's "Last run" line shows the
+        # repair counts (updated = scenes whose URL list was patched).
+        self.stats["updated"] += report["updated"]
+        self.stats["unchanged"] += report["unchanged"]
+        self.stats["errors"] += report["errors"]
+        log_info(
+            f"Stream URL rewrites: {report['updated']} scene(s) updated, "
+            f"{report['unchanged']} unchanged"
+            + (f", {report['errors']} error(s)" if report["errors"] else "")
+        )
+        return report
+
     def run_status(self) -> Dict[str, Any]:
         """Resolve every configured subscription against the local database."""
         index = self.stash.ensure_studio_index()
@@ -5916,7 +6116,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "export", "status", "submit", "probe"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "rewrite", "export", "status", "submit", "probe"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -6061,6 +6261,27 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
         )
         if entry.get("since") is not None:
             lines.append(f"  {entry['since']} scene(s) released since {options.probe_since}")
+        return "\n".join(lines)
+
+    if mode == "rewrite":
+        skip = result.get("skipped")
+        if skip:
+            lines.append(f"{prefix}Stream URL rewrites: skipped - {skip}.")
+            return "\n".join(lines)
+        updated = result.get("updated", 0)
+        unchanged = result.get("unchanged", 0)
+        if updated:
+            lines.append(
+                f"{prefix}Stream URL rewrites: {updated} of {result.get('checked', updated + unchanged)} "
+                f"checked scene(s) updated, {unchanged} already matched"
+                + (f", {result.get('errors', 0)} error(s)" if result.get("errors") else "")
+                + "."
+            )
+        else:
+            lines.append(
+                f"{prefix}Stream URL rewrites: {unchanged} checked scene(s) already match the "
+                "rules; nothing to repair."
+            )
         return "\n".join(lines)
 
     if mode == "covers":
@@ -6267,6 +6488,9 @@ def main(argv: Sequence[str]) -> int:
             summary = format_summary(mode, options, engine, result)
         elif mode == "reconcile":
             result = engine.run_reconcile()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "rewrite":
+            result = engine.run_rewrite()
             summary = format_summary(mode, options, engine, result)
         elif mode == "export":
             result = engine.run_export()

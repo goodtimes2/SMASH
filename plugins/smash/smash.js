@@ -94,6 +94,7 @@
   var TASK_PERFORMERS = "Fetch Performer Images";
   var TASK_STUDIOS = "Fetch Studio Images";
   var TASK_RECONCILE = "Apply Subscription Tags";
+  var TASK_REWRITE = "Repair Stream URLs";
   var TASK_EXPORT = "Export Coverage & Missing List";
   var TASK_PROBE = "Check Worth-It Stats";
 
@@ -1129,6 +1130,52 @@
       }
     }
     return Array.isArray(raw) ? raw : [];
+  }
+
+  /* Live check for the "Stream URL rewrites (JSON)" box, mirroring what the
+     backend accepts: a JSON list of rule objects, of which only the entries
+     with a "match" host apply. Returns one of:
+       {empty: true}          - nothing typed
+       {error: "..."}         - not valid JSON, or not a list
+       {count, total, issues} - parsed; issues names the unusable rules.
+     A bad value is reported, never blocked - the text is saved either way,
+     and tasks simply ignore the rewrites until it parses again. */
+  var REWRITE_RULE_FIELDS = ["match", "set_host", "add_query", "path_replace", "target"];
+
+  function checkRewriteRules(raw) {
+    var text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) {
+      return { empty: true };
+    }
+    var parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      return { error: e && e.message ? e.message : "not valid JSON" };
+    }
+    if (!Array.isArray(parsed)) {
+      return { error: 'not a list of rules - expected [{"match": ...}, ...]' };
+    }
+    var issues = [];
+    var count = 0;
+    parsed.forEach(function (rule, index) {
+      var where = "rule " + (index + 1);
+      if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+        issues.push(where + " is not an object");
+        return;
+      }
+      if (!String(rule.match || "").trim()) {
+        issues.push(where + ' has no "match" host - ignored');
+        return;
+      }
+      count += 1;
+      Object.keys(rule).forEach(function (key) {
+        if (REWRITE_RULE_FIELDS.indexOf(key) === -1) {
+          issues.push(where + ' has an unknown field "' + key + '"');
+        }
+      });
+    });
+    return { count: count, total: parsed.length, issues: issues };
   }
 
   function parseJsonMap(raw) {
@@ -2939,7 +2986,9 @@
 
   /* The enabled sync targets for the "Sync:" dropdown, in the same shape the
      server collects them: enabled networks/studios, with children covered by
-     an enabled parent left out (they sync with the network). */
+     an enabled parent included as well - the sub-studios of a network are
+     listed under it, so a single one can be picked (the sync then runs just
+     that one; the network sync itself still covers them all). */
   function syncTargetOptions(state) {
     var options = [];
     var seen = {};
@@ -2957,21 +3006,49 @@
           enabledParents[String(entry.box_id)] = true;
         }
       });
-      entries.forEach(function (entry) {
-        var network = entry.kind === "parent";
-        if (!network && entry.parent_box_id && enabledParents[String(entry.parent_box_id)]) {
-          return; // covered by the enabled network
+      /* Sub-studios switched off while their network is on - kept out of
+         the list, like the account panel's checkboxes keep them out of the
+         sync. */
+      var disabledChildren = {};
+      (account.studios || []).forEach(function (entry) {
+        if (entry && entry.kind === "child" && entry.enabled === false && entry.box_id) {
+          disabledChildren[String(entry.box_id)] = true;
         }
-        var id = String(entry.box_id);
+      });
+
+      function addOption(boxId, name, note) {
+        var id = String(boxId);
         if (seen[id]) {
           return;
         }
         seen[id] = true;
-        var label = (entry.name || id) + (network ? " (network)" : "");
+        var label = (name || id) + note;
         if (multiAccount) {
           label += " \u2014 " + ((account.name || "").trim() || "Subscription");
         }
         options.push({ id: id, label: label });
+      }
+
+      entries.forEach(function (entry) {
+        var network = entry.kind === "parent";
+        if (!network && entry.parent_box_id && enabledParents[String(entry.parent_box_id)]) {
+          return; // listed through the enabled network's sub-studio list below
+        }
+        addOption(entry.box_id, entry.name, network ? " (network)" : " (sub-studio)");
+      });
+
+      /* A network's sub-studios: covered by the network's own sync, but
+         pickable one by one. */
+      entries.forEach(function (entry) {
+        if (entry.kind !== "parent" || !Array.isArray(entry.children)) {
+          return;
+        }
+        entry.children.forEach(function (child) {
+          if (!child || !child.box_id || disabledChildren[String(child.box_id)]) {
+            return;
+          }
+          addOption(child.box_id, child.name, " (sub-studio)");
+        });
       });
     });
     options.sort(function (a, b) {
@@ -2991,6 +3068,7 @@
     var onFetchPerformers = props.onFetchPerformers;
     var onFetchStudios = props.onFetchStudios;
     var onReconcile = props.onReconcile;
+    var onRepair = props.onRepair;
     var onDryRun = props.onDryRun;
     var onReload = props.onReload;
     var onCreateTag = props.onCreateTag;
@@ -3045,12 +3123,23 @@
       advancedHintParts.push("API key override");
       advancedHintDetails.push("StashDB API key override");
     }
+    /* Live check for the rewrites box: rendered under the textarea and
+       folded into the collapsed Advanced hint below. */
+    var rewriteCheck = checkRewriteRules(settings.stream_url_rewrites);
     if (String(settings.stream_url_rewrites || "").trim()) {
-      var rewriteCount = parseRewriteRules(settings).length;
-      advancedHintParts.push(rewriteCount ? rewriteCount + " rule" + (rewriteCount === 1 ? "" : "s") : "rewrites");
-      advancedHintDetails.push(
-        rewriteCount ? rewriteCount + " stream URL rewrite rule(s)" : "stream URL rewrites set"
-      );
+      if (rewriteCheck.error) {
+        advancedHintParts.push("rewrites invalid");
+        advancedHintDetails.push("stream URL rewrites are set but not valid JSON (ignored until fixed)");
+      } else {
+        var rewriteCount = rewriteCheck.count || 0;
+        advancedHintParts.push(rewriteCount ? rewriteCount + " rule" + (rewriteCount === 1 ? "" : "s") : "rewrites");
+        advancedHintDetails.push(
+          rewriteCount ? rewriteCount + " stream URL rewrite rule(s)" : "stream URL rewrites set"
+        );
+        if (rewriteCheck.issues && rewriteCheck.issues.length) {
+          advancedHintDetails.push(rewriteCheck.issues.join("; "));
+        }
+      }
     }
     var exportPath = String(settings.export_path || "").trim();
     if (exportPath) {
@@ -3186,6 +3275,17 @@
             onClick: onFetchStudios,
           },
           "Fetch studios"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            className: "sm-small",
+            title:
+              "Re-applies the Stream URL rewrites (JSON) rules to already-imported scenes, so they open the new link - run after editing the rules in Advanced settings. The Sync dropdown limits it to one studio; scenes of switched-off studios are left alone.",
+            onClick: onRepair,
+          },
+          "Repair URLs"
         ),
         h(Button, { variant: "secondary", className: "sm-small", onClick: onCreateTag }, "Create tag now"),
         h(
@@ -3470,6 +3570,51 @@
       }),
       h(
         "div",
+        { className: "sm-small", style: { marginTop: "0.25rem" } },
+        rewriteCheck.empty
+          ? h("span", { className: "sm-muted" }, "No rules - scenes open the studio's own link.")
+          : rewriteCheck.error
+          ? h(
+              "span",
+              {
+                className: "sm-status-bad",
+                title: "The text is still saved; tasks ignore the rewrites until it parses again",
+              },
+              "Invalid JSON: " + rewriteCheck.error + " - saved anyway, rewrites ignored until fixed"
+            )
+          : h(
+              "span",
+              { className: rewriteCheck.count ? "sm-status-ok" : "sm-status-warn" },
+              rewriteCheck.count
+                ? rewriteCheck.count + " rule" + (rewriteCheck.count === 1 ? "" : "s") + " to apply - " +
+                  "they rank first in the URL list, the original stays as an alternate"
+                : 'No rule has a "match" host - nothing will be rewritten'
+            )
+      ),
+      !rewriteCheck.empty && !rewriteCheck.error && rewriteCheck.issues.length
+        ? h("div", { className: "sm-small sm-status-warn" }, rewriteCheck.issues.join("; "))
+        : null,
+      h(
+        "div",
+        { className: "sm-small sm-muted", style: { marginTop: "0.25rem" } },
+        "Changed the rules? ",
+        h(
+          Button,
+          {
+            variant: "link",
+            size: "sm",
+            className: "sm-small",
+            style: { padding: "0" },
+            title:
+              "Queue the 'Repair Stream URLs' task: re-apply the current rules to already-imported scenes (the Sync dropdown limits it to one studio)",
+            onClick: onRepair,
+          },
+          "Repair URLs"
+        ),
+        " re-applies them to already-imported scenes; the next sync only revisits scenes StashDB has updated."
+      ),
+      h(
+        "div",
         { className: "sm-row sm-small sm-muted" },
         h(
           "span",
@@ -3501,24 +3646,36 @@
             "div",
             { className: "mt-3 sm-small sm-muted" },
             h("div", null, "Last run: " + report.finished_at + (report.dry_run ? " (dry run)" : "")),
-            h(
-              "div",
-              null,
-              (report.stats
-                ? "Created " +
-                  report.stats.created +
-                  ", updated " +
-                  report.stats.updated +
-                  ", unchanged " +
-                  report.stats.unchanged +
-                  ", errors " +
-                  report.stats.errors +
-                  ". "
-                : "") +
-                (report.stats && report.stats.scenes_tagged
-                  ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + "."
-                  : "")
-            )
+            report.mode === "rewrite" && report.stats
+              ? h(
+                  "div",
+                  null,
+                  "Stream URL repair: " +
+                    report.stats.updated +
+                    " scene(s) updated, " +
+                    report.stats.unchanged +
+                    " unchanged, " +
+                    report.stats.errors +
+                    " error(s)."
+                )
+              : h(
+                  "div",
+                  null,
+                  (report.stats
+                    ? "Created " +
+                      report.stats.created +
+                      ", updated " +
+                      report.stats.updated +
+                      ", unchanged " +
+                      report.stats.unchanged +
+                      ", errors " +
+                      report.stats.errors +
+                      ". "
+                    : "") +
+                    (report.stats && report.stats.scenes_tagged
+                      ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + "."
+                      : "")
+                )
           )
         : null,
       coversReport
@@ -11806,6 +11963,9 @@
           },
           onReconcile: function () {
             queueTask(TASK_RECONCILE, {});
+          },
+          onRepair: function () {
+            queueTask(TASK_REWRITE, effectiveSyncTarget ? { target: effectiveSyncTarget } : {}, syncNote);
           },
           onDryRun: function () {
             queueTask(

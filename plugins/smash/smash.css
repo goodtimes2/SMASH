@@ -126,6 +126,12 @@
   color: #ff7676;
 }
 
+/* Notes that are neither a success nor a failure - a rule that parses but
+   will not apply, for example. */
+.sm-status-warn {
+  color: #e6b455;
+}
+
 .sm-divider {
   border: 0;
   border-top: 1px solid var(--sm-border);
