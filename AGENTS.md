@@ -16,7 +16,10 @@ are the ones that have bitten sessions before.
   `http://localhost:9998/subscriptions`.
 - Commit subjects follow `prefix: what - why` (e.g. `links: ...`,
   `rewrites: ...`), with a body when the why needs more than one line; push
-  `dev` once the work looks good - CI rebuilds the dev channel.
+  `dev` once the work looks good - CI rebuilds the dev channel. Pushes are
+  already authenticated here (the origin remote answers through the
+  configured git credential helper): `git push origin dev` needs no key and
+  no prompt - do not ask for credentials for it.
 - Keep `README.md` (user docs) and `smash.yml` task/setting descriptions in
   step with behaviour changes; `release-notes.md` is git-ignored and only
   written at release time.
