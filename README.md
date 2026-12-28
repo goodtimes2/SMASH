@@ -183,9 +183,10 @@ Either click **Sync now** on the plugin page, or go to
 * **Sync:** the dropdown next to the buttons limits **Sync now**,
   **Full sync** and **Dry run** to one studio or network - or leaves them on
   every enabled subscription. Handy for re-importing a single studio after
-  adding it, or after changing the import limit for one target. A network's
-  sub-studios are listed too (marked `(sub-studio)`), so one of them can be
-  synced (or repaired) on its own while the network stays enabled.
+  adding it, or after changing the import limit for one target. The full
+  studios and networks are listed first; a network's sub-studios follow below
+  them, grouped under their network and marked `(sub-studio)`, so one of them
+  can be synced (or repaired) on its own while the network stays enabled.
 * **Dry run** logs everything it would do without writing to Stash.
 * **Fetch covers** downloads the cover images for imported scenes that are
   missing one - rate-limited, resumable, and queued automatically after every

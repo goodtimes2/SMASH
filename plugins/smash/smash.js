@@ -2985,10 +2985,10 @@
   }
 
   /* The enabled sync targets for the "Sync:" dropdown, in the same shape the
-     server collects them: enabled networks/studios, with children covered by
-     an enabled parent included as well - the sub-studios of a network are
-     listed under it, so a single one can be picked (the sync then runs just
-     that one; the network sync itself still covers them all). */
+     server collects them: the full studios and networks first, then the
+     sub-studios of the enabled networks below them, grouped under their
+     network - picking one runs just that sub-studio (the network's own sync
+     still covers them all). */
   function syncTargetOptions(state) {
     var options = [];
     var seen = {};
@@ -2997,8 +2997,13 @@
     });
     var multiAccount = accounts.length > 1;
     accounts.forEach(function (account) {
+      var accountSuffix = multiAccount ? " \u2014 " + ((account.name || "").trim() || "Subscription") : "";
       var entries = (account.studios || []).filter(function (entry) {
         return entry && entry.box_id && entry.enabled !== false;
+      });
+      var entriesByBoxId = {};
+      entries.forEach(function (entry) {
+        entriesByBoxId[String(entry.box_id)] = entry;
       });
       var enabledParents = {};
       entries.forEach(function (entry) {
@@ -3016,25 +3021,35 @@
         }
       });
 
-      function addOption(boxId, name, note) {
+      function addOption(boxId, name, note, underName) {
         var id = String(boxId);
         if (seen[id]) {
           return;
         }
         seen[id] = true;
-        var label = (name || id) + note;
-        if (multiAccount) {
-          label += " \u2014 " + ((account.name || "").trim() || "Subscription");
-        }
-        options.push({ id: id, label: label });
+        var label = (name || id) + note + accountSuffix;
+        options.push({
+          id: id,
+          label: label,
+          /* Full studios and networks sort first; a sub-studio sorts below
+             them, grouped under the network it belongs to. */
+          sub: underName != null,
+          group: underName != null ? String(underName) + accountSuffix : label,
+        });
       }
 
       entries.forEach(function (entry) {
         var network = entry.kind === "parent";
-        if (!network && entry.parent_box_id && enabledParents[String(entry.parent_box_id)]) {
+        var parentId = String(entry.parent_box_id || "");
+        if (!network && parentId && enabledParents[parentId]) {
           return; // listed through the enabled network's sub-studio list below
         }
-        addOption(entry.box_id, entry.name, network ? " (network)" : " (sub-studio)");
+        if (network) {
+          addOption(entry.box_id, entry.name, " (network)");
+        } else {
+          var parent = entriesByBoxId[parentId] || {};
+          addOption(entry.box_id, entry.name, " (sub-studio)", entry.parent_name || parent.name || "");
+        }
       });
 
       /* A network's sub-studios: covered by the network's own sync, but
@@ -3047,11 +3062,20 @@
           if (!child || !child.box_id || disabledChildren[String(child.box_id)]) {
             return;
           }
-          addOption(child.box_id, child.name, " (sub-studio)");
+          addOption(child.box_id, child.name, " (sub-studio)", entry.name || "");
         });
       });
     });
     options.sort(function (a, b) {
+      if (a.sub !== b.sub) {
+        return a.sub ? 1 : -1;
+      }
+      if (a.sub) {
+        var groupOrder = a.group.localeCompare(b.group);
+        if (groupOrder !== 0) {
+          return groupOrder;
+        }
+      }
       return a.label.localeCompare(b.label);
     });
     return options;
@@ -3218,7 +3242,8 @@
               className: "sm-small sm-select",
               style: { maxWidth: "17rem" },
               value: syncTarget,
-              title: "Limit Sync now, Full sync and Dry run to one studio or network",
+              title:
+                "Limit Sync now, Full sync, Dry run and Repair URLs to one studio, network or sub-studio - the full studios and networks are listed first, their sub-studios below",
               onChange: function (event) {
                 onSyncTargetChange(event.target.value);
               },
