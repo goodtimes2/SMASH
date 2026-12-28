@@ -183,7 +183,12 @@ Either click **Sync now** on the plugin page, or go to
 * **Sync:** the dropdown next to the buttons limits **Sync now**,
   **Full sync** and **Dry run** to one studio or network - or leaves them on
   every enabled subscription. Handy for re-importing a single studio after
-  adding it, or after changing the import limit for one target.
+  adding it, or after changing the import limit for one target. The full
+  studios and networks are listed first; a network's sub-studios follow below
+  them, grouped under their network and labelled with it (e.g.
+  `Site Name (sub-studio) - Network Name`), so one of them can be synced (or
+  repaired) on its own while the network stays enabled. The account name is
+  only appended when two accounts offer the same label.
 * **Dry run** logs everything it would do without writing to Stash.
 * **Fetch covers** downloads the cover images for imported scenes that are
   missing one - rate-limited, resumable, and queued automatically after every
@@ -197,6 +202,11 @@ Either click **Sync now** on the plugin page, or go to
 * **Apply subscription tags** only reconciles the `Subscribed` tag and runs
   the blocked-tags cleanup (fileless matches deleted, kept ones tagged) - no
   StashDB import.
+* **Repair URLs** re-applies the **Stream URL rewrites (JSON)** rules to
+  already-imported scenes, so they open the new link - run it after editing
+  the rules, since a sync only revisits scenes StashDB has updated. The Sync
+  dropdown limits it to one studio or sub-studio, and only scenes whose URL
+  list actually changes are touched.
 * Task logs are available under **Settings → Tasks → Logs**.
 
 Manual run (same code path, CLI flags) - for a bare-metal install:
@@ -213,6 +223,9 @@ python3 ~/.stash/plugins/smash/smash.py --mode covers
 
 python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-exports
 # writes smash_missing.{json,csv,txt}; changes nothing in your library
+
+python3 ~/.stash/plugins/smash/smash.py --mode rewrite
+# re-applies the Stream URL rewrites rules to already-imported scenes
 ```
 
 After the sync finishes, open **Scenes**: the newly imported metadata-only
@@ -317,9 +330,15 @@ onto its member-area form:
 ]
 ```
 
-Rules apply at the next sync (new and existing scenes both get re-ordered);
-the rewritten URL is placed first and the original URLs are kept below it as
-alternate links. The leading `www.` in `match` is optional on both sides -
+Rules apply to new imports automatically; for scenes already in your library
+press **Repair URLs** (or run the **Repair Stream URLs** task) after editing
+the rules - a sync only revisits scenes StashDB has updated. The rewritten URL
+is placed first and the original URLs are kept below it as alternate links.
+The rewrite box checks the JSON as you type: a green line counts the rules
+that will apply, a red line names the parse error (the text is saved either
+way, and tasks ignore the rewrites until it parses again), and an amber line
+lists entries that will not apply (such as a rule without a `match`). The
+leading `www.` in `match` is optional on both sides -
 `"match": "www.example.com"` also matches `example.com` URLs (and a rule
 written as `example.com` matches `www.example.com`), so no rule editing is
 needed when StashDB mixes the two forms. Beyond `set_host` you can use

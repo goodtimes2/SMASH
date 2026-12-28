@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 26.12.26
+version: 26.12.28
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -65,6 +65,17 @@ tasks:
       local file, and kept under the "Blocked" tag when they have one.
     defaultArgs:
       mode: reconcile
+  - name: Repair Stream URLs
+    description: >-
+      Re-apply the "Stream URL rewrites (JSON)" rules to already-imported
+      scenes after the rules change: the stored URL list of every covered
+      scene is re-ranked with the current rules (rewritten or member link
+      first, the original kept as an alternate), so scenes imported before a
+      rule was added start opening the new link. Only scenes whose list
+      changes are patched. A local pass - no StashDB calls - run it from the
+      "Repair URLs" button next to the sync controls.
+    defaultArgs:
+      mode: rewrite
   - name: Export Coverage & Missing List
     description: >-
       Compute downloaded-vs-subscribed coverage for every enabled account

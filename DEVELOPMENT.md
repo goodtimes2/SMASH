@@ -15,14 +15,16 @@ The short version:
 
 ## The loop
 
-1. Work on a feature branch (or straight on `dev` for small things).
-2. Test on the bleeding-edge instance (real data, local checkout):
+1. Start from a current `dev`: `scripts/sync-dev.sh` (fetch + fast-forward;
+   it refuses to run with a dirty tree so nothing in progress is touched).
+2. Work on a feature branch (or straight on `dev` for small things).
+3. Test on the bleeding-edge instance (real data, local checkout):
    - `scripts/reload-plugins.sh` (defaults to 9998), then open
      `http://localhost:9998/subscriptions`.
-3. When it looks good, merge the feature into `dev` and push:
+4. When it looks good, merge the feature into `dev` and push:
    `git push origin dev` - CI rebuilds the Pages **dev** channel, so a dev
    release is available at the dev channel URL too.
-4. Keep testing on 9998 as more changes land on `dev`; update 9999 from the
+5. Keep testing on 9998 as more changes land on `dev`; update 9999 from the
    Plugins page when you want the released build on the live data.
 
 ## Cutting a release (every few days)
@@ -87,6 +89,12 @@ git worktree add ../smash-main main
 
 ## Notes for AI sessions
 
+- **Sync the checkout before touching anything**: `scripts/sync-dev.sh` (or
+  `git pull --ff-only`). This copy is not auto-pulled and pushes also land
+  on `origin/dev` from other environments, so `dev` can sit days behind -
+  that is how a session once built a feature on a week-old base and the
+  work had to be ported afterwards. The script refuses a dirty tree: look
+  at any uncommitted changes before deciding anything about them.
 - Develop on the `dev` branch. Test on the bleeding-edge instance (9998)
   with `scripts/reload-plugins.sh` before calling anything done.
 - Release notes: write a TL;DR feature list to `release-notes.md` (repo
