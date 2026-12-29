@@ -11558,6 +11558,7 @@
 
     var studioScenes = {};
     var studioNames = {};
+    var UNKNOWN_STUDIO_KEY = "__unknown_studio__";
     filtered.forEach(function (scene) {
       var repairStudio =
         scene.repair_scene && scene.repair_scene.studio ? scene.repair_scene.studio : null;
@@ -11568,14 +11569,18 @@
         "";
       var studioName = scene.studio || (repairStudio && repairStudio.name) || "";
       if (!studioId) {
-        studioId = "name:" + (studioName || "unknown");
+        // Scenes with no studio (or reports from older versions without a
+        // studio id) get their own row: Unknown studio, or one per name.
+        studioId = studioName ? "name:" + studioName : UNKNOWN_STUDIO_KEY;
       }
       studioId = String(studioId);
       if (!studioNames[studioId]) {
         studioNames[studioId] =
-          studioName ||
-          (metaById[studioId] && metaById[studioId].name) ||
-          "Unknown studio";
+          studioId === UNKNOWN_STUDIO_KEY
+            ? "Unknown studio"
+            : studioName ||
+              (metaById[studioId] && metaById[studioId].name) ||
+              "Unknown studio";
       }
       if (!studioScenes[studioId]) {
         studioScenes[studioId] = [];
@@ -11645,7 +11650,14 @@
     }
 
     function studioLink(studioId, name) {
-      var href = studioScenesUrl({ id: studioId, name: name || "Studio" });
+      var label = name || "Unknown studio";
+      var cleanId = String(studioId || "");
+      /* Unknown-studio rows (and name-only fallbacks) have no Stash studio
+         id to filter to, so keep them as a plain group label. */
+      if (!/^\d+$/.test(cleanId)) {
+        return h("span", { className: "sm-coverage-name" }, label);
+      }
+      var href = studioScenesUrl({ id: cleanId, name: label });
       return h(
         "a",
         {
@@ -11657,7 +11669,7 @@
             history.push(href);
           },
         },
-        name || "Unknown studio"
+        label
       );
     }
 

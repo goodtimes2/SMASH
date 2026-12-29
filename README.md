@@ -758,7 +758,8 @@ SMASH handles `Missing or Removed` as unavailable by default:
 * **Optional cleanup** - for scenes imported before this check existed, use
   **Preview cleanup** to load a filterable list of local matches grouped by
   network, sub-studio and studio - the same folding flow as the broken-links
-  panel - with their StashDB links and fileless/local status. Expand a studio
+  panel - with their StashDB links and fileless/local status. Scenes with no
+  studio roll into their own **Unknown studio** group. Expand a studio
   to see its scenes; each preview row has **Repair** helpers like the
   broken-link repair box: the scene's cover and performers, member-site
   title/plain-title and performer search links, a URL input with **Save
