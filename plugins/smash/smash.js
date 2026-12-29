@@ -11497,24 +11497,44 @@
     );
   }
 
-  /* A filterable list of StashDB scenes for the Missing or Removed panel:
-     skipped at sync, or deleted/kept by the optional local cleanup. */
+  /* The Missing or Removed preview, grouped and folded the same way as the
+     broken-links section: networks roll up their sub-studios, each studio
+     opens its scenes, and every preview scene keeps the repair tools. */
   function MissingRemovedSceneList(props) {
     var scenes = props.scenes || [];
     var isPreview = !!props.preview;
+    var settings = props.settings || {};
+    var shared = props.shared || {};
+    var boxInfo = props.boxInfo || null;
+    var history = Router.useHistory();
     var queryState = useState("");
     var query = queryState[0];
     var setQuery = queryState[1];
-    var limitState = useState(100);
-    var limit = limitState[0];
-    var setLimit = limitState[1];
     var openSceneState = useState(null);
     var openSceneId = openSceneState[0];
     var setOpenSceneId = openSceneState[1];
+    var expandedState = useState({});
+    var expandedStudios = expandedState[0];
+    var setExpandedStudios = expandedState[1];
+    var collapsedState = useState({});
+    var collapsedNetworks = collapsedState[0];
+    var setCollapsedNetworks = collapsedState[1];
+    var limitState = useState({});
+    var studioLimits = limitState[0];
+    var setStudioLimits = limitState[1];
+
     var needle = query.trim().toLowerCase();
     var filtered = needle
       ? scenes.filter(function (scene) {
-          return [scene.title, scene.studio, scene.date, scene.id, scene.stash_id, scene.local_id]
+          return [
+            scene.title,
+            scene.studio,
+            scene.date,
+            scene.id,
+            scene.stash_id,
+            scene.local_id,
+            scene.repair_scene && scene.repair_scene.studio && scene.repair_scene.studio.name,
+          ]
             .map(function (value) {
               return String(value || "").toLowerCase();
             })
@@ -11523,7 +11543,321 @@
             });
         })
       : scenes;
-    var shown = limit ? filtered.slice(0, limit) : filtered;
+
+    var coverage = parseCoverageReport(settings.coverage_report);
+    var metaById = {};
+    ((coverage && coverage.studios) || []).forEach(function (studio) {
+      if (studio && studio.id != null) {
+        metaById[String(studio.id)] = {
+          id: String(studio.id),
+          name: studio.name || "Unknown studio",
+          group_id: studio.group_id != null ? String(studio.group_id) : "",
+        };
+      }
+    });
+
+    var studioScenes = {};
+    var studioNames = {};
+    filtered.forEach(function (scene) {
+      var repairStudio =
+        scene.repair_scene && scene.repair_scene.studio ? scene.repair_scene.studio : null;
+      var studioId =
+        scene.studio_id ||
+        (repairStudio && repairStudio.id) ||
+        (scene.studio && scene.studio.id) ||
+        "";
+      var studioName = scene.studio || (repairStudio && repairStudio.name) || "";
+      if (!studioId) {
+        studioId = "name:" + (studioName || "unknown");
+      }
+      studioId = String(studioId);
+      if (!studioNames[studioId]) {
+        studioNames[studioId] =
+          studioName ||
+          (metaById[studioId] && metaById[studioId].name) ||
+          "Unknown studio";
+      }
+      if (!studioScenes[studioId]) {
+        studioScenes[studioId] = [];
+      }
+      studioScenes[studioId].push(scene);
+    });
+
+    var blocksById = {};
+    function getBlock(id) {
+      var key = String(id);
+      if (!blocksById[key]) {
+        var meta = metaById[key] || { id: key, name: studioNames[key] || key, group_id: "" };
+        blocksById[key] = {
+          id: key,
+          name: meta.name || studioNames[key] || key,
+          ownScenes: studioScenes[key] || [],
+          children: [],
+        };
+      }
+      return blocksById[key];
+    }
+    Object.keys(studioScenes).forEach(function (studioId) {
+      var meta = metaById[studioId] || { id: studioId, name: studioNames[studioId] || studioId, group_id: "" };
+      var parentId = meta.group_id ? String(meta.group_id) : "";
+      if (parentId && metaById[parentId]) {
+        getBlock(parentId).children.push({
+          id: studioId,
+          name: studioNames[studioId] || meta.name || studioId,
+          scenes: studioScenes[studioId],
+        });
+      } else {
+        getBlock(studioId).ownScenes = studioScenes[studioId];
+      }
+    });
+    function blockTotal(block) {
+      return (
+        block.ownScenes.length +
+        block.children.reduce(function (sum, child) {
+          return sum + child.scenes.length;
+        }, 0)
+      );
+    }
+    function sortBlock(block) {
+      block.children.sort(function (a, b) {
+        return b.scenes.length - a.scenes.length;
+      });
+      return block;
+    }
+    var blocks = Object.keys(blocksById)
+      .map(function (id) {
+        return sortBlock(blocksById[id]);
+      })
+      .sort(function (a, b) {
+        return blockTotal(b) - blockTotal(a);
+      });
+
+    function toggleMap(setter, id) {
+      setter(function (prev) {
+        var next = Object.assign({}, prev);
+        if (next[id]) {
+          delete next[id];
+        } else {
+          next[id] = true;
+        }
+        return next;
+      });
+    }
+
+    function studioLink(studioId, name) {
+      var href = studioScenesUrl({ id: studioId, name: name || "Studio" });
+      return h(
+        "a",
+        {
+          href: href,
+          className: "sm-coverage-name sm-coverage-link",
+          title: "Open this studio's scenes in Stash",
+          onClick: function (event) {
+            event.preventDefault();
+            history.push(href);
+          },
+        },
+        name || "Unknown studio"
+      );
+    }
+
+    function renderScene(scene, index) {
+      var url = String(scene.stashdb_url || "");
+      var title = scene.title || scene.stash_id || scene.id || "Untitled scene";
+      var sceneKey = String(scene.id || scene.local_id || index);
+      var repairScene = scene.repair_scene || null;
+      var repairOpen = !!(repairScene && openSceneId === sceneKey && shared);
+      return h(
+        Fragment,
+        { key: "missing-removed-wrap-" + sceneKey },
+        h(
+          "div",
+          { className: "sm-linkcheck-scene" },
+          url
+            ? h(
+                "a",
+                {
+                  className: "t sm-linkcheck-title-link",
+                  href: url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene on StashDB",
+                },
+                title
+              )
+            : h("span", { className: "t" }, title),
+          scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
+          scene.blocked ? h("span", { className: "sm-host-chip sm-chip-blocked" }, "blocked tag") : null,
+          scene.status
+            ? h(
+                "span",
+                {
+                  className:
+                    "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
+                },
+                scene.status === "deleted"
+                  ? isPreview
+                    ? "would be deleted"
+                    : "deleted"
+                  : "kept (local file)"
+              )
+            : null,
+          repairScene && shared
+            ? h(
+                "button",
+                {
+                  type: "button",
+                  className: "sm-repair-btn",
+                  title: "Open the link repair/search helpers for this scene",
+                  onClick: function () {
+                    setOpenSceneId(repairOpen ? null : sceneKey);
+                  },
+                },
+                repairOpen ? "Close" : "Repair"
+              )
+            : null,
+          scene.local_id
+            ? h(
+                "a",
+                {
+                  className: "sm-linkcheck-open",
+                  href: window.location.origin + "/scenes/" + String(scene.local_id),
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene in Stash",
+                },
+                "Scene \u2197"
+              )
+            : null,
+          url
+            ? h(
+                "a",
+                {
+                  className: "sm-linkcheck-open",
+                  href: url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene on StashDB",
+                },
+                "StashDB \u2197"
+              )
+            : null
+        ),
+        repairOpen
+          ? h(MissingRemovedRepairBox, {
+              key: "repair-" + sceneKey,
+              scene: repairScene,
+              shared: shared,
+              boxInfo: boxInfo,
+              onSaved: function (sceneId, urls) {
+                if (props.onLinkSaved) {
+                  props.onLinkSaved(sceneId, urls);
+                }
+              },
+            })
+          : null
+      );
+    }
+
+    function renderSceneList(studioId, list) {
+      var limit = studioLimits[studioId] || 100;
+      var shown = limit ? list.slice(0, limit) : list;
+      return h(
+        Fragment,
+        null,
+        shown.map(function (scene, index) {
+          return renderScene(scene, index);
+        }),
+        list.length > shown.length
+          ? h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "sm-small",
+                onClick: function () {
+                  setStudioLimits(function (prev) {
+                    var next = Object.assign({}, prev);
+                    next[studioId] = limit + 100;
+                    return next;
+                  });
+                },
+              },
+              "Show more (" + formatCount(list.length - shown.length) + " remaining)"
+            )
+          : null
+      );
+    }
+
+    function renderStudioRow(studio, isNetwork, children) {
+      var studioId = String(studio.id);
+      var ownScenes = studio.scenes || studio.ownScenes || [];
+      var kids = children || [];
+      var isOpen = !!expandedStudios[studioId];
+      var collapsed = !!collapsedNetworks[studioId];
+      var total = ownScenes.length + kids.reduce(function (sum, child) {
+        return sum + child.scenes.length;
+      }, 0);
+      var row = h(
+        "div",
+        {
+          key: "missing-removed-studio-" + studioId,
+          className: "sm-coverage-row " + (isNetwork ? "sm-coverage-network" : "sm-coverage-child"),
+        },
+        studioLink(studioId, studio.name),
+        isNetwork ? h("span", { className: "sm-entry-kind" }, "network") : null,
+        kids.length
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small",
+                onClick: function () {
+                  toggleMap(setCollapsedNetworks, studioId);
+                },
+              },
+              collapsed ? "Show sub-studios" : "Hide sub-studios"
+            )
+          : null,
+        h("span", { className: "sm-grow" }),
+        h(
+          "span",
+          { className: "sm-small" },
+          h("b", null, formatCount(isNetwork ? total : ownScenes.length)),
+          " scene" + ((isNetwork ? total : ownScenes.length) === 1 ? "" : "s")
+        ),
+        ownScenes.length
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small",
+                onClick: function () {
+                  toggleMap(setExpandedStudios, studioId);
+                },
+              },
+              isOpen ? "Hide scenes" : "Show scenes"
+            )
+          : null
+      );
+      var rows = [row];
+      if (isOpen && ownScenes.length) {
+        rows.push(
+          h(
+            "div",
+            { key: "missing-removed-scenes-" + studioId, className: "sm-missing-removed-scenes" },
+            renderSceneList(studioId, ownScenes)
+          )
+        );
+      }
+      if (isNetwork && kids.length && !collapsed) {
+        kids.forEach(function (child) {
+          rows = rows.concat(renderStudioRow(child, false, []));
+        });
+      }
+      return rows;
+    }
+
     return h(
       "div",
       { className: "sm-missing-removed-list" },
@@ -11534,11 +11868,11 @@
           type: "text",
           className: "sm-small",
           style: { maxWidth: "18rem" },
-          placeholder: "Filter skipped scenes\u2026",
+          placeholder: "Filter scenes\u2026",
           value: query,
           onChange: function (event) {
             setQuery(event.target.value);
-            setLimit(100);
+            setStudioLimits({});
           },
         }),
         h(
@@ -11551,120 +11885,19 @@
             (scenes.length === 1 ? "" : "s")
         )
       ),
-      shown.map(function (scene, index) {
-        var url = String(scene.stashdb_url || "");
-        var title = scene.title || scene.stash_id || scene.id || "Untitled scene";
-        var sceneKey = String(scene.id || scene.local_id || index);
-        var repairScene = scene.repair_scene || null;
-        var repairOpen = !!(repairScene && openSceneId === sceneKey && props.shared);
-        return h(
-          Fragment,
-          { key: "missing-removed-wrap-" + sceneKey },
-          h(
-            "div",
-            {
-              className: "sm-linkcheck-scene",
-            },
-            url
-              ? h(
-                  "a",
-                  {
-                    className: "t sm-linkcheck-title-link",
-                    href: url,
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title: "Open this scene on StashDB",
-                  },
-                  title
-                )
-              : h("span", { className: "t" }, title),
-            scene.studio ? h("span", { className: "sm-host-chip" }, scene.studio) : null,
-            scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
-            scene.blocked ? h("span", { className: "sm-host-chip sm-chip-blocked" }, "blocked tag") : null,
-            scene.status
-              ? h(
-                  "span",
-                  {
-                    className:
-                      "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
-                  },
-                  scene.status === "deleted"
-                    ? isPreview
-                      ? "would be deleted"
-                      : "deleted"
-                    : "kept (local file)"
-                )
-              : null,
-            repairScene && props.shared
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "sm-repair-btn",
-                    title: "Open the link repair/search helpers for this scene",
-                    onClick: function () {
-                      setOpenSceneId(repairOpen ? null : sceneKey);
-                    },
-                  },
-                  repairOpen ? "Close" : "Repair"
-                )
-              : null,
-            scene.local_id
-              ? h(
-                  "a",
-                  {
-                    className: "sm-linkcheck-open",
-                    href: window.location.origin + "/scenes/" + String(scene.local_id),
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title: "Open this scene in Stash",
-                  },
-                  "Scene \u2197"
-                )
-              : null,
-            url
-              ? h(
-                  "a",
-                  {
-                    className: "sm-linkcheck-open",
-                    href: url,
-                    target: "_blank",
-                    rel: "noopener noreferrer",
-                    title: "Open this scene on StashDB",
-                  },
-                  "StashDB \u2197"
-                )
-              : null
-          ),
-          repairOpen
-            ? h(MissingRemovedRepairBox, {
-                key: "repair-" + sceneKey,
-                scene: repairScene,
-                shared: props.shared,
-                boxInfo: props.boxInfo,
-                onSaved: function (sceneId, urls) {
-                  if (props.onLinkSaved) {
-                    props.onLinkSaved(sceneId, urls);
-                  }
-                },
-              })
-            : null
-        );
-      }),
-      filtered.length > shown.length
-        ? h(
-            Button,
-            {
-              variant: "secondary",
-              size: "sm",
-              className: "sm-small",
-              onClick: function () {
-                setLimit(limit ? limit + 200 : filtered.length);
-              },
-            },
-            "Show more (" + formatCount(filtered.length - shown.length) + " remaining)"
-          )
-        : null
+      filtered.length
+        ? blocks.map(function (block) {
+            return h(
+              "div",
+              { key: "missing-removed-block-" + block.id, className: "sm-missing-removed-block" },
+              renderStudioRow(
+                { id: block.id, name: block.name, scenes: block.ownScenes },
+                block.children.length > 0,
+                block.children
+              )
+            );
+          })
+        : h("div", { className: "sm-small sm-muted" }, "No scenes match this filter.")
     );
   }
 
@@ -11758,6 +11991,7 @@
                 local_id: String(scene.id),
                 stash_id: stashId,
                 title: scene.title || "",
+                studio_id: (scene.studio && scene.studio.id != null && String(scene.studio.id)) || "",
                 studio: (scene.studio && scene.studio.name) || "",
                 date: scene.date || "",
                 stashdb_url:
@@ -11925,6 +12159,7 @@
               ? h(MissingRemovedSceneList, {
                   scenes: preview.scenes,
                   preview: true,
+                  settings: settings,
                   shared: props.shared,
                   boxInfo: boxInfo,
                   onLinkSaved: updatePreviewScene,
@@ -11952,6 +12187,7 @@
             skippedScenes.length
               ? h(MissingRemovedSceneList, {
                   scenes: skippedScenes,
+                  settings: settings,
                   shared: props.shared,
                   boxInfo: boxInfo,
                 })
@@ -11996,6 +12232,7 @@
               : cleanupScenes.length
               ? h(MissingRemovedSceneList, {
                   scenes: cleanupScenes,
+                  settings: settings,
                   shared: props.shared,
                   boxInfo: boxInfo,
                 })

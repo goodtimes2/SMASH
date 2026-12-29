@@ -756,14 +756,15 @@ SMASH handles `Missing or Removed` as unavailable by default:
   sync with title, studio, date and a direct **StashDB** link, plus a filter
   box, so you can check the tag or fix a scene that was marked by mistake.
 * **Optional cleanup** - for scenes imported before this check existed, use
-  **Preview cleanup** to load a filterable list of local matches with their
-  StashDB links and see which are fileless (would be deleted) versus kept
-  (local file). Each preview row has **Repair** helpers like the broken-link
-  repair box: the scene's cover and performers, member-site title/plain-title
-  and performer search links, a URL input with **Save link**, and an **Open
-  on StashDB** link for fixing a wrong tag. Scenes that also carry one of
-  your **Blocked tags** are marked `blocked tag`; blocked wins over Missing
-  or Removed as the skip reason. **Clean up existing** then queues
+  **Preview cleanup** to load a filterable list of local matches grouped by
+  network, sub-studio and studio - the same folding flow as the broken-links
+  panel - with their StashDB links and fileless/local status. Expand a studio
+  to see its scenes; each preview row has **Repair** helpers like the
+  broken-link repair box: the scene's cover and performers, member-site
+  title/plain-title and performer search links, a URL input with **Save
+  link**, and an **Open on StashDB** link for fixing a wrong tag. Scenes that
+  also carry one of your **Blocked tags** are marked `blocked tag`; blocked
+  wins over Missing or Removed as the skip reason. **Clean up existing** then queues
   **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
   local files are kept (your downloads are untouched) and listed with their
   StashDB links. The task makes no StashDB calls.

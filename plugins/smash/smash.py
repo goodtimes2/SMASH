@@ -4320,6 +4320,7 @@ class SyncEngine:
         self.missing_removed_scenes[box_id] = {
             "id": box_id,
             "title": str(box_scene.get("title") or ""),
+            "studio_id": str(studio.get("id") or ""),
             "studio": str(studio.get("name") or ""),
             "date": str(box_scene.get("date") or ""),
             "stashdb_url": self._stashdb_scene_url(box_id),
@@ -6447,6 +6448,7 @@ class SyncEngine:
                     "local_id": local_id,
                     "stash_id": stash_id,
                     "title": str(scene.get("title") or ""),
+                    "studio_id": str(studio.get("id") or ""),
                     "studio": str(studio.get("name") or ""),
                     "date": str(scene.get("date") or ""),
                     "stashdb_url": self._stashdb_scene_url(stash_id),
