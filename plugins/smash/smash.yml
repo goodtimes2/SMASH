@@ -15,8 +15,10 @@ tasks:
       Import or update metadata-only scenes (performers, tags and studio
       links) for every enabled subscription, then keep the subscription tags
       in sync. Scenes carrying a blocked tag (see the "Blocked tags" panel on
-      the SMASH page) are skipped on import, and already-imported ones are
-      cleaned up by the tag reconcile at the end of the run. Cover images are
+      the SMASH page) or StashDB's "Missing or Removed" tag (see the "Missing
+      or Removed" panel; can be switched off) are skipped on import, and
+      already-imported blocked scenes are cleaned up by the tag reconcile at
+      the end of the run. Cover images are
       fetched by the separate "Fetch Cover Images" task, which this sync
       queues automatically at the end (turn that off with the "Fetch covers
       after each sync" setting). Missing studio logos and performer photos
@@ -93,6 +95,16 @@ tasks:
       later check finds the link working. Makes no StashDB calls.
     defaultArgs:
       mode: links
+  - name: Clean Up Missing or Removed
+    description: >-
+      Optional cleanup for scenes already imported with StashDB's "Missing
+      or Removed" tag (scenes no longer available from their original studio
+      or whose studio no longer exists). Fileless matches are deleted; scenes
+      with local files are kept. Saves the affected list, including StashDB
+      scene links, to the SMASH page so you can inspect or fix them. Makes no
+      StashDB calls.
+    defaultArgs:
+      mode: cleanup_missing
   - name: Export Coverage & Missing List
     description: >-
       Compute downloaded-vs-subscribed coverage for every enabled account
@@ -198,6 +210,30 @@ settings:
       Tag applied to subscribed scenes that have no local file (stream-only
       content). Powers the "Missing downloads" filter in the scenes toolbar.
       Defaults to "Missing".
+    type: STRING
+  skip_missing_removed:
+    displayName: Skip Missing or Removed scenes
+    description: >-
+      When enabled (default), the sync skips StashDB scenes tagged "Missing
+      or Removed" - StashDB's marker for scenes no longer available from
+      their original studio or whose studio no longer exists. Skipped scenes
+      are listed on the SMASH page with links to StashDB so you can inspect
+      or fix them. Turn off to import/update them like any other scene.
+    type: BOOLEAN
+  missing_removed_report:
+    displayName: Missing or Removed report (JSON, managed by the sync task)
+    description: >-
+      Scenes skipped by the last sync because StashDB tags them "Missing or
+      Removed", with title, studio, date and StashDB scene link. Rendered on
+      the SMASH page's Missing or Removed panel. Do not edit by hand.
+    type: STRING
+  missing_removed_cleanup_report:
+    displayName: Missing or Removed cleanup report (JSON, managed by the cleanup task)
+    description: >-
+      Result of the last "Clean Up Missing or Removed" run: fileless scenes
+      deleted, local-file scenes kept, and the affected scene list with
+      StashDB links. Rendered on the SMASH page's Missing or Removed panel.
+      Do not edit by hand.
     type: STRING
   locked_tag_name:
     displayName: Locked tag name

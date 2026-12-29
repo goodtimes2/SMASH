@@ -55,6 +55,12 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   A tag selector for content you do not want to see: scenes carrying a
   blocked tag are skipped on import, and fileless ones already imported are
   deleted on the next tag run (downloaded scenes keep a `Blocked` tag).
+- **Missing or Removed handling.**
+  StashDB scenes tagged `Missing or Removed` are skipped on import by
+  default, with a panel listing every skipped scene and its StashDB link so
+  you can inspect or fix false tags. An optional cleanup handles scenes
+  imported before this check - fileless matches are deleted, local-file
+  scenes are kept and listed.
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
@@ -189,13 +195,15 @@ On the same page (or **Settings → Plugins → SMASH**):
 More tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
 `No link tag`, `Dead link tag`, `Blocked tag name`, plus the quick-tag names
 `Watch later tag name`, `Quick rating tag - good` and `Quick rating tag -
-best`), **Links per manual check** (default `20`, maximum `100`), the
+best`), **Links per manual check** (default `20`, maximum `100`), **Skip
+Missing or Removed scenes** (on by default), the
 server-side `Export directory`, and the `Fetch covers after each sync` /
 `Fetch performer images after each sync` switches live in the same settings
 list - see
 [Expiry, coverage & prospects](#6-expiry-coverage--prospects),
 [Blocked tags](#blocked-tags),
-[Broken or missing links](#broken-or-missing-links) and
+[Broken or missing links](#broken-or-missing-links),
+[Missing or Removed](#missing-or-removed) and
 [Covers](#covers).
 
 ## 4. Run the sync
@@ -253,6 +261,10 @@ python3 ~/.stash/plugins/smash/smash.py --mode rewrite
 python3 ~/.stash/plugins/smash/smash.py --mode links --limit 20
 # validates one small paced batch of stream links; add --studio-id <id>
 # (with --depth -1 for the studio and its descendants) to scope it
+
+python3 ~/.stash/plugins/smash/smash.py --mode cleanup_missing
+# optional cleanup: deletes fileless scenes tagged Missing or Removed,
+# keeps local-file scenes, and records the affected list
 ```
 
 After the sync finishes, open **Scenes**: the newly imported metadata-only
@@ -728,6 +740,27 @@ local studios (additively - existing URLs are never changed) and keeps a
 `studio_hosts` map in the plugin settings for the UI. Studios without known
 URLs are left unjudged rather than flagged.
 
+### Missing or Removed
+
+StashDB has an editorial **`Missing or Removed`** scene tag meaning “the
+scene is no longer available from its original studio, or its original studio
+no longer exists.” It is not SMASH's `Missing` download tag - `Missing` just
+means the subscribed scene has no local file.
+
+SMASH handles `Missing or Removed` as unavailable by default:
+
+* **Skip on import** - StashDB scenes carrying the tag are not created or
+  updated. Turn off **Skip Missing or Removed scenes on import** in the
+  **Missing or Removed** panel to import them again.
+* **See what was skipped** - the panel lists the scenes skipped by the last
+  sync with title, studio, date and a direct **StashDB** link, plus a filter
+  box, so you can check the tag or fix a scene that was marked by mistake.
+* **Optional cleanup** - for scenes imported before this check existed, the
+  panel's **Clean up existing** button queues **Clean Up Missing or
+  Removed**. Fileless matches are deleted; scenes with local files are kept
+  (your downloads are untouched) and listed with their StashDB links. The
+  task makes no StashDB calls.
+
 ### "Worth it?" stats
 
 Before subscribing (or renewing), the **Prospects** panel and the
@@ -819,6 +852,7 @@ plugins/smash/
 | Fetch Performer Images | `performers` | Fill the photos missing from StashDB-linked performers (one paced lookup per performer, resumable; queued automatically after each sync) |
 | Fetch Studio Images | `studio_images` | Fill the covered studios' missing StashDB logos (the same backfill each sync runs) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
+| Clean Up Missing or Removed | `cleanup_missing` | Optional cleanup for already-imported scenes tagged `Missing or Removed`: deletes fileless matches, keeps local files, saves the affected list with StashDB links; no StashDB calls |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Check Stream Links | `links` | Manual paced batch validation of each scene's actual watch/member link (cached, no credentials or StashDB calls; 404/410 gets the `Dead link` tag), queued from the Broken or missing links panel |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |

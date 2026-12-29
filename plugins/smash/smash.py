@@ -52,6 +52,11 @@ links     Validate a small manual batch of each scene's actual watch link
           Only a clear 404/410 marks a link dead and adds the configurable
           "Dead link" tag; archive/metadata links are skipped, login walls
           stay unverified, and 429/503 hosts are cooled down.
+cleanup_missing
+          Optional cleanup for scenes already imported with StashDB's
+          "Missing or Removed" tag: delete fileless matches, keep scenes
+          with local files, and save the affected list with StashDB links.
+          No StashDB calls; the sync already skips these scenes on import.
 
 Logging follows the Stash plugin protocol: messages are written to stderr
 prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
@@ -151,6 +156,34 @@ ERA_TIERS = (
 # scene has several URLs, these are pushed to the end so the watch button
 # opens the actual studio page.
 METADATA_URL_HOSTS = ("theporndb.net", "data18.com", "iafd.com")
+
+# StashDB's editorial "this scene is gone" tag. StashDB defines it as "Scene
+# is no longer available from its original studio, or its original studio no
+# longer exists." The aliases are the tag's StashDB aliases; only the StashDB
+# side matches them (the local SMASH "Missing" tag is a different thing).
+MISSING_REMOVED_TAG_NAME = "Missing or Removed"
+MISSING_REMOVED_REPORT_SETTING = "missing_removed_report"
+MISSING_REMOVED_CLEANUP_REPORT_SETTING = "missing_removed_cleanup_report"
+MISSING_REMOVED_CLEANUP_TASK_NAME = "Clean Up Missing or Removed"
+STASHDB_MISSING_REMOVED_TAG_NAMES = frozenset(
+    {
+        "missing or removed",
+        "missing/removed",
+        "missing",
+        "removed",
+        "deleted",
+        "unavailable",
+        "nuked",
+        "purged",
+        "n/a",
+        "不可用",
+        "丢失",
+        "丢失或删除",
+        "已删除",
+        "已移除",
+    }
+)
+LOCAL_MISSING_REMOVED_TAG_NAMES = frozenset({"missing or removed", "missing/removed"})
 
 # Performer field mapping helpers (StashDB performer records -> Stash fields).
 # --------------------------------------------------------------------------
@@ -289,6 +322,21 @@ def parse_url_rewrites(raw: Any) -> List[Dict[str, Any]]:
         for entry in raw
         if isinstance(entry, dict) and str(entry.get("match") or "").strip()
     ]
+
+
+def scene_has_missing_removed_tag(scene: Dict[str, Any], local: bool = False) -> bool:
+    """Whether a scene carries StashDB's Missing or Removed tag.
+
+    ``local=True`` matches only the canonical local tag names so SMASH's own
+    ``Missing`` download tag can never be mistaken for the StashDB one.
+    """
+    names = LOCAL_MISSING_REMOVED_TAG_NAMES if local else STASHDB_MISSING_REMOVED_TAG_NAMES
+    for tag in scene.get("tags") or []:
+        if not isinstance(tag, dict):
+            continue
+        if str(tag.get("name") or "").strip().casefold() in names:
+            return True
+    return False
 
 
 def parse_blocked_tags(raw: Any) -> List[Dict[str, str]]:
@@ -1418,6 +1466,35 @@ query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!
 }
 """
 
+Q_SCENES_PAGE_MISSING_REMOVED = """
+query SM_ScenesPageMissingRemoved($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      title
+      date
+      urls
+      files {
+        id
+      }
+      tags {
+        id
+        name
+      }
+      stash_ids {
+        endpoint
+        stash_id
+      }
+      studio {
+        id
+        name
+      }
+    }
+  }
+}
+"""
+
 Q_SCENES_PAGE_COVERS = """
 query SM_ScenesPageCovers($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
   findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
@@ -2274,6 +2351,16 @@ class StashClient(GraphQLClient):
         data = self.gql(Q_SCENES_PAGE, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
         return data.get("findScenes") or {"count": 0, "scenes": []}
 
+    def scenes_page_missing_removed(
+        self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int
+    ) -> Dict[str, Any]:
+        """Scene page with StashDB links for the Missing or Removed cleanup."""
+        data = self.gql(
+            Q_SCENES_PAGE_MISSING_REMOVED,
+            {"scene_filter": scene_filter, "page": page, "per_page": per_page},
+        )
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
     def scenes_page_covers(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
         """Scene page with the fields the covers pass needs (stash_ids)."""
         data = self.gql(Q_SCENES_PAGE_COVERS, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
@@ -2910,6 +2997,7 @@ class SyncOptions:
     offsite_tag_name: str = "Off-site link"
     nolink_tag_name: str = "No link"
     dead_link_tag_name: str = "Dead link"
+    skip_missing_removed: bool = True
     blocked_tag_name: str = "Blocked"
     blocked_tags: List[Dict[str, str]] = field(default_factory=list)
     # Scenes flagged from the scene page ("Report broken link"): the UI puts
@@ -3032,6 +3120,11 @@ class SyncOptions:
         if dead_name is None:
             dead_name = settings.get("dead_link_tag_name", "Dead link")
         options.dead_link_tag_name = str(dead_name if dead_name is not None else "Dead link").strip()
+
+        # Built in: skip StashDB scenes whose editorial tag says the scene is
+        # gone (missing/removed). The tag name itself is StashDB's; settings
+        # only switch the behaviour off if someone wants those imports.
+        options.skip_missing_removed = cls._as_bool(settings.get("skip_missing_removed"), True)
 
         blocked_name = (
             cli.blocked_tag_name
@@ -3513,6 +3606,7 @@ class SyncEngine:
             "unchanged": 0,
             "skipped": 0,
             "blocked_scenes": 0,
+            "missing_removed_skipped": 0,
             "blocked_deleted": 0,
             "blocked_kept": 0,
             "blocked_untagged": 0,
@@ -3534,6 +3628,9 @@ class SyncEngine:
             "covers_no_image": 0,
         }
         self.target_reports: List[Dict[str, Any]] = []
+        # StashDB scenes skipped because they carry the Missing or Removed tag
+        # (keyed by StashDB scene id; collected across targets for the UI).
+        self.missing_removed_scenes: Dict[str, Dict[str, Any]] = {}
 
     # --------------------------------------------------------- resolution --
 
@@ -4203,6 +4300,31 @@ class SyncEngine:
             complete=complete,
         )
 
+    def _stashdb_scene_url(self, box_scene_id: str) -> str:
+        """Public StashDB (or configured stash-box) scene URL."""
+        clean = str(box_scene_id or "").strip()
+        if not clean:
+            return ""
+        base = _stashbox_base_url(self.endpoint).rstrip("/")
+        return f"{base}/scenes/{quote(clean, safe='')}" if base else ""
+
+    def _record_missing_removed_scene(
+        self, box_scene: Dict[str, Any], target: Dict[str, Any]
+    ) -> None:
+        box_id = str(box_scene.get("id") or "").strip()
+        if not box_id:
+            return
+        studio = box_scene.get("studio") or {}
+        if not isinstance(studio, dict):
+            studio = {}
+        self.missing_removed_scenes[box_id] = {
+            "id": box_id,
+            "title": str(box_scene.get("title") or ""),
+            "studio": str(studio.get("name") or ""),
+            "date": str(box_scene.get("date") or ""),
+            "stashdb_url": self._stashdb_scene_url(box_id),
+        }
+
     def run_target(self, target: Dict[str, Any]) -> Dict[str, Any]:
         report: Dict[str, Any] = {
             "box_id": target["box_id"],
@@ -4216,6 +4338,7 @@ class SyncEngine:
             "updated": 0,
             "unchanged": 0,
             "blocked": 0,
+            "missing_removed": 0,
             "errors": 0,
         }
 
@@ -4279,6 +4402,15 @@ class SyncEngine:
         for index, scene in enumerate(scenes, start=1):
             if excluded_box_ids and set(self._box_studio_chain_ids(scene.get("studio"))) & excluded_box_ids:
                 self.stats["skipped"] += 1
+                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+                continue
+            if self.options.skip_missing_removed and scene_has_missing_removed_tag(scene):
+                report["missing_removed"] += 1
+                self.stats["missing_removed_skipped"] += 1
+                self._record_missing_removed_scene(scene, target)
+                log_debug(
+                    f"Scene {scene['id']} skipped: StashDB Missing or Removed tag"
+                )
                 log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
                 continue
             if self.blocked_tag_names and any(
@@ -6039,6 +6171,29 @@ class SyncEngine:
                 if performers_job:
                     log_info(f"Queued '{PERFORMERS_TASK_NAME}' as job {performers_job}; it runs after this task")
 
+        if not self.options.dry_run:
+            scenes = sorted(
+                self.missing_removed_scenes.values(),
+                key=lambda row: (
+                    str(row.get("studio") or "").casefold(),
+                    str(row.get("title") or "").casefold(),
+                ),
+            )
+            try:
+                self.stash.save_plugin_setting(
+                    MISSING_REMOVED_REPORT_SETTING,
+                    json.dumps(
+                        {
+                            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "skip_enabled": bool(self.options.skip_missing_removed),
+                            "count": len(scenes),
+                            "scenes": scenes,
+                        }
+                    ),
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the Missing or Removed report: {exc}")
+
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
 
@@ -6205,6 +6360,123 @@ class SyncEngine:
         tags = self.reconcile_tags()
         log_progress(1.0)
         return {"tags": tags}
+
+    def run_cleanup_missing_removed(self) -> Dict[str, Any]:
+        """Clean up already-imported scenes carrying StashDB's Missing or Removed tag.
+
+        Fileless scenes are deleted; scenes with a local file are kept and
+        reported. No StashDB calls are made - this is the optional cleanup
+        step for scenes imported before the import skip existed. The report
+        keeps each affected scene's title/studio and StashDB link so the list
+        can be reviewed after the fact.
+        """
+        tag = None
+        for name in (MISSING_REMOVED_TAG_NAME, "Missing/Removed"):
+            tag = self.stash.find_tag_by_name(name)
+            if tag:
+                break
+        report: Dict[str, Any] = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "dry_run": self.options.dry_run,
+            "tag": MISSING_REMOVED_TAG_NAME,
+            "found": bool(tag),
+            "deleted": 0,
+            "kept": 0,
+            "errors": 0,
+            "scenes": [],
+        }
+        if not tag:
+            log_info(f'Tag "{MISSING_REMOVED_TAG_NAME}" was not found locally; nothing to clean up')
+            if not self.options.dry_run:
+                try:
+                    self.stash.save_plugin_setting(
+                        MISSING_REMOVED_CLEANUP_REPORT_SETTING, json.dumps(report)
+                    )
+                except ApiError as exc:
+                    log_warning(f"Could not store the Missing or Removed cleanup report: {exc}")
+            return report
+
+        tag_id = str(tag["id"])
+        scenes: List[Dict[str, Any]] = []
+        page = 1
+        while page <= 200:
+            block = self.stash.scenes_page_missing_removed(
+                {"tags": {"value": [tag_id], "modifier": "INCLUDES", "depth": 0}}, page, 500
+            )
+            rows = block.get("scenes") or []
+            if not rows:
+                break
+            scenes.extend(rows)
+            if page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+
+        doomed: List[str] = []
+        entries: List[Dict[str, Any]] = []
+        endpoint_key = str(self.endpoint or "").strip().lower()
+        for scene in scenes:
+            local_id = str(scene.get("id") or "").strip()
+            if not local_id:
+                continue
+            has_files = bool(scene.get("files"))
+            stash_id = ""
+            fallback_stash_id = ""
+            for ref in scene.get("stash_ids") or []:
+                if not isinstance(ref, dict):
+                    continue
+                ref_id = str(ref.get("stash_id") or "").strip()
+                if not ref_id:
+                    continue
+                if not fallback_stash_id:
+                    fallback_stash_id = ref_id
+                if str(ref.get("endpoint") or "").strip().lower() == endpoint_key:
+                    stash_id = ref_id
+                    break
+            stash_id = stash_id or fallback_stash_id
+            studio = scene.get("studio") or {}
+            if not isinstance(studio, dict):
+                studio = {}
+            entries.append(
+                {
+                    "local_id": local_id,
+                    "stash_id": stash_id,
+                    "title": str(scene.get("title") or ""),
+                    "studio": str(studio.get("name") or ""),
+                    "date": str(scene.get("date") or ""),
+                    "stashdb_url": self._stashdb_scene_url(stash_id),
+                    "status": "kept" if has_files else "deleted",
+                }
+            )
+            if has_files:
+                report["kept"] += 1
+            else:
+                doomed.append(local_id)
+
+        if self.options.dry_run:
+            report["deleted"] = len(doomed)
+        else:
+            for start in range(0, len(doomed), 100):
+                chunk = doomed[start : start + 100]
+                try:
+                    self.stash.bulk_destroy_scenes(chunk)
+                    report["deleted"] += len(chunk)
+                except ApiError as exc:
+                    report["errors"] += len(chunk)
+                    log_warning(f"Could not delete Missing or Removed scenes: {exc}")
+        report["scenes"] = entries
+        log_info(
+            f'Missing or Removed cleanup: {report["deleted"]} fileless scene(s) '
+            f'deleted, {report["kept"]} kept (local file)'
+            + (f', {report["errors"]} error(s)' if report["errors"] else "")
+        )
+        if not self.options.dry_run:
+            try:
+                self.stash.save_plugin_setting(
+                    MISSING_REMOVED_CLEANUP_REPORT_SETTING, json.dumps(report)
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the Missing or Removed cleanup report: {exc}")
+        return report
 
     def run_probe(self) -> Dict[str, Any]:
         """Answer one worth-it stats lookup for the SMASH page.
@@ -6857,7 +7129,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "rewrite", "export", "status", "submit", "probe", "links"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "rewrite", "export", "status", "submit", "probe", "links", "cleanup_missing"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -7016,6 +7288,18 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
             )
         return "\n".join(lines)
 
+    if mode == "cleanup_missing":
+        if not result.get("found"):
+            lines.append(f'{prefix}Missing or Removed cleanup: no local "{MISSING_REMOVED_TAG_NAME}" tag; nothing to clean up.')
+        else:
+            lines.append(
+                f"{prefix}Missing or Removed cleanup: {result.get('deleted', 0)} fileless scene(s) "
+                f"deleted, {result.get('kept', 0)} kept (local file)"
+                + (f", {result.get('errors', 0)} error(s)" if result.get("errors") else "")
+                + "."
+            )
+        return "\n".join(lines)
+
     if mode == "probe":
         entry = result.get("entry") or {}
         label = f"{result.get('box_id') or '?'} [{result.get('kind') or 'studio'}]"
@@ -7126,6 +7410,10 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
         if stats.get("blocked_scenes"):
             lines.append(
                 f"{prefix}Blocked tags: {stats['blocked_scenes']} scene(s) skipped at import."
+            )
+        if stats.get("missing_removed_skipped"):
+            lines.append(
+                f"{prefix}Missing or Removed: {stats['missing_removed_skipped']} scene(s) skipped at import."
             )
         blocked_parts = []
         if stats.get("blocked_deleted"):
@@ -7272,6 +7560,9 @@ def main(argv: Sequence[str]) -> int:
         elif mode == "links":
             result = engine.run_link_check()
             summary = format_summary(mode, options, engine, result)
+        elif mode == "cleanup_missing":
+            result = engine.run_cleanup_missing_removed()
+            summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
             summary = format_summary(mode, options, None, result)
@@ -7289,7 +7580,7 @@ def main(argv: Sequence[str]) -> int:
         # The probe's result goes to stashdb_stats (written by run_probe) and
         # the link check keeps its own report/cache - neither must overwrite
         # the sync report the page renders.
-        if mode not in ("probe", "links") and not options.dry_run:
+        if mode not in ("probe", "links", "cleanup_missing") and not options.dry_run:
             try:
                 stash.save_plugin_setting("last_sync_report", json.dumps(report))
             except ApiError as exc:

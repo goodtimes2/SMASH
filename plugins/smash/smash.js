@@ -98,6 +98,7 @@
   var TASK_EXPORT = "Export Coverage & Missing List";
   var TASK_PROBE = "Check Worth-It Stats";
   var TASK_LINKS = "Check Stream Links";
+  var TASK_CLEANUP_MISSING = "Clean Up Missing or Removed";
 
   var DEFAULT_TAG_NAME = "Subscribed";
   var DEFAULT_MISSING_TAG = "Missing";
@@ -417,6 +418,14 @@
       return DEFAULT_LINK_BATCH;
     }
     return Math.min(batch, 100);
+  }
+
+  function settingSkipMissingRemoved(settings) {
+    var value = settings && settings.skip_missing_removed;
+    if (value === false || String(value).toLowerCase() === "false") {
+      return false;
+    }
+    return true;
   }
 
   /* Quick-tag names: unlike the tag-name settings above, an explicitly
@@ -3784,7 +3793,10 @@
                       ". "
                     : "") +
                     (report.stats && report.stats.scenes_tagged
-                      ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + "."
+                      ? "Tagged " + report.stats.scenes_tagged + " scene(s), untagged " + report.stats.scenes_untagged + ". "
+                      : "") +
+                    (report.stats && report.stats.missing_removed_skipped
+                      ? "Skipped " + report.stats.missing_removed_skipped + " Missing or Removed scene(s)."
                       : "")
                 )
           )
@@ -11191,6 +11203,288 @@
     );
   }
 
+  /* A filterable list of StashDB scenes for the Missing or Removed panel:
+     skipped at sync, or deleted/kept by the optional local cleanup. */
+  function MissingRemovedSceneList(props) {
+    var scenes = props.scenes || [];
+    var queryState = useState("");
+    var query = queryState[0];
+    var setQuery = queryState[1];
+    var limitState = useState(100);
+    var limit = limitState[0];
+    var setLimit = limitState[1];
+    var needle = query.trim().toLowerCase();
+    var filtered = needle
+      ? scenes.filter(function (scene) {
+          return [scene.title, scene.studio, scene.date, scene.id, scene.stash_id, scene.local_id]
+            .map(function (value) {
+              return String(value || "").toLowerCase();
+            })
+            .some(function (value) {
+              return value.indexOf(needle) !== -1;
+            });
+        })
+      : scenes;
+    var shown = limit ? filtered.slice(0, limit) : filtered;
+    return h(
+      "div",
+      { className: "sm-missing-removed-list" },
+      h(
+        "div",
+        { className: "sm-row sm-missing-removed-toolbar" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-small",
+          style: { maxWidth: "18rem" },
+          placeholder: "Filter skipped scenes\u2026",
+          value: query,
+          onChange: function (event) {
+            setQuery(event.target.value);
+            setLimit(100);
+          },
+        }),
+        h(
+          "span",
+          { className: "sm-small sm-muted" },
+          formatCount(filtered.length) +
+            " of " +
+            formatCount(scenes.length) +
+            " scene" +
+            (scenes.length === 1 ? "" : "s")
+        )
+      ),
+      shown.map(function (scene, index) {
+        var url = String(scene.stashdb_url || "");
+        var title = scene.title || scene.stash_id || scene.id || "Untitled scene";
+        return h(
+          "div",
+          {
+            key: "missing-removed-" + (scene.id || scene.local_id || index),
+            className: "sm-linkcheck-scene",
+          },
+          url
+            ? h(
+                "a",
+                {
+                  className: "t sm-linkcheck-title-link",
+                  href: url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene on StashDB",
+                },
+                title
+              )
+            : h("span", { className: "t" }, title),
+          scene.studio ? h("span", { className: "sm-host-chip" }, scene.studio) : null,
+          scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
+          scene.status
+            ? h(
+                "span",
+                {
+                  className:
+                    "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
+                },
+                scene.status === "deleted" ? "deleted" : "kept (local file)"
+              )
+            : null,
+          scene.local_id
+            ? h(
+                "a",
+                {
+                  className: "sm-linkcheck-open",
+                  href: window.location.origin + "/scenes/" + String(scene.local_id),
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene in Stash",
+                },
+                "Scene \u2197"
+              )
+            : null,
+          url
+            ? h(
+                "a",
+                {
+                  className: "sm-linkcheck-open",
+                  href: url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this scene on StashDB",
+                },
+                "StashDB \u2197"
+              )
+            : null
+        );
+      }),
+      filtered.length > shown.length
+        ? h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              className: "sm-small",
+              onClick: function () {
+                setLimit(limit ? limit + 200 : filtered.length);
+              },
+            },
+            "Show more (" + formatCount(filtered.length - shown.length) + " remaining)"
+          )
+        : null
+    );
+  }
+
+  /* Missing or Removed: StashDB's editorial tag for scenes whose studio no
+     longer carries them. Built-in skip-on-import keeps them out of the
+     library; the panel shows which StashDB scenes were skipped (with links to
+     inspect/fix them) and offers the optional cleanup for scenes imported
+     before this check existed. */
+  function MissingRemovedPanel(props) {
+    var settings = props.settings;
+    var onOptionChange = props.onOptionChange;
+    var onRunCleanup = props.onRunCleanup;
+    var onReload = props.onReload;
+    var skip = settingSkipMissingRemoved(settings);
+    var skippedReport = parseJsonMap(settings.missing_removed_report);
+    var cleanupReport = parseJsonMap(settings.missing_removed_cleanup_report);
+    var skippedScenes = parseJsonList(skippedReport.scenes);
+    var cleanupScenes = parseJsonList(cleanupReport.scenes);
+    var skippedCount =
+      skippedReport.count != null ? toInt(skippedReport.count, skippedScenes.length) : skippedScenes.length;
+    var cleanupDeleted = toInt(cleanupReport.deleted, 0);
+    var cleanupKept = toInt(cleanupReport.kept, 0);
+    return h(
+      Panel,
+      {
+        title: "Missing or Removed",
+        badge: skippedCount
+          ? formatCount(skippedCount) + " skipped"
+          : cleanupDeleted
+          ? formatCount(cleanupDeleted) + " cleaned"
+          : null,
+      },
+      h(
+        "div",
+        { className: "sm-subtitle sm-small" },
+        "StashDB tags scenes that are no longer available from their original studio (or whose studio no longer exists) as \u201cMissing or Removed\u201d. " +
+          "SMASH skips those scenes on import by default; this panel records what was skipped so you can open them on StashDB, check for mistakes, or fix their tags there."
+      ),
+      h(
+        "div",
+        { className: "sm-row sm-missing-removed-controls" },
+        h(
+          "div",
+          { className: "form-check" },
+          h(Form.Check, {
+            type: "switch",
+            id: "sm-skip-missing-removed",
+            label: "Skip Missing or Removed scenes on import",
+            checked: skip,
+            onChange: function (event) {
+              onOptionChange({ skip_missing_removed: event.target.checked });
+            },
+          })
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            title:
+              "Delete fileless scenes already imported with the Missing or Removed tag; scenes with local files are kept and listed. The affected list is saved with StashDB links.",
+            onClick: function () {
+              if (
+                !window.confirm(
+                  "Clean up already-imported Missing or Removed scenes?\n\nFileless scenes carrying the tag will be deleted. Scenes with local files are kept and listed with their StashDB links."
+                )
+              ) {
+                return;
+              }
+              if (onRunCleanup) {
+                onRunCleanup();
+              }
+            },
+          },
+          "Clean up existing"
+        ),
+        onReload
+          ? h(
+              Button,
+              {
+                variant: "link",
+                size: "sm",
+                className: "sm-small",
+                title: "Re-read the report after a sync or cleanup task finishes",
+                onClick: onReload,
+              },
+              "Reload data"
+            )
+          : null
+      ),
+      skippedReport.finished_at
+        ? h(
+            "div",
+            { className: "sm-missing-removed-report" },
+            h(
+              "div",
+              { className: "sm-small" },
+              h(
+                "strong",
+                null,
+                "Last sync skipped " + formatCount(skippedCount) + " scene" + (skippedCount === 1 ? "" : "s")
+              ),
+              skippedReport.finished_at ? h("span", { className: "sm-muted" }, " \u00b7 " + skippedReport.finished_at) : null,
+              skippedReport.skip_enabled === false
+                ? h("span", { className: "sm-status-bad" }, " \u00b7 skip is currently off")
+                : null
+            ),
+            skippedScenes.length
+              ? h(MissingRemovedSceneList, { scenes: skippedScenes })
+              : h(
+                  "div",
+                  { className: "sm-small sm-muted" },
+                  "No scenes were skipped for this reason in the last sync."
+                )
+          )
+        : skip
+        ? h(
+            "div",
+            { className: "sm-small sm-muted" },
+            "No Missing or Removed report yet - run a sync to populate it."
+          )
+        : null,
+      cleanupReport.finished_at
+        ? h(
+            "div",
+            { className: "sm-missing-removed-report" },
+            h(
+              "div",
+              { className: "sm-small" },
+              h("strong", null, "Last cleanup"),
+              h(
+                "span",
+                { className: "sm-muted" },
+                " \u00b7 " +
+                  formatCount(cleanupDeleted) +
+                  " fileless deleted \u00b7 " +
+                  formatCount(cleanupKept) +
+                  " kept (local file) \u00b7 " +
+                  String(cleanupReport.finished_at || "")
+              )
+            ),
+            cleanupReport.found === false
+              ? h(
+                  "div",
+                  { className: "sm-small sm-muted" },
+                  "No local \u201cMissing or Removed\u201d tag was found - nothing to clean up."
+                )
+              : cleanupScenes.length
+              ? h(MissingRemovedSceneList, { scenes: cleanupScenes })
+              : h("div", { className: "sm-small sm-muted" }, "No scenes needed cleanup.")
+          )
+        : null
+    );
+  }
+
   /* The link check section: its own panel with a totals line, mirroring the
      coverage report. */
   function LinkCheckPanel(props) {
@@ -12969,6 +13263,20 @@
             settings: settings,
             state: pluginState,
             studioMap: parseStudioMap(settings.studio_map),
+          },
+        })
+      );
+
+      content.push(
+        h(MissingRemovedPanel, {
+          key: "missing-removed",
+          settings: settings,
+          onOptionChange: onOptionChange,
+          onRunCleanup: function () {
+            queueTask(TASK_CLEANUP_MISSING, {});
+          },
+          onReload: function () {
+            setReloadFlag(reloadFlag + 1);
           },
         })
       );
