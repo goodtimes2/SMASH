@@ -233,6 +233,11 @@
     "query SM_TagSceneCount($tagId: ID!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES_ALL, depth: 0 } }, filter: { page: 1, per_page: 1 }) { count } }"
   );
 
+  /* Local scenes tagged Missing or Removed, for the cleanup preview. */
+  var MISSING_REMOVED_SCENES_DOC = gql(
+    "query SM_MissingRemovedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date files { id } stash_ids { endpoint stash_id } studio { id name } } } }"
+  );
+
   /* Fresh scene details (performers + their cross-site ids, release date) for
      the known-missing-links studio outreach export and the StashDB pending
      rows (which link each performer to their Stash page). */
@@ -11207,6 +11212,7 @@
      skipped at sync, or deleted/kept by the optional local cleanup. */
   function MissingRemovedSceneList(props) {
     var scenes = props.scenes || [];
+    var isPreview = !!props.preview;
     var queryState = useState("");
     var query = queryState[0];
     var setQuery = queryState[1];
@@ -11284,7 +11290,13 @@
                   className:
                     "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
                 },
-                scene.status === "deleted" ? "deleted" : "kept (local file)"
+                scene.status === "deleted"
+                  ? isPreview
+                    ? "would be deleted"
+                    : "deleted"
+                  : isPreview
+                  ? "kept (local file)"
+                  : "kept (local file)"
               )
             : null,
           scene.local_id
@@ -11339,9 +11351,17 @@
      before this check existed. */
   function MissingRemovedPanel(props) {
     var settings = props.settings;
+    var boxInfo = props.boxInfo || null;
     var onOptionChange = props.onOptionChange;
     var onRunCleanup = props.onRunCleanup;
     var onReload = props.onReload;
+    var Toast = api.hooks.useToast();
+    var previewState = useState(null);
+    var preview = previewState[0];
+    var setPreview = previewState[1];
+    var previewBusyState = useState(false);
+    var previewBusy = previewBusyState[0];
+    var setPreviewBusy = previewBusyState[1];
     var skip = settingSkipMissingRemoved(settings);
     var skippedReport = parseJsonMap(settings.missing_removed_report);
     var cleanupReport = parseJsonMap(settings.missing_removed_cleanup_report);
@@ -11351,6 +11371,99 @@
       skippedReport.count != null ? toInt(skippedReport.count, skippedScenes.length) : skippedScenes.length;
     var cleanupDeleted = toInt(cleanupReport.deleted, 0);
     var cleanupKept = toInt(cleanupReport.kept, 0);
+
+    function loadPreview() {
+      if (previewBusy) {
+        return;
+      }
+      setPreviewBusy(true);
+      var endpoint = boxInfo && boxInfo.endpoint ? boxInfo.endpoint : "";
+      getClient()
+        .query({
+          query: FIND_TAG_DOC,
+          variables: { name: "Missing or Removed" },
+          fetchPolicy: "network-only",
+        })
+        .then(function (result) {
+          var tags = result && result.data && result.data.findTags ? result.data.findTags.tags : [];
+          if (!tags.length) {
+            setPreview({ found: false, deleted: 0, kept: 0, scenes: [] });
+            return null;
+          }
+          var tagId = String(tags[0].id);
+          var rows = [];
+          function fetchPage(page) {
+            return getClient()
+              .query({
+                query: MISSING_REMOVED_SCENES_DOC,
+                variables: { tagId: tagId, page: page },
+                fetchPolicy: "network-only",
+              })
+              .then(function (res) {
+                var block = (res && res.data && res.data.findScenes) || {};
+                var scenes = block.scenes || [];
+                rows = rows.concat(scenes);
+                if (scenes.length && page * 500 < (block.count || 0)) {
+                  return fetchPage(page + 1);
+                }
+                return rows;
+              });
+          }
+          return fetchPage(1).then(function (all) {
+            var base = stashBoxBaseUrl(endpoint);
+            var entries = (all || []).map(function (scene) {
+              var stashId = stashDbRefFor(scene, endpoint) || "";
+              if (!stashId && Array.isArray(scene.stash_ids)) {
+                for (var i = 0; i < scene.stash_ids.length; i++) {
+                  if (scene.stash_ids[i] && scene.stash_ids[i].stash_id) {
+                    stashId = String(scene.stash_ids[i].stash_id);
+                    break;
+                  }
+                }
+              }
+              var hasFiles = !!(scene.files && scene.files.length);
+              return {
+                local_id: String(scene.id),
+                stash_id: stashId,
+                title: scene.title || "",
+                studio: (scene.studio && scene.studio.name) || "",
+                date: scene.date || "",
+                stashdb_url:
+                  base && stashId ? base + "/scenes/" + encodeURIComponent(stashId) : "",
+                status: hasFiles ? "kept" : "deleted",
+              };
+            });
+            entries.sort(function (a, b) {
+              var studioA = String(a.studio || "").toLowerCase();
+              var studioB = String(b.studio || "").toLowerCase();
+              if (studioA !== studioB) {
+                return studioA < studioB ? -1 : 1;
+              }
+              return String(a.title || "").toLowerCase() < String(b.title || "").toLowerCase() ? -1 : 1;
+            });
+            setPreview({
+              found: true,
+              deleted: entries.filter(function (entry) {
+                return entry.status === "deleted";
+              }).length,
+              kept: entries.filter(function (entry) {
+                return entry.status === "kept";
+              }).length,
+              scenes: entries,
+            });
+          });
+        })
+        .then(
+          function () {
+            setPreviewBusy(false);
+          },
+          function (err) {
+            setPreviewBusy(false);
+            Toast.error("Could not build the cleanup preview: " + (err && err.message ? err.message : err));
+          }
+        );
+    }
+
     return h(
       Panel,
       {
@@ -11389,6 +11502,19 @@
             variant: "secondary",
             size: "sm",
             className: "sm-small",
+            disabled: previewBusy,
+            title:
+              "Preview the local Missing or Removed scenes first: fileless scenes that would be deleted and local-file scenes that would be kept, with StashDB links.",
+            onClick: loadPreview,
+          },
+          previewBusy ? "Checking\u2026" : "Preview cleanup"
+        ),
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
             title:
               "Delete fileless scenes already imported with the Missing or Removed tag; scenes with local files are kept and listed. The affected list is saved with StashDB links.",
             onClick: function () {
@@ -11399,6 +11525,7 @@
               ) {
                 return;
               }
+              setPreview(null);
               if (onRunCleanup) {
                 onRunCleanup();
               }
@@ -11420,6 +11547,32 @@
             )
           : null
       ),
+      preview
+        ? h(
+            "div",
+            { className: "sm-missing-removed-report" },
+            h(
+              "div",
+              { className: "sm-small" },
+              h(
+                "strong",
+                null,
+                preview.found
+                  ? "Cleanup preview: " +
+                      formatCount(preview.deleted) +
+                      " fileless scene" +
+                      (preview.deleted === 1 ? "" : "s") +
+                      " would be deleted \u00b7 " +
+                      formatCount(preview.kept) +
+                      " kept (local file)"
+                  : "Cleanup preview: no local \u201cMissing or Removed\u201d tag found"
+              )
+            ),
+            preview.scenes && preview.scenes.length
+              ? h(MissingRemovedSceneList, { scenes: preview.scenes, preview: true })
+              : null
+          )
+        : null,
       skippedReport.finished_at
         ? h(
             "div",
@@ -13271,6 +13424,7 @@
         h(MissingRemovedPanel, {
           key: "missing-removed",
           settings: settings,
+          boxInfo: boxInfo,
           onOptionChange: onOptionChange,
           onRunCleanup: function () {
             queueTask(TASK_CLEANUP_MISSING, {});

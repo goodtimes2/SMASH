@@ -755,9 +755,11 @@ SMASH handles `Missing or Removed` as unavailable by default:
 * **See what was skipped** - the panel lists the scenes skipped by the last
   sync with title, studio, date and a direct **StashDB** link, plus a filter
   box, so you can check the tag or fix a scene that was marked by mistake.
-* **Optional cleanup** - for scenes imported before this check existed, the
-  panel's **Clean up existing** button queues **Clean Up Missing or
-  Removed**. Fileless matches are deleted; scenes with local files are kept
+* **Optional cleanup** - for scenes imported before this check existed, use
+  **Preview cleanup** to load a filterable list of local matches with their
+  StashDB links and see which are fileless (would be deleted) versus kept
+  (local file). **Clean up existing** then queues **Clean Up Missing or
+  Removed**: fileless matches are deleted; scenes with local files are kept
   (your downloads are untouched) and listed with their StashDB links. The
   task makes no StashDB calls.
 
