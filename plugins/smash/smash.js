@@ -97,12 +97,15 @@
   var TASK_REWRITE = "Repair Stream URLs";
   var TASK_EXPORT = "Export Coverage & Missing List";
   var TASK_PROBE = "Check Worth-It Stats";
+  var TASK_LINKS = "Check Stream Links";
 
   var DEFAULT_TAG_NAME = "Subscribed";
   var DEFAULT_MISSING_TAG = "Missing";
   var DEFAULT_LOCKED_TAG = "Locked";
   var DEFAULT_OFFSITE_TAG = "Off-site link";
   var DEFAULT_NOLINK_TAG = "No link";
+  var DEFAULT_DEAD_TAG = "Dead link";
+  var DEFAULT_LINK_BATCH = 20;
   var DEFAULT_BLOCKED_TAG = "Blocked";
   /* The "1_" prefixes sort these to the top of Stash's tag picker (the
      picker queries tags by name, ascending). Rename them in the plugin
@@ -190,6 +193,18 @@
 
   var FILELESS_SCENES_BY_STUDIOS_DOC = gql(
     "query SM_FilelessScenesByStudios($ids: [ID!]!, $page: Int!) { findScenes(scene_filter: { studios: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: EQUALS } }, filter: { page: $page, per_page: 100 }) { count scenes { id } } }"
+  );
+
+  var COUNT_LOCAL_SCENES_BY_STUDIOS_DOC = gql(
+    "query SM_CountLocalScenesByStudios($ids: [ID!]!) { findScenes(scene_filter: { studios: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: GREATER_THAN } }, filter: { per_page: 1 }) { count } }"
+  );
+
+  var LOCAL_SCENES_BY_STUDIOS_DOC = gql(
+    "query SM_LocalScenesByStudios($ids: [ID!]!, $page: Int!) { findScenes(scene_filter: { studios: { value: $ids, modifier: INCLUDES }, file_count: { value: 0, modifier: GREATER_THAN } }, filter: { page: $page, per_page: 100 }) { count scenes { id } } }"
+  );
+
+  var STUDIO_DESTROY_DOC = gql(
+    "mutation SM_StudioDestroy($id: ID!) { studioDestroy(input: { id: $id }) }"
   );
 
   var COUNT_BLOCKED_FILELESS_DOC = gql(
@@ -384,6 +399,24 @@
 
   function settingsBlockedTagName(settings) {
     return settingsNamedTag(settings, "blocked_tag_name", DEFAULT_BLOCKED_TAG);
+  }
+
+  /* The dead-link tag follows the quick-tag convention: an explicitly
+     cleared value disables it, an unset one keeps the default. */
+  function settingsDeadLinkTagName(settings) {
+    var name = settings && settings.dead_link_tag_name;
+    if (typeof name === "string") {
+      return name.trim();
+    }
+    return DEFAULT_DEAD_TAG;
+  }
+
+  function settingsLinkCheckBatch(settings) {
+    var batch = toInt(settings && settings.link_check_batch, DEFAULT_LINK_BATCH);
+    if (batch < 1) {
+      return DEFAULT_LINK_BATCH;
+    }
+    return Math.min(batch, 100);
   }
 
   /* Quick-tag names: unlike the tag-name settings above, an explicitly
@@ -1812,7 +1845,7 @@
 
   /* ------------------------------------------------ subscribed tag lookup -- */
 
-  function useTagByName(name) {
+  function useTagByName(name, refreshKey) {
     var tagState = useState(null);
     var tag = tagState[0];
     var setTag = tagState[1];
@@ -1839,7 +1872,7 @@
       return function () {
         cancelled = true;
       };
-    }, [name]);
+    }, [name, refreshKey]);
     return tag;
   }
 
@@ -3136,6 +3169,7 @@
       { key: "locked_tag_name", label: "Locked tag" },
       { key: "offsite_tag_name", label: "Off-site link tag" },
       { key: "nolink_tag_name", label: "No link tag" },
+      { key: "dead_link_tag_name", label: "Dead link tag" },
       { key: "blocked_tag_name", label: "Blocked tag" },
     ].forEach(function (field) {
       if (String(settings[field.key] || "").trim()) {
@@ -3463,6 +3497,24 @@
         h(
           "label",
           { className: "sm-small sm-muted" },
+          "Dead link tag",
+          h(Form.Control, {
+            type: "text",
+            className: "sm-small",
+            style: { maxWidth: "11rem" },
+            value:
+              settings.dead_link_tag_name != null
+                ? settings.dead_link_tag_name
+                : DEFAULT_DEAD_TAG,
+            placeholder: DEFAULT_DEAD_TAG,
+            onChange: function (event) {
+              onOptionChange({ dead_link_tag_name: event.target.value });
+            },
+          })
+        ),
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
           "Blocked tag",
           h(Form.Control, {
             type: "text",
@@ -3487,6 +3539,22 @@
             value: settings.max_scenes_per_studio != null ? settings.max_scenes_per_studio : DEFAULT_MAX_SCENES,
             onChange: function (event) {
               onOptionChange({ max_scenes_per_studio: toInt(event.target.value, DEFAULT_MAX_SCENES) });
+            },
+          })
+        ),
+        h(
+          "label",
+          { className: "sm-small sm-muted" },
+          "Links per manual check",
+          h(Form.Control, {
+            type: "number",
+            min: 1,
+            max: 100,
+            className: "sm-small",
+            style: { maxWidth: "8rem" },
+            value: settings.link_check_batch != null ? settings.link_check_batch : DEFAULT_LINK_BATCH,
+            onChange: function (event) {
+              onOptionChange({ link_check_batch: toInt(event.target.value, DEFAULT_LINK_BATCH) });
             },
           })
         ),
@@ -5370,6 +5438,334 @@
         });
     }
 
+    /* Purge studio: remove a linked studio's local content and detach it
+       from this SMASH account so the next sync cannot bring it back.
+       Fileless/stream-only scenes go first; scenes with local files are kept
+       unless the confirmation's explicit "delete local files" box is ticked. */
+    var purgeState = useState(null);
+    var purgeDraft = purgeState[0];
+    var setPurgeDraft = purgeState[1];
+
+    function purgeBoxIdsForEntry(entry) {
+      var ids = [];
+      if (entry && entry.box_id) {
+        ids.push(String(entry.box_id));
+      }
+      if (entry && entry.kind === "parent" && Array.isArray(entry.children)) {
+        entry.children.forEach(function (child) {
+          if (child && child.box_id && ids.indexOf(String(child.box_id)) === -1) {
+            ids.push(String(child.box_id));
+          }
+        });
+      }
+      return ids;
+    }
+
+    function openPurge(target) {
+      if (!target) {
+        return;
+      }
+      var boxIds =
+        target.kind === "child" && target.child ? [String(target.child.box_id)] : purgeBoxIdsForEntry(target.entry);
+      setPurgeDraft({
+        target: target,
+        name: target.name || "this studio",
+        boxIds: boxIds,
+        busy: true,
+        counting: true,
+        localIds: [],
+        fileless: 0,
+        local: 0,
+        includeLocal: false,
+      });
+      if (!boxInfo || !boxInfo.endpoint || !boxIds.length) {
+        setPurgeDraft(function (prev) {
+          return prev ? Object.assign({}, prev, { busy: false, counting: false }) : prev;
+        });
+        return;
+      }
+      fetchLocalStudioIds(boxInfo.endpoint, boxIds)
+        .then(function (map) {
+          var ids = [];
+          Object.keys(map).forEach(function (key) {
+            var id = map[key];
+            if (id && ids.indexOf(id) === -1) {
+              ids.push(id);
+            }
+          });
+          if (!ids.length) {
+            setPurgeDraft(function (prev) {
+              return prev ? Object.assign({}, prev, { busy: false, counting: false, localIds: [] }) : prev;
+            });
+            return null;
+          }
+          function countOf(result) {
+            return result && result.data && result.data.findScenes ? result.data.findScenes.count || 0 : 0;
+          }
+          return Promise.all([
+            getClient().query({
+              query: COUNT_FILELESS_BY_STUDIOS_DOC,
+              variables: { ids: ids },
+              fetchPolicy: "network-only",
+            }),
+            getClient().query({
+              query: COUNT_LOCAL_SCENES_BY_STUDIOS_DOC,
+              variables: { ids: ids },
+              fetchPolicy: "network-only",
+            }),
+          ]).then(function (results) {
+            setPurgeDraft(function (prev) {
+              return prev
+                ? Object.assign({}, prev, {
+                    busy: false,
+                    counting: false,
+                    localIds: ids,
+                    fileless: countOf(results[0]),
+                    local: countOf(results[1]),
+                  })
+                : prev;
+            });
+          });
+        })
+        .catch(function (err) {
+          setPurgeDraft(null);
+          Toast.error("Could not look up the studio's local scenes: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function deleteStudioScenesByQuery(query, ids, includeFiles) {
+      var deleted = 0;
+      function nextBatch() {
+        return getClient()
+          .query({
+            query: query,
+            variables: { ids: ids, page: 1 },
+            fetchPolicy: "network-only",
+          })
+          .then(function (result) {
+            var scenes = result && result.data && result.data.findScenes ? result.data.findScenes.scenes : [];
+            if (!scenes || !scenes.length) {
+              return null;
+            }
+            var sceneIds = scenes.map(function (scene) {
+              return String(scene.id);
+            });
+            return getClient()
+              .mutate({
+                mutation: SCENES_DESTROY_DOC,
+                variables: {
+                  input: {
+                    ids: sceneIds,
+                    delete_file: !!includeFiles,
+                    delete_generated: !!includeFiles,
+                  },
+                },
+              })
+              .then(function () {
+                deleted += sceneIds.length;
+                return nextBatch();
+              });
+          });
+      }
+      return nextBatch().then(function () {
+        return deleted;
+      });
+    }
+
+    function confirmPurge() {
+      var draft = purgeDraft;
+      if (!draft || draft.busy) {
+        return;
+      }
+      var target = draft.target;
+      var ids = draft.localIds || [];
+      var includeLocal = !!draft.includeLocal;
+      var deletedFileless = 0;
+      var deletedLocal = 0;
+      var keptLocal = 0;
+      setPurgeDraft(Object.assign({}, draft, { busy: true }));
+      var chain = Promise.resolve();
+      if (draft.fileless) {
+        chain = chain.then(function () {
+          return deleteStudioScenesByQuery(FILELESS_SCENES_BY_STUDIOS_DOC, ids, false).then(function (count) {
+            deletedFileless = count;
+          });
+        });
+      }
+      if (includeLocal && draft.local) {
+        chain = chain.then(function () {
+          return deleteStudioScenesByQuery(LOCAL_SCENES_BY_STUDIOS_DOC, ids, true).then(function (count) {
+            deletedLocal = count;
+          });
+        });
+      } else {
+        keptLocal = draft.local || 0;
+      }
+      chain = chain
+        .then(function () {
+          var removeStudios = includeLocal || !draft.local || deletedLocal >= draft.local;
+          if (!ids.length || !removeStudios) {
+            return null;
+          }
+          return Promise.all(
+            ids.map(function (id) {
+              return getClient()
+                .mutate({ mutation: STUDIO_DESTROY_DOC, variables: { id: id } })
+                .catch(function () {
+                  return null;
+                });
+            })
+          );
+        })
+        .then(function () {
+          if (target.kind === "child" && target.child && target.entry) {
+            toggleChild(target.entry, target.child, false);
+          } else {
+            onRemoveEntry(account.id, target.entry.box_id);
+          }
+          setPurgeDraft(null);
+          var bits = [];
+          if (deletedFileless) {
+            bits.push(deletedFileless + " fileless scene(s)");
+          }
+          if (deletedLocal) {
+            bits.push(deletedLocal + " local scene(s) with files deleted");
+          }
+          if (keptLocal) {
+            bits.push(keptLocal + " local-file scene(s) kept");
+          }
+          Toast.success(
+            '"' +
+              (target.name || "Studio") +
+              '" purged and removed from SMASH' +
+              (bits.length ? " - " + bits.join(", ") : "") +
+              "."
+          );
+        })
+        .catch(function (err) {
+          setPurgeDraft(function (prev) {
+            return prev ? Object.assign({}, prev, { busy: false }) : prev;
+          });
+          Toast.error("Could not purge the studio: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function purgeTargetMatchesEntry(entry) {
+      var target = purgeDraft && purgeDraft.target;
+      return !!(
+        target &&
+        target.kind === "entry" &&
+        target.entry &&
+        String(target.entry.box_id) === String(entry.box_id)
+      );
+    }
+
+    function purgeTargetMatchesChild(entry, child) {
+      var target = purgeDraft && purgeDraft.target;
+      return !!(
+        target &&
+        target.kind === "child" &&
+        target.entry &&
+        String(target.entry.box_id) === String(entry.box_id) &&
+        target.child &&
+        String(target.child.box_id) === String(child.box_id)
+      );
+    }
+
+    function purgeBox() {
+      var draft = purgeDraft;
+      if (!draft || !draft.target) {
+        return null;
+      }
+      var target = draft.target;
+      var busy = draft.busy;
+      var actionLabel;
+      if (!draft.localIds.length) {
+        actionLabel = "Remove from SMASH";
+      } else if (draft.includeLocal) {
+        actionLabel = "Purge " + (draft.fileless + draft.local) + " scene(s) + files";
+      } else if (draft.fileless) {
+        actionLabel = "Purge " + draft.fileless + " fileless scene(s)";
+      } else if (draft.local) {
+        actionLabel = "Purge studio (keep local files)";
+      } else {
+        actionLabel = "Delete studio & remove from SMASH";
+      }
+      return h(
+        "div",
+        { className: "sm-repair-box sm-purge-box" },
+        h("div", { className: "sm-repair-title" }, "Purge " + draft.name + "?"),
+        draft.counting
+          ? h(
+              "div",
+              { className: "sm-repair-old" },
+              h(Spinner, { animation: "border", size: "sm" }),
+              " Looking up the local studio and its scenes\u2026"
+            )
+          : h(
+              "div",
+              { className: "sm-repair-old" },
+              draft.localIds.length
+                ? "Found " +
+                  draft.fileless +
+                  " fileless (stream-only) scene(s) and " +
+                  draft.local +
+                  " scene(s) with local files. Fileless scenes are deleted and the entry is removed from this SMASH account so the next sync will not re-import it. Local-file scenes (and the studio record, if any remain) are kept unless you tick the box below."
+                : "No local Stash studio record was found for this entry - confirming removes it from this SMASH account only."
+            ),
+        !draft.counting && draft.localIds.length && draft.local > 0
+          ? h(
+              "label",
+              {
+                className: "sm-repair-keep",
+                title: "Also delete the scenes that have local files, including the files on disk - permanent",
+              },
+              h("input", {
+                type: "checkbox",
+                checked: !!draft.includeLocal,
+                disabled: busy,
+                onChange: function (event) {
+                  setPurgeDraft(function (prev) {
+                    return prev ? Object.assign({}, prev, { includeLocal: event.target.checked }) : prev;
+                  });
+                },
+              }),
+              " Delete local files too (" + draft.local + " scene" + (draft.local === 1 ? "" : "s") + ") - permanent"
+            )
+          : null,
+        h(
+          "div",
+          { className: "sm-repair-input-row" },
+          h(
+            Button,
+            {
+              variant: "danger",
+              size: "sm",
+              disabled: busy || draft.counting,
+              title:
+                "Delete the studio's fileless scenes and remove it from this SMASH account. Local files are only deleted when the box is ticked.",
+              onClick: function () {
+                confirmPurge();
+              },
+            },
+            busy ? "Purging\u2026" : actionLabel
+          ),
+          h(
+            Button,
+            {
+              variant: "secondary",
+              size: "sm",
+              disabled: busy,
+              onClick: function () {
+                setPurgeDraft(null);
+              },
+            },
+            "Cancel"
+          )
+        )
+      );
+    }
+
     /* Sub-studio lists start shown; hiding one is remembered in the browser
        (localStorage) so it stays hidden across visits. The filter is kept
        while the page is open (per network entry). */
@@ -5707,6 +6103,18 @@
                 },
               },
               linkOpen ? "\u25be link" : overrideUrl ? "\u25b8 link \u00b7 custom" : "\u25b8 link"
+            ),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "sm-child-link sm-child-purge",
+                title: "Purge this sub-studio's local content and remove it from this account",
+                onClick: function () {
+                  openPurge({ kind: "child", entry: entry, child: child, boxId: child.box_id, name: child.name });
+                },
+              },
+              "Purge"
             )
           ),
           linkOpen
@@ -5731,7 +6139,8 @@
                     : "empty = no link from the account (no template set)"
                 )
               )
-            : null
+            : null,
+          purgeTargetMatchesChild(entry, child) ? purgeBox() : null
         );
       });
 
@@ -5926,6 +6335,19 @@
           ),
           h(
             Button,
+            {
+              variant: "link",
+              size: "sm",
+              className: "sm-small text-danger p-0",
+              title: "Purge this studio's local content and remove it from this account",
+              onClick: function () {
+                openPurge({ kind: "entry", entry: entry, boxId: entry.box_id, name: entry.name });
+              },
+            },
+            "Purge"
+          ),
+          h(
+            Button,
             confirmRemove[String(entry.box_id)]
               ? {
                   variant: "danger",
@@ -5962,6 +6384,7 @@
               )
             : null
         ),
+        purgeTargetMatchesEntry(entry) ? purgeBox() : null,
         notesOpen[String(entry.box_id)]
           ? h(EntryNotes, {
               entry: entry,
@@ -6892,10 +7315,202 @@
     var Toast = api.hooks.useToast();
     var history = Router.useHistory();
 
+    /* The manual link check: no automatic crawl. A button queues the task
+       for one studio or the next batch; the page polls the plugin settings
+       for the result (the task runs server-side because Stash's CSP blocks
+       the browser from reaching the studios). */
+    var linkReportState = useState(null);
+    var linkReportOverride = linkReportState[0];
+    var setLinkReportOverride = linkReportState[1];
+    var linkReport = linkReportOverride || parseJsonMap(settings.link_check_report);
+    var linkBusyState = useState(false);
+    var linkBusy = linkBusyState[0];
+    var setLinkBusy = linkBusyState[1];
+    var linkQueuedState = useState(0);
+    var linkQueuedAt = linkQueuedState[0];
+    var setLinkQueuedAt = linkQueuedState[1];
+    var linkReloadState = useState(0);
+    var linkReloadTick = linkReloadState[0];
+    var setLinkReloadTick = linkReloadState[1];
+    var linkBatch = settingsLinkCheckBatch(settings);
+    var linkResultsByScene = {};
+    parseJsonList(linkReport.results).forEach(function (row) {
+      if (row && row.scene_id != null) {
+        linkResultsByScene[String(row.scene_id)] = row;
+      }
+      ((row && row.scene_ids) || []).forEach(function (sceneId) {
+        if (sceneId != null) {
+          linkResultsByScene[String(sceneId)] = row;
+        }
+      });
+    });
+
+    useEffect(function () {
+      if (!linkQueuedAt) {
+        return undefined;
+      }
+      var cancelled = false;
+      var timer = null;
+      var attempts = 0;
+      function poll() {
+        if (cancelled) {
+          return;
+        }
+        if (attempts >= 80) {
+          setLinkBusy(false);
+          setLinkQueuedAt(0);
+          Toast.error("The link check is taking longer than expected - check Settings \u2192 Tasks \u2192 Logs.");
+          return;
+        }
+        attempts += 1;
+        readConfiguration()
+          .then(function (configuration) {
+            if (cancelled) {
+              return;
+            }
+            var report = parseJsonMap(extractSettings(configuration).link_check_report);
+            var ranAt = Date.parse(report.ran_at || "");
+            if (ranAt && ranAt >= linkQueuedAt - 2000) {
+              setLinkReportOverride(report);
+              setLinkBusy(false);
+              setLinkQueuedAt(0);
+              setLinkReloadTick(function (count) {
+                return count + 1;
+              });
+              return;
+            }
+            timer = window.setTimeout(poll, 3000);
+          })
+          .catch(function () {
+            timer = window.setTimeout(poll, 4000);
+          });
+      }
+      timer = window.setTimeout(poll, 2000);
+      return function () {
+        cancelled = true;
+        if (timer) {
+          window.clearTimeout(timer);
+        }
+      };
+    }, [linkQueuedAt]);
+
+    function runLinkCheck(args) {
+      if (linkBusy) {
+        return;
+      }
+      setLinkBusy(true);
+      setLinkQueuedAt(Date.now());
+      runPluginTask(TASK_LINKS, args || {})
+        .then(function (result) {
+          var jobId = result && result.data ? result.data.runPluginTask : null;
+          Toast.success(
+            "Link check queued" +
+              (jobId ? " (" + jobId + ")" : "") +
+              " - results appear here when the task finishes."
+          );
+        })
+        .catch(function (err) {
+          setLinkBusy(false);
+          setLinkQueuedAt(0);
+          Toast.error("Could not queue the link check: " + (err && err.message ? err.message : err));
+        });
+    }
+
+    function linkCheckSummary() {
+      var ranAt = String(linkReport.ran_at || "");
+      if (!ranAt) {
+        return "No link check yet. Manual only - checks a small paced batch (one request at a time, never member hosts, cached).";
+      }
+      var bits = [];
+      if (linkReport.checked != null) {
+        bits.push(
+          "last check: " +
+            formatCount(linkReport.checked) +
+            " checked, " +
+            formatCount(linkReport.alive || 0) +
+            " alive, " +
+            formatCount(linkReport.dead || 0) +
+            " dead, " +
+            formatCount(linkReport.restricted || 0) +
+            " login wall" +
+            ((linkReport.restricted || 0) === 1 ? "" : "s") +
+            ", " +
+            formatCount(linkReport.unknown || 0) +
+            " unverified"
+        );
+      }
+      if (linkReport.remaining) {
+        bits.push(formatCount(linkReport.remaining) + " due for a later batch");
+      }
+      if (linkReport.cooldown_skipped) {
+        bits.push(formatCount(linkReport.cooldown_skipped) + " on a cooled-down host");
+      }
+      if ((linkReport.rate_limited_hosts || []).length) {
+        bits.push("paused host(s): " + linkReport.rate_limited_hosts.join(", "));
+      }
+      bits.push(ranAt.slice(0, 16).replace("T", " ") + " UTC");
+      return bits.join(" \u00b7 ");
+    }
+
+    function linkCheckChip(scene) {
+      var row = scene && scene.id != null ? linkResultsByScene[String(scene.id)] : null;
+      if (!row) {
+        return null;
+      }
+      var status = String(row.status || "");
+      if (status === "dead") {
+        return h(
+          "span",
+          {
+            className: "sm-host-chip sm-chip-dead",
+            title:
+              "Checked " +
+              String(row.checked_at || "").slice(0, 16).replace("T", " ") +
+              " - HTTP " +
+              (row.http != null ? row.http : "?") +
+              " (" +
+              (row.detail || "dead") +
+              ")",
+          },
+          "dead " + (row.http != null ? row.http : "")
+        );
+      }
+      if (status === "restricted") {
+        return h(
+          "span",
+          { className: "sm-host-chip", title: "Login wall - the page may exist behind it: " + (row.detail || "") },
+          "login wall"
+        );
+      }
+      if (status === "alive") {
+        return h("span", { className: "sm-host-chip", title: "Last check returned HTTP " + (row.http || "200") }, "alive");
+      }
+      return h(
+        "span",
+        { className: "sm-host-chip", title: "Could not verify: " + (row.detail || "no answer") },
+        "unverified"
+      );
+    }
+
+    function dropFromDeadList(sceneId) {
+      setLiveScenes(function (prev) {
+        if (!prev || !prev.dead) {
+          return prev;
+        }
+        var wanted = String(sceneId);
+        return Object.assign({}, prev, {
+          dead: prev.dead.filter(function (row) {
+            return String(row && row.id) !== wanted;
+          }),
+        });
+      });
+    }
+
     var totals = (report && report.totals) || {};
     var hasData = totals.offsite != null || totals.no_link != null;
     var offsiteTag = useTagByName(settingsOffsiteTagName(settings));
     var nolinkTag = useTagByName(settingsNoLinkTagName(settings));
+    var deadTag = useTagByName(settingsDeadLinkTagName(settings), String(linkReport.ran_at || ""));
 
     /* The panel's counts come live from the two tag groups (the same scenes
        the rows expand to), so repaired or re-tagged scenes drop off without
@@ -6906,8 +7521,9 @@
     var setLiveScenes = liveScenesState[1];
     var offsiteTagId = offsiteTag && offsiteTag.id != null ? String(offsiteTag.id) : "";
     var nolinkTagId = nolinkTag && nolinkTag.id != null ? String(nolinkTag.id) : "";
+    var deadTagId = deadTag && deadTag.id != null ? String(deadTag.id) : "";
     useEffect(function () {
-      if (!offsiteTagId && !nolinkTagId) {
+      if (!offsiteTagId && !nolinkTagId && !deadTagId) {
         return undefined;
       }
       var cancelled = false;
@@ -6937,22 +7553,22 @@
           return null;
         });
       }
-      Promise.all([fetchTag(offsiteTagId), fetchTag(nolinkTagId)]).then(function (results) {
+      Promise.all([fetchTag(offsiteTagId), fetchTag(nolinkTagId), fetchTag(deadTagId)]).then(function (results) {
         if (!cancelled) {
-          setLiveScenes({ offsite: results[0], nolink: results[1] });
+          setLiveScenes({ offsite: results[0], nolink: results[1], dead: results[2] });
         }
       });
       return function () {
         cancelled = true;
       };
-    }, [offsiteTagId, nolinkTagId]);
+    }, [offsiteTagId, nolinkTagId, deadTagId, linkReloadTick]);
 
     /* Per-studio counts from the live lists: direct scenes per studio
        (off-site split into archived/external, with hosts). Network rows
        roll their sub-studios up at read time, like the report's rows. */
     var liveCounts = null;
     if (liveScenes) {
-      liveCounts = { offsite: null, nolink: null, totals: {} };
+      liveCounts = { offsite: null, nolink: null, dead: null, totals: {} };
       if (liveScenes.offsite) {
         liveCounts.offsite = {};
         liveCounts.totals.offsite = { total: 0, archived: 0, external: 0 };
@@ -7001,6 +7617,22 @@
           liveCounts.totals.nolink.total += 1;
         });
       }
+      if (liveScenes.dead) {
+        liveCounts.dead = {};
+        liveCounts.totals.dead = { total: 0 };
+        liveScenes.dead.forEach(function (scene) {
+          if (!scene) {
+            return;
+          }
+          var studioId = scene.studio && scene.studio.id != null ? String(scene.studio.id) : "";
+          var record = liveCounts.dead[studioId];
+          if (!record) {
+            record = liveCounts.dead[studioId] = { total: 0 };
+          }
+          record.total += 1;
+          liveCounts.totals.dead.total += 1;
+        });
+      }
     }
 
     /* A studio's raw count from the live lists: its own scenes plus, for a
@@ -7010,7 +7642,8 @@
       if (!liveCounts) {
         return null;
       }
-      var bucket = kind === "offsite" ? liveCounts.offsite : liveCounts.nolink;
+      var bucket =
+        kind === "offsite" ? liveCounts.offsite : kind === "dead" ? liveCounts.dead : liveCounts.nolink;
       if (!bucket) {
         return null;
       }
@@ -7065,6 +7698,12 @@
         if (field === "no_link" && liveCounts.nolink) {
           return liveCounts.totals.nolink.total;
         }
+        if (field === "dead" && liveCounts.dead) {
+          return liveCounts.totals.dead.total;
+        }
+      }
+      if (field === "dead") {
+        return 0;
       }
       return totals[field] || 0;
     }
@@ -7468,6 +8107,9 @@
     }
 
     function knownMissingCountFor(kind, studio) {
+      if (kind === "dead") {
+        return 0;
+      }
       return knownMissingEntries.filter(function (entry) {
         if (!entry) {
           return false;
@@ -7520,6 +8162,9 @@
     }
 
     function droppedCountFor(kind, studio) {
+      if (kind === "dead") {
+        return 0;
+      }
       var isOffsite = kind === "offsite";
       return Object.keys(droppedScenes).filter(function (sceneId) {
         var dropped = droppedScenes[sceneId];
@@ -7584,6 +8229,9 @@
     }
 
     function silencedCountFor(kind, studio) {
+      if (kind === "dead") {
+        return 0;
+      }
       return silencedSceneList.filter(function (item) {
         return item.scene.group === kind && silencedRecordMatchesStudio(item.record, studio);
       }).length;
@@ -7592,7 +8240,7 @@
     function displayCount(kind, studio) {
       var raw = liveRawCount(kind, studio);
       if (raw == null) {
-        raw = kind === "offsite" ? studio.offsite || 0 : studio.no_link || 0;
+        raw = kind === "dead" ? 0 : kind === "offsite" ? studio.offsite || 0 : studio.no_link || 0;
       }
       return Math.max(
         0,
@@ -7721,6 +8369,21 @@
       next.push(entry);
       updateKnownMissingList(next);
       setKnownMissingSceneSelected(sceneId, true);
+      dropFromDeadList(sceneId);
+      if (deadTagId) {
+        /* The page is gone; the dead marker belongs with the known-missing
+           record, not on the scene in Stash. */
+        getClient()
+          .mutate({
+            mutation: BULK_SCENE_TAGS_DOC,
+            variables: {
+              input: { ids: [sceneId], tag_ids: { ids: [deadTagId], mode: "REMOVE" } },
+            },
+          })
+          .catch(function () {
+            /* the next link check or tag task removes it */
+          });
+      }
       /* With the box's next-scene option on, the walk continues after a
          "Link not present" too - the scene has left the list either way. */
       advanceRepairQueue(scene);
@@ -8348,22 +9011,25 @@
     }
 
     function expandAll() {
-      setOpenGroups({ offsite: true, nolink: true });
+      setOpenGroups({ offsite: true, nolink: true, dead: true });
       setCollapsedGroups({});
       var nextExpanded = {};
       var offsiteId = offsiteTag && offsiteTag.id;
       var nolinkId = nolinkTag && nolinkTag.id;
-      expandableStudios("offsite").forEach(function (entry) {
-        nextExpanded[String(entry.studio.id)] = true;
-        if (offsiteId) {
-          loadStudioScenes(offsiteId, String(entry.studio.id), entry.depth);
+      var deadId = deadTag && deadTag.id;
+      var groups = [
+        { kind: "offsite", tagId: offsiteId },
+        { kind: "nolink", tagId: nolinkId },
+        { kind: "dead", tagId: deadId },
+      ];
+      groups.forEach(function (group) {
+        if (!group.tagId) {
+          return;
         }
-      });
-      expandableStudios("nolink").forEach(function (entry) {
-        nextExpanded[String(entry.studio.id)] = true;
-        if (nolinkId) {
-          loadStudioScenes(nolinkId, String(entry.studio.id), entry.depth);
-        }
+        expandableStudios(group.kind).forEach(function (entry) {
+          nextExpanded[String(entry.studio.id)] = true;
+          loadStudioScenes(group.tagId, String(entry.studio.id), entry.depth);
+        });
       });
       setExpandedStudios(nextExpanded);
     }
@@ -8375,7 +9041,7 @@
     }
 
     function toggleExpandAll() {
-      if (openGroups.offsite || openGroups.nolink) {
+      if (openGroups.offsite || openGroups.nolink || openGroups.dead) {
         collapseAll();
       } else {
         expandAll();
@@ -8469,8 +9135,26 @@
           return null;
         })
         .then(function () {
+          /* A repaired scene leaves the dead list too - the next check
+             verifies the new URL. */
+          if (!deadTagId) {
+            return null;
+          }
+          return getClient()
+            .mutate({
+              mutation: BULK_SCENE_TAGS_DOC,
+              variables: {
+                input: { ids: [String(scene.id)], tag_ids: { ids: [deadTagId], mode: "REMOVE" } },
+              },
+            })
+            .catch(function () {
+              /* the next link check or tag task also removes it */
+            });
+        })
+        .then(function () {
           var updated = Object.assign({}, scene, { urls: next });
           var state = sceneLinkState(updated, shared);
+          dropFromDeadList(scene.id);
           /* The cache is keyed by tag+studio+depth and a scene can sit under
              several keys (its studio row and any parent rows) - update and
              drop it everywhere. */
@@ -8565,6 +9249,7 @@
             recordDroppedScene(scene, studioId, priorState, priorUrl);
           }
           clearFlag(scene.id);
+          dropFromDeadList(scene.id);
           setRepair(null);
           Toast.success("Scene deleted");
         })
@@ -9235,6 +9920,7 @@
               )
             : null,
           host ? h("span", { className: "sm-host-chip warn" }, host) : null,
+          linkCheckChip(scene),
           h(
             "button",
             {
@@ -9307,19 +9993,22 @@
 
     function groupBlock(kind) {
       var isOffsite = kind === "offsite";
-      var tag = isOffsite ? offsiteTag : nolinkTag;
+      var isDead = kind === "dead";
+      var tag = isDead ? deadTag : isOffsite ? offsiteTag : nolinkTag;
       var tagId = tag && tag.id;
       var countOf = function (studio) {
         return displayCount(kind, studio);
       };
       var allStudios = (report && report.studios) || [];
-      var count = Math.max(
-        0,
-        (isOffsite ? shownTotal("offsite") : shownTotal("no_link")) -
-          knownMissingGroupCount(kind) -
-          droppedGroupCount(kind) -
-          silencedGroupCount(kind)
-      );
+      var count = isDead
+        ? Math.max(0, shownTotal("dead"))
+        : Math.max(
+            0,
+            (isOffsite ? shownTotal("offsite") : shownTotal("no_link")) -
+              knownMissingGroupCount(kind) -
+              droppedGroupCount(kind) -
+              silencedGroupCount(kind)
+          );
       if (!count) {
         return null;
       }
@@ -9327,8 +10016,8 @@
       var rows = [
         h(
           "div",
-          { key: kind + "-head", className: "sm-linkcheck-head" },
-          h("span", { className: "name" }, isOffsite ? "\u26a0 Off-site links" : "\u26a0 No link"),
+          { key: kind + "-head", className: "sm-linkcheck-head" + (isDead ? " sm-linkcheck-dead" : "") },
+          h("span", { className: "name" }, isDead ? "\u2715 Dead links" : isOffsite ? "\u26a0 Off-site links" : "\u26a0 No link"),
           h("span", { className: "num" }, formatCount(count) + (count === 1 ? " scene" : " scenes")),
           isOffsite
             ? h(
@@ -9355,6 +10044,8 @@
                   ) +
                   " external"
               )
+            : isDead
+            ? h("span", { className: "sm-small sm-muted" }, "returned 404 or 410 - verify before deleting")
             : h("span", { className: "sm-small sm-muted" }, "nothing the watch button can open"),
           h("span", { className: "sm-grow" }),
           h(
@@ -9386,7 +10077,12 @@
           h(
             "div",
             { key: kind + "-notag", className: "sm-small sm-muted" },
-            'The "' + (isOffsite ? settingsOffsiteTagName(settings) : settingsNoLinkTagName(settings)) +
+            'The "' +
+              (isDead
+                ? settingsDeadLinkTagName(settings)
+                : isOffsite
+                ? settingsOffsiteTagName(settings)
+                : settingsNoLinkTagName(settings)) +
               '" tag does not exist yet - run the sync or tag task first.'
           )
         );
@@ -9482,7 +10178,7 @@
       function buildStudioRow(studio, isNetwork) {
         var studioId = String(studio.id);
         var isOpen = !!expandedStudios[studioId];
-        var studioHosts = adjustedOffsiteHosts(studio);
+        var studioHosts = isDead ? {} : adjustedOffsiteHosts(studio);
         var chips = Object.keys(studioHosts)
           .sort(function (a, b) {
             return studioHosts[b] - studioHosts[a];
@@ -9502,7 +10198,7 @@
           ownCount = countOf(studio) - childrenCount;
         }
         var showScenes = !isNetwork || ownCount > 0;
-        var draftOpen = !!(silenceDraft && silenceDraft.studioId === studioId && silenceDraft.kind === kind);
+        var draftOpen = !isDead && !!(silenceDraft && silenceDraft.studioId === studioId && silenceDraft.kind === kind);
         var cacheKey = sceneKey(tagId, studioId, depth);
         var list = scenesByStudio[cacheKey];
         var studioRows = [
@@ -9545,6 +10241,22 @@
             }),
             h("span", { className: "sm-grow" }),
             h("span", { className: "sm-small" }, h("b", null, formatCount(countOf(studio))), " scenes"),
+            h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small",
+                disabled: linkBusy || !studio.id,
+                title:
+                  "Check this studio's stream links in a paced batch (never member hosts, cached, max " +
+                  linkBatch +
+                  " per run)",
+                onClick: function () {
+                  runLinkCheck({ studio_id: studioId, depth: depth });
+                },
+              },
+              "Check links"
+            ),
             showScenes
               ? h(
                   "button",
@@ -9558,27 +10270,29 @@
                   isOpen ? "Hide scenes" : "Show scenes"
                 )
               : null,
-            h(
-              "button",
-              {
-                type: "button",
-                className: "sm-studios-toggle sm-small",
-                disabled: !!silencingStudio,
-                title: draftOpen
-                  ? "Close the Silence box without hiding anything"
-                  : "Silence this " +
-                    (isNetwork ? "network's" : "sub-site's") +
-                    " current scenes - a confirm box opens first (verify the scenes inside if you want); confirming drops them out of the lists and counts until restored.",
-                onClick: function () {
-                  if (draftOpen) {
-                    setSilenceDraft(null);
-                  } else {
-                    setSilenceDraft({ studioId: studioId, kind: kind, name: studio.name || "", verified: false });
-                  }
-                },
-              },
-              silencingStudio === studioId ? "Silencing\u2026" : draftOpen ? "Cancel" : "Silence"
-            )
+            isDead
+              ? null
+              : h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-studios-toggle sm-small",
+                    disabled: !!silencingStudio,
+                    title: draftOpen
+                      ? "Close the Silence box without hiding anything"
+                      : "Silence this " +
+                        (isNetwork ? "network's" : "sub-site's") +
+                        " current scenes - a confirm box opens first (verify the scenes inside if you want); confirming drops them out of the lists and counts until restored.",
+                    onClick: function () {
+                      if (draftOpen) {
+                        setSilenceDraft(null);
+                      } else {
+                        setSilenceDraft({ studioId: studioId, kind: kind, name: studio.name || "", verified: false });
+                      }
+                    },
+                  },
+                  silencingStudio === studioId ? "Silencing\u2026" : draftOpen ? "Cancel" : "Silence"
+                )
           ),
         ];
         if (draftOpen) {
@@ -10039,7 +10753,7 @@
       return rows;
     }
 
-    var allExpanded = !!(openGroups.offsite || openGroups.nolink);
+    var allExpanded = !!(openGroups.offsite || openGroups.nolink || openGroups.dead);
     var catalog = totals.subscribed || 0;
     var queuePending = 0;
     try {
@@ -10355,7 +11069,31 @@
           allExpanded ? "Collapse all" : "Expand all"
         )
       ),
+      h(
+        "div",
+        { className: "sm-row sm-linkcheck-controls", key: "linkcheck-controls" },
+        h(
+          Button,
+          {
+            variant: "secondary",
+            size: "sm",
+            className: "sm-small",
+            disabled: linkBusy,
+            title:
+              "Check the next batch of stream links (at most " +
+              linkBatch +
+              " per run). Manual only: one request at a time, " +
+              "paced per host, cached; member/rewrite hosts and archive snapshots are skipped.",
+            onClick: function () {
+              runLinkCheck({});
+            },
+          },
+          linkBusy ? "Checking\u2026" : "Check links (next " + linkBatch + ")"
+        ),
+        h("span", { className: "sm-small sm-muted" }, linkCheckSummary())
+      ),
       flaggedBlock(),
+      groupBlock("dead"),
       groupBlock("offsite"),
       groupBlock("nolink"),
       knownMissingBlock(),
