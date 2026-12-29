@@ -758,10 +758,13 @@ SMASH handles `Missing or Removed` as unavailable by default:
 * **Optional cleanup** - for scenes imported before this check existed, use
   **Preview cleanup** to load a filterable list of local matches with their
   StashDB links and see which are fileless (would be deleted) versus kept
-  (local file). **Clean up existing** then queues **Clean Up Missing or
-  Removed**: fileless matches are deleted; scenes with local files are kept
-  (your downloads are untouched) and listed with their StashDB links. The
-  task makes no StashDB calls.
+  (local file). Each preview row has **Repair** helpers like the broken-link
+  repair box: the scene's cover and performers, member-site title/plain-title
+  and performer search links, a URL input with **Save link**, and an **Open
+  on StashDB** link for fixing a wrong tag. **Clean up existing** then queues
+  **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
+  local files are kept (your downloads are untouched) and listed with their
+  StashDB links. The task makes no StashDB calls.
 
 ### "Worth it?" stats
 

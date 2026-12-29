@@ -235,7 +235,7 @@
 
   /* Local scenes tagged Missing or Removed, for the cleanup preview. */
   var MISSING_REMOVED_SCENES_DOC = gql(
-    "query SM_MissingRemovedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date files { id } stash_ids { endpoint stash_id } studio { id name } } } }"
+    "query SM_MissingRemovedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } paths { screenshot } stash_ids { endpoint stash_id } studio { id name } } } }"
   );
 
   /* Fresh scene details (performers + their cross-site ids, release date) for
@@ -11208,6 +11208,295 @@
     );
   }
 
+  /* The same repair/search helpers as the Broken or missing links dialog,
+     inlined for a Missing or Removed preview row. */
+  function MissingRemovedRepairBox(props) {
+    var scene = props.scene;
+    var shared = props.shared || {};
+    var boxInfo = props.boxInfo || null;
+    var Toast = api.hooks.useToast();
+    var site = siteUrls(sceneUrls(scene));
+    var candidates = repairCandidates(scene, shared);
+    var suggested = candidates.length ? candidates[0] : null;
+    var initial = suggested ? suggested.url : site[0] || "";
+    var valueState = useState(initial);
+    var value = valueState[0];
+    var setValue = valueState[1];
+    var busyState = useState(false);
+    var busy = busyState[0];
+    var setBusy = busyState[1];
+    var searchUrl = memberSearchUrlFor(scene, shared);
+    var plainTitle = searchTermWithoutSpecialChars(scene.title);
+    var plainSearchUrl = plainTitle ? memberSearchUrlFor(scene, shared, plainTitle) : null;
+    var performerSearches = performerSearchLinksFor(scene, shared);
+    var year = sceneYear(scene);
+    var cover = scene.paths && scene.paths.screenshot ? scene.paths.screenshot : null;
+    var scenePageUrl = window.location.origin + "/scenes/" + String(scene.id);
+    var endpoint = boxInfo && boxInfo.endpoint ? boxInfo.endpoint : "";
+    var stashId = stashDbRefFor(scene, endpoint) || "";
+    if (!stashId && Array.isArray(scene.stash_ids)) {
+      for (var i = 0; i < scene.stash_ids.length; i++) {
+        if (scene.stash_ids[i] && scene.stash_ids[i].stash_id) {
+          stashId = String(scene.stash_ids[i].stash_id);
+          break;
+        }
+      }
+    }
+    var base = stashBoxBaseUrl(endpoint);
+    var stashdbUrl = base && stashId ? base + "/scenes/" + encodeURIComponent(stashId) : "";
+    var performerNodes = (scene.performers || [])
+      .filter(function (performer) {
+        return performer && performer.name;
+      })
+      .map(function (performer, index) {
+        return h(
+          "span",
+          { key: "missing-removed-perf-" + (performer.id || index) },
+          index ? ", " : "",
+          performer.id
+            ? h(
+                "a",
+                {
+                  className: "sm-linkcheck-title-link",
+                  href: window.location.origin + "/performers/" + performer.id,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  title: "Open this performer in Stash",
+                },
+                performer.name
+              )
+            : performer.name
+        );
+      });
+    function saveLink() {
+      var nextUrl = String(value || "").trim();
+      if (!nextUrl || busy) {
+        return;
+      }
+      var nextUrls = [nextUrl]
+        .concat(sceneUrls(scene))
+        .filter(function (url, index, all) {
+          return url && all.indexOf(url) === index;
+        });
+      setBusy(true);
+      getClient()
+        .mutate({
+          mutation: SCENE_UPDATE_DOC,
+          variables: { input: { id: String(scene.id), urls: nextUrls } },
+        })
+        .then(function () {
+          setBusy(false);
+          Toast.success("Link saved on the scene - the scene is still tagged Missing or Removed until StashDB is fixed.");
+          if (props.onSaved) {
+            props.onSaved(scene.id, nextUrls);
+          }
+        })
+        .catch(function (err) {
+          setBusy(false);
+          Toast.error("Could not save the link: " + (err && err.message ? err.message : err));
+        });
+    }
+    return h(
+      "div",
+      { className: "sm-repair-box sm-missing-removed-repair" },
+      h(
+        "div",
+        { className: "sm-repair-title" },
+        "Fix link - ",
+        h(
+          "a",
+          {
+            className: "sm-linkcheck-title-link",
+            href: scenePageUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: "Open this scene in Stash",
+          },
+          scene.title || "Untitled scene"
+        ),
+        year
+          ? h("span", { className: "sm-repair-year", title: "Released " + String(scene.date || year).trim() }, " (" + year + ")")
+          : null,
+        performerNodes.length ? h("span", { className: "sm-repair-performers" }, " \u00b7 ", performerNodes) : null
+      ),
+      h("div", { className: "sm-repair-old" }, "Old: ", h("code", null, site.join("  ") || "(no link)")),
+      suggested
+        ? h(
+            "div",
+            { className: "sm-repair-label" },
+            suggested.inferred
+              ? "Suggested - this studio's member route (from your \"" + suggested.routeMatch + "\" rule)"
+              : "Suggested - " + (suggested.member ? "archive unwrapped + your member route" : "archive unwrapped")
+          )
+        : null,
+      h(
+        "div",
+        { className: "sm-repair-input-row" },
+        h(Form.Control, {
+          type: "text",
+          className: "sm-repair-input",
+          value: value,
+          placeholder: "https://...",
+          title: "Paste the correct scene URL here, then save it to the scene",
+          onChange: function (event) {
+            setValue(event.target.value);
+          },
+        }),
+        h(
+          "a",
+          {
+            className: "sm-linkcheck-open",
+            href: (value || "").trim() || "#",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: "Open the entered URL in a new tab to check it (nothing is saved)",
+          },
+          "verify \u2197"
+        ),
+        h(
+          Button,
+          {
+            variant: "primary",
+            size: "sm",
+            disabled: busy || !(value || "").trim(),
+            title: "Save this URL as the scene's first link (the old links stay as alternates)",
+            onClick: saveLink,
+          },
+          busy ? "Saving\u2026" : "Save link"
+        )
+      ),
+      suggested && suggested.original && suggested.original !== value
+        ? h(
+            "div",
+            { className: "sm-repair-alt" },
+            "or ",
+            h(
+              "a",
+              {
+                title: "Fill the input with the unwrapped original URL - review or edit it before saving",
+                onClick: function () {
+                  setValue(suggested.original);
+                },
+              },
+              "use the original"
+            ),
+            ": ",
+            h("code", null, suggested.original)
+          )
+        : null,
+      h(
+        "div",
+        { className: "sm-repair-body" },
+        h(
+          "div",
+          { className: "sm-repair-main" },
+          stashdbUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Wrong tag on StashDB? ",
+                h(
+                  "a",
+                  {
+                    href: stashdbUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this scene on StashDB to inspect or fix its tags",
+                  },
+                  "Open on StashDB \u2197"
+                ),
+                " and fix the tags there."
+              )
+            : null,
+          searchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Not the right page? ",
+                h(
+                  "a",
+                  {
+                    href: searchUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open the member site's search for this scene's title in a new tab",
+                  },
+                  "Search the member site for \u201c" +
+                    (scene.title || "this title") +
+                    "\u201d" +
+                    (year ? " (" + year + ")" : "") +
+                    " \u2197"
+                ),
+                " and paste the correct URL above."
+              )
+            : null,
+          plainSearchUrl
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "No results? Search without the special characters: ",
+                h(
+                  "a",
+                  {
+                    href: plainSearchUrl,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title:
+                      "Open the member site's search for \u201c" +
+                      plainTitle +
+                      "\u201d - the same title with ! ? : and similar dropped",
+                  },
+                  "\u201c" + plainTitle + "\u201d" + (year ? " (" + year + ")" : "") + " \u2197"
+                )
+              )
+            : null,
+          performerSearches.length
+            ? h(
+                "div",
+                { className: "sm-repair-alt" },
+                "Search the member site for a performer: ",
+                performerSearches.map(function (link, index) {
+                  return h(
+                    "span",
+                    { key: link.key },
+                    index ? " \u00b7 " : "",
+                    h(
+                      "a",
+                      {
+                        href: link.url,
+                        target: "_blank",
+                        rel: "noopener noreferrer",
+                        title: "Open the member site's search results for \u201c" + link.name + "\u201d in a new tab",
+                      },
+                      link.name + " \u2197"
+                    )
+                  );
+                })
+              )
+            : null
+        ),
+        cover
+          ? h(
+              "a",
+              {
+                className: "sm-repair-cover",
+                href: cover,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                title: "The scene's cover image in Stash - open it full size to compare with the site page",
+              },
+              h("img", { src: cover, alt: "Scene cover" })
+            )
+          : null
+      ),
+      h(
+        "div",
+        { className: "sm-repair-hint" },
+        "Saving updates the scene's first link locally. If StashDB has the tag wrong, fix it on StashDB and the next sync will pick the scene up again."
+      )
+    );
+  }
+
   /* A filterable list of StashDB scenes for the Missing or Removed panel:
      skipped at sync, or deleted/kept by the optional local cleanup. */
   function MissingRemovedSceneList(props) {
@@ -11219,6 +11508,9 @@
     var limitState = useState(100);
     var limit = limitState[0];
     var setLimit = limitState[1];
+    var openSceneState = useState(null);
+    var openSceneId = openSceneState[0];
+    var setOpenSceneId = openSceneState[1];
     var needle = query.trim().toLowerCase();
     var filtered = needle
       ? scenes.filter(function (scene) {
@@ -11262,68 +11554,99 @@
       shown.map(function (scene, index) {
         var url = String(scene.stashdb_url || "");
         var title = scene.title || scene.stash_id || scene.id || "Untitled scene";
+        var sceneKey = String(scene.id || scene.local_id || index);
+        var repairScene = scene.repair_scene || null;
+        var repairOpen = !!(repairScene && openSceneId === sceneKey && props.shared);
         return h(
-          "div",
-          {
-            key: "missing-removed-" + (scene.id || scene.local_id || index),
-            className: "sm-linkcheck-scene",
-          },
-          url
-            ? h(
-                "a",
-                {
-                  className: "t sm-linkcheck-title-link",
-                  href: url,
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  title: "Open this scene on StashDB",
+          Fragment,
+          { key: "missing-removed-wrap-" + sceneKey },
+          h(
+            "div",
+            {
+              className: "sm-linkcheck-scene",
+            },
+            url
+              ? h(
+                  "a",
+                  {
+                    className: "t sm-linkcheck-title-link",
+                    href: url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this scene on StashDB",
+                  },
+                  title
+                )
+              : h("span", { className: "t" }, title),
+            scene.studio ? h("span", { className: "sm-host-chip" }, scene.studio) : null,
+            scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
+            scene.status
+              ? h(
+                  "span",
+                  {
+                    className:
+                      "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
+                  },
+                  scene.status === "deleted"
+                    ? isPreview
+                      ? "would be deleted"
+                      : "deleted"
+                    : "kept (local file)"
+                )
+              : null,
+            repairScene && props.shared
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "sm-repair-btn",
+                    title: "Open the link repair/search helpers for this scene",
+                    onClick: function () {
+                      setOpenSceneId(repairOpen ? null : sceneKey);
+                    },
+                  },
+                  repairOpen ? "Close" : "Repair"
+                )
+              : null,
+            scene.local_id
+              ? h(
+                  "a",
+                  {
+                    className: "sm-linkcheck-open",
+                    href: window.location.origin + "/scenes/" + String(scene.local_id),
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this scene in Stash",
+                  },
+                  "Scene \u2197"
+                )
+              : null,
+            url
+              ? h(
+                  "a",
+                  {
+                    className: "sm-linkcheck-open",
+                    href: url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open this scene on StashDB",
+                  },
+                  "StashDB \u2197"
+                )
+              : null
+          ),
+          repairOpen
+            ? h(MissingRemovedRepairBox, {
+                key: "repair-" + sceneKey,
+                scene: repairScene,
+                shared: props.shared,
+                boxInfo: props.boxInfo,
+                onSaved: function (sceneId, urls) {
+                  if (props.onLinkSaved) {
+                    props.onLinkSaved(sceneId, urls);
+                  }
                 },
-                title
-              )
-            : h("span", { className: "t" }, title),
-          scene.studio ? h("span", { className: "sm-host-chip" }, scene.studio) : null,
-          scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
-          scene.status
-            ? h(
-                "span",
-                {
-                  className:
-                    "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
-                },
-                scene.status === "deleted"
-                  ? isPreview
-                    ? "would be deleted"
-                    : "deleted"
-                  : isPreview
-                  ? "kept (local file)"
-                  : "kept (local file)"
-              )
-            : null,
-          scene.local_id
-            ? h(
-                "a",
-                {
-                  className: "sm-linkcheck-open",
-                  href: window.location.origin + "/scenes/" + String(scene.local_id),
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  title: "Open this scene in Stash",
-                },
-                "Scene \u2197"
-              )
-            : null,
-          url
-            ? h(
-                "a",
-                {
-                  className: "sm-linkcheck-open",
-                  href: url,
-                  target: "_blank",
-                  rel: "noopener noreferrer",
-                  title: "Open this scene on StashDB",
-                },
-                "StashDB \u2197"
-              )
+              })
             : null
         );
       }),
@@ -11423,6 +11746,7 @@
               }
               var hasFiles = !!(scene.files && scene.files.length);
               return {
+                id: String(scene.id),
                 local_id: String(scene.id),
                 stash_id: stashId,
                 title: scene.title || "",
@@ -11431,6 +11755,7 @@
                 stashdb_url:
                   base && stashId ? base + "/scenes/" + encodeURIComponent(stashId) : "",
                 status: hasFiles ? "kept" : "deleted",
+                repair_scene: scene,
               };
             });
             entries.sort(function (a, b) {
@@ -11462,6 +11787,25 @@
             Toast.error("Could not build the cleanup preview: " + (err && err.message ? err.message : err));
           }
         );
+    }
+
+    function updatePreviewScene(sceneId, urls) {
+      setPreview(function (prev) {
+        if (!prev || !prev.scenes) {
+          return prev;
+        }
+        var wanted = String(sceneId);
+        return Object.assign({}, prev, {
+          scenes: prev.scenes.map(function (entry) {
+            if (String(entry.local_id || entry.id) !== wanted) {
+              return entry;
+            }
+            return Object.assign({}, entry, {
+              repair_scene: Object.assign({}, entry.repair_scene || {}, { urls: urls }),
+            });
+          }),
+        });
+      });
     }
 
     return h(
@@ -11569,7 +11913,13 @@
               )
             ),
             preview.scenes && preview.scenes.length
-              ? h(MissingRemovedSceneList, { scenes: preview.scenes, preview: true })
+              ? h(MissingRemovedSceneList, {
+                  scenes: preview.scenes,
+                  preview: true,
+                  shared: props.shared,
+                  boxInfo: boxInfo,
+                  onLinkSaved: updatePreviewScene,
+                })
               : null
           )
         : null,
@@ -11591,7 +11941,11 @@
                 : null
             ),
             skippedScenes.length
-              ? h(MissingRemovedSceneList, { scenes: skippedScenes })
+              ? h(MissingRemovedSceneList, {
+                  scenes: skippedScenes,
+                  shared: props.shared,
+                  boxInfo: boxInfo,
+                })
               : h(
                   "div",
                   { className: "sm-small sm-muted" },
@@ -11631,7 +11985,11 @@
                   "No local \u201cMissing or Removed\u201d tag was found - nothing to clean up."
                 )
               : cleanupScenes.length
-              ? h(MissingRemovedSceneList, { scenes: cleanupScenes })
+              ? h(MissingRemovedSceneList, {
+                  scenes: cleanupScenes,
+                  shared: props.shared,
+                  boxInfo: boxInfo,
+                })
               : h("div", { className: "sm-small sm-muted" }, "No scenes needed cleanup.")
           )
         : null
@@ -13425,6 +13783,11 @@
           key: "missing-removed",
           settings: settings,
           boxInfo: boxInfo,
+          shared: {
+            settings: settings,
+            state: pluginState,
+            studioMap: parseStudioMap(settings.studio_map),
+          },
           onOptionChange: onOptionChange,
           onRunCleanup: function () {
             queueTask(TASK_CLEANUP_MISSING, {});

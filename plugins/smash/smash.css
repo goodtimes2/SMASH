@@ -1348,6 +1348,10 @@ a.sm-coverage-link:hover {
   margin-left: 0;
 }
 
+.sm-missing-removed-list .sm-repair-box {
+  margin-left: 0;
+}
+
 .sm-chip-dead {
   border-color: rgba(248, 113, 113, 0.5);
   color: #fca5a5;
