@@ -782,7 +782,9 @@ Before subscribing (or renewing), the **Prospects** panel and the
 * your local scene count, your newest local scene and an approximate
   missing count,
 * coverage by decade - where the catalog lives vs how much of each era
-  you already have.
+  you already have,
+* how many StashDB scenes tagged `Missing or Removed` were excluded from
+  the catalog counts.
 
 The StashDB numbers run through the plugin's own backend: the page queues
 the **Check Worth-It Stats** task (the browser cannot reach StashDB -
@@ -790,7 +792,10 @@ Stash's CSP blocks external connections) and picks the result up from the
 plugin settings once it lands, so the numbers can take a couple of seconds
 to appear; the **Refresh** link re-runs a check on demand. Lookups are a
 handful of count queries, cached for ten minutes, so the stash-box rate
-limit stays happy. A studio that actually has sub-studios is measured as a
+limit stays happy. Scenes tagged `Missing or Removed` on StashDB are left
+out of the catalog, pace, latest-release and decade counts (the excluded
+count is shown separately), so they do not inflate what the subscription is
+worth. A studio that actually has sub-studios is measured as a
 network, so its catalog number covers the whole family. The exact missing
 list only exists for content you already imported. Expired accounts also
 get a **"Renew? See what you'd get"** expander with the same numbers plus
@@ -867,7 +872,7 @@ plugins/smash/
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
 | Check Stream Links | `links` | Manual paced batch validation of each scene's actual watch/member link (cached, no credentials or StashDB calls; 404/410 gets the `Dead link` tag), queued from the Broken or missing links panel |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
-| Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count), cached in `stashdb_stats`; no library changes |
+| Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count, excluding StashDB `Missing or Removed` scenes), cached in `stashdb_stats`; no library changes |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
 ## Troubleshooting

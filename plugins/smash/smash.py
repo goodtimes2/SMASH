@@ -139,6 +139,7 @@ COVERS_WALK_PAGE_CAP = 300
 # it?" buttons queue this task and poll the stashdb_stats setting for the
 # result (entries keyed "<box id>|<studio|network>|<since or empty>").
 PROBE_SETTING = "stashdb_stats"
+PROBE_ENTRY_VERSION = 2  # bumped when catalog filtering changes (invalidates old cache entries)
 PROBE_MAX_AGE_SECONDS = 30 * 24 * 3600  # prune cached entries after 30 days
 PROBE_MAX_ENTRIES = 200  # cap on the cache; newest entries win
 # Scenes released in the last N days - the "release pace" number.
@@ -1716,6 +1717,17 @@ query SM_BoxSceneImagePage($input: SceneQueryInput!) {
 }
 """
 
+BOX_QUERY_TAG_BY_NAME = """
+query SM_BoxTagByName($name: String!) {
+  queryTags(input: { names: $name, page: 1, per_page: 5 }) {
+    tags {
+      id
+      name
+    }
+  }
+}
+"""
+
 BOX_QUERY_STUDIO_IMAGES = """
 query SM_BoxStudioImages($id: ID!) {
   findStudio(id: $id) {
@@ -2461,6 +2473,7 @@ class StashBoxClient(GraphQLClient):
         self.studio_query_variant = 0
         self.sub_studios_variant = 0
         self.include_studio_images = True  # studio/performer images in scene queries
+        self._tag_id_cache: Dict[str, Optional[str]] = {}
 
     def throttle(self, extra_interval: float = 0.0) -> None:
         """Sleep until the next StashDB request slot and claim it.
@@ -2561,6 +2574,28 @@ class StashBoxClient(GraphQLClient):
         """One queryScenes page of scene ids + image URLs (covers pass)."""
         data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
         return data.get("queryScenes") or {"count": 0, "scenes": []}
+
+    def tag_id_by_name(self, name: str) -> Optional[str]:
+        """Find a stash-box tag id by its exact name, cached per client."""
+        clean = str(name or "").strip()
+        key = clean.casefold()
+        if not clean:
+            return None
+        if key in self._tag_id_cache:
+            return self._tag_id_cache[key]
+        data = self.gql(BOX_QUERY_TAG_BY_NAME, {"name": clean})
+        tags = (data.get("queryTags") or {}).get("tags") or []
+        found: Optional[str] = None
+        for tag in tags:
+            if (
+                isinstance(tag, dict)
+                and str(tag.get("name") or "").strip().casefold() == key
+                and tag.get("id") is not None
+            ):
+                found = str(tag["id"])
+                break
+        self._tag_id_cache[key] = found
+        return found
 
     def sub_studio_count(self, studio_id: str) -> Optional[int]:
         """Number of sub-studios of one stash-box studio (None when the
@@ -6527,6 +6562,8 @@ class SyncEngine:
         entry: Dict[str, Any] = {
             "request_id": self.options.probe_request_id,
             "at": int(time.time()),
+            "version": PROBE_ENTRY_VERSION,
+            "missing_removed": 0,
         }
         if not box_id:
             entry["error"] = "the page did not send a studio id"
@@ -6554,8 +6591,37 @@ class SyncEngine:
                 else:
                     input_base["studios"] = {"value": [box_id], "modifier": "EQUALS"}
 
+                # StashDB's Missing or Removed scenes are not available to
+                # stream, so leave them out of the catalog value / pace /
+                # decade counts and bubble the excluded count up separately.
+                missing_removed_tag_id: Optional[str] = None
+                try:
+                    missing_removed_tag_id = self.box.tag_id_by_name(MISSING_REMOVED_TAG_NAME)
+                except ApiError as exc:
+                    log_warning(f"Could not resolve StashDB's {MISSING_REMOVED_TAG_NAME} tag: {exc}")
+
+                filtered_base = dict(input_base)
+                if missing_removed_tag_id:
+                    filtered_base["tags"] = {
+                        "value": [missing_removed_tag_id],
+                        "modifier": "EXCLUDES",
+                    }
+
+                if missing_removed_tag_id:
+                    try:
+                        include_base = dict(input_base)
+                        include_base["tags"] = {
+                            "value": [missing_removed_tag_id],
+                            "modifier": "INCLUDES",
+                        }
+                        entry["missing_removed"] = int(
+                            self.box.query_scenes(include_base).get("count") or 0
+                        )
+                    except ApiError as exc:
+                        log_debug(f"StashDB Missing or Removed count failed for {box_id}: {exc}")
+
                 # One query answers the catalog size and the latest release.
-                newest = self.box.query_scenes(dict(input_base))
+                newest = self.box.query_scenes(dict(filtered_base))
                 entry["total"] = int(newest.get("count") or 0)
                 scenes = newest.get("scenes") or []
                 if scenes:
@@ -6563,7 +6629,7 @@ class SyncEngine:
                     entry["latest"] = scene.get("release_date") or scene.get("date")
 
                 def count_with(extra: Dict[str, Any]) -> int:
-                    input_obj = dict(input_base)
+                    input_obj = dict(filtered_base)
                     input_obj.update(extra)
                     return int(self.box.query_scenes(input_obj).get("count") or 0)
 
@@ -6598,8 +6664,13 @@ class SyncEngine:
                         for index, (key, label) in enumerate(labels)
                     ]
                 log_info(
-                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} scene(s), "
-                    f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
+                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} available scene(s)"
+                    + (
+                        f" ({entry.get('missing_removed', 0)} Missing or Removed excluded)"
+                        if entry.get("missing_removed")
+                        else ""
+                    )
+                    + f", {entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
                     + (f", {entry['since']} since {since}" if since else "")
                     + (f", latest {entry['latest']}" if entry.get("latest") else "")
                 )

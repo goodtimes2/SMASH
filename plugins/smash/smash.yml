@@ -131,7 +131,9 @@ tasks:
       Answer one studio/network "worth it?" lookup for the SMASH page:
       catalog size, scenes released in the last 30 days, the latest release
       date, per-decade catalog counts and (when the page asks for it)
-      scenes released since a date. The
+      scenes released since a date. StashDB scenes tagged "Missing or
+      Removed" are excluded from those counts and reported as a separate
+      excluded total. The
       page's "Worth it?" buttons queue this task because the browser cannot
       reach StashDB directly (Stash's CSP blocks external connections);
       results are cached in the stashdb_stats plugin setting under

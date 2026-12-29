@@ -4147,6 +4147,7 @@
    * free on the stash-box rate limit.
    */
   var STATS_SETTING_KEY = "stashdb_stats";
+  var STATS_ENTRY_VERSION = 2;
   var STATS_FRESH_SECONDS = 600;
   var STATS_POLL_MS = 1500;
   var STATS_POLL_TRIES = 80; /* ~2 minutes of polling per lookup */
@@ -4359,8 +4360,16 @@
       }
 
       function isFresh(entry) {
-        /* Errors are not served as fresh - a reopen retries the check. */
-        return !!entry && !entry.error && entry.at != null && statsEntryAgeSeconds(entry.at) < STATS_FRESH_SECONDS;
+        /* Errors are not served as fresh - a reopen retries the check.
+           Older cache entries that did not exclude Missing or Removed are
+           also refreshed once. */
+        return (
+          !!entry &&
+          !entry.error &&
+          Number(entry.version) === STATS_ENTRY_VERSION &&
+          entry.at != null &&
+          statsEntryAgeSeconds(entry.at) < STATS_FRESH_SECONDS
+        );
       }
 
       function isOurs(entry) {
@@ -4487,7 +4496,7 @@
           "div",
           { key: "box", className: "sm-worthit-line" },
           h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
-          " " + formatCount(entry.total) + " scene(s) \u00b7 " + formatCount(entry.recent30) + " released in the last 30 days" +
+          " " + formatCount(entry.total) + " available scene(s) \u00b7 " + formatCount(entry.recent30) + " released in the last 30 days" +
             (entry.latest ? " \u00b7 latest " + entry.latest : "")
         )
       );
@@ -4508,6 +4517,20 @@
           h("span", { className: "sm-worthit-label" }, "StashDB catalog:"),
           " check queued" + (box.job ? " (job " + box.job + ")" : "") +
             " - it runs after the current Stash tasks; reopen the stats in a moment"
+        )
+      );
+    }
+
+    if (entry && entry.missing_removed != null) {
+      lines.push(
+        h(
+          "div",
+          { key: "missing-removed-excluded", className: "sm-worthit-line sm-muted" },
+          h("span", { className: "sm-worthit-label" }, "Missing or Removed:"),
+          " " +
+            formatCount(entry.missing_removed) +
+            (entry.missing_removed === 1 ? " scene" : " scenes") +
+            " excluded from the catalog counts"
         )
       );
     }
