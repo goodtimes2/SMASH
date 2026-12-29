@@ -11699,13 +11699,37 @@
               )
             : h("span", { className: "t" }, title),
           scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
-          scene.blocked ? h("span", { className: "sm-host-chip sm-chip-blocked" }, "blocked tag") : null,
+          (function () {
+            var blockedTags = Array.isArray(scene.blocked_tags)
+              ? scene.blocked_tags
+              : scene.blocked
+              ? ["blocked tag"]
+              : [];
+            if (!blockedTags.length) {
+              return null;
+            }
+            var blockedLabel =
+              blockedTags.slice(0, 3).join(", ") +
+              (blockedTags.length > 3 ? " +" + (blockedTags.length - 3) : "");
+            return h(
+              "span",
+              {
+                className: "sm-host-chip sm-chip-blocked",
+                title: "In your Blocked tags list: " + blockedTags.join(", "),
+              },
+              "blocked tag: " + blockedLabel
+            );
+          })(),
           scene.status
             ? h(
                 "span",
                 {
                   className:
                     "sm-host-chip" + (scene.status === "deleted" ? " sm-chip-dead" : ""),
+                  title:
+                    scene.status === "deleted"
+                      ? "Fileless scene carrying the Missing or Removed tag - cleanup would delete it"
+                      : "Scene has a local file - cleanup keeps it",
                 },
                 scene.status === "deleted"
                   ? isPreview
@@ -11850,6 +11874,35 @@
               },
               isOpen ? "Hide scenes" : "Show scenes"
             )
+          : null,
+        props.onRunCleanup && /^\d+$/.test(studioId)
+          ? h(
+              "button",
+              {
+                type: "button",
+                className: "sm-studios-toggle sm-small text-danger",
+                title:
+                  "Clean up only " +
+                  (studio.name || "this studio") +
+                  (isNetwork ? " and its sub-studios" : "") +
+                  " - delete fileless Missing or Removed scenes, keep local files",
+                onClick: function () {
+                  var label = studio.name || "this studio";
+                  var scopeLabel = isNetwork ? label + " and its sub-studios" : label;
+                  if (
+                    !window.confirm(
+                      "Clean up Missing or Removed scenes in " +
+                        scopeLabel +
+                        "?\n\nFileless matches will be deleted. Scenes with local files are kept."
+                    )
+                  ) {
+                    return;
+                  }
+                  props.onRunCleanup({ studio_id: studioId, studio_name: label });
+                },
+              },
+              "Clean up"
+            )
           : null
       );
       var rows = [row];
@@ -11982,7 +12035,10 @@
             var base = stashBoxBaseUrl(endpoint);
             var blockedNames = {};
             parseBlockedTags(settings.blocked_tags).forEach(function (tag) {
-              blockedNames[String(tag.name || "").trim().toLowerCase()] = true;
+              var clean = String(tag.name || "").trim();
+              if (clean) {
+                blockedNames[clean.toLowerCase()] = clean;
+              }
             });
             var entries = (all || []).map(function (scene) {
               var stashId = stashDbRefFor(scene, endpoint) || "";
@@ -11995,8 +12051,17 @@
                 }
               }
               var hasFiles = !!(scene.files && scene.files.length);
-              var blocked = (scene.tags || []).some(function (tag) {
-                return !!blockedNames[String((tag && tag.name) || "").trim().toLowerCase()];
+              var blockedTags = [];
+              (scene.tags || []).forEach(function (tag) {
+                var raw = String((tag && tag.name) || "").trim();
+                var key = raw.toLowerCase();
+                if (!key || !blockedNames[key]) {
+                  return;
+                }
+                var display = blockedNames[key] || raw;
+                if (blockedTags.indexOf(display) === -1) {
+                  blockedTags.push(display);
+                }
               });
               return {
                 id: String(scene.id),
@@ -12009,7 +12074,8 @@
                 stashdb_url:
                   base && stashId ? base + "/scenes/" + encodeURIComponent(stashId) : "",
                 status: hasFiles ? "kept" : "deleted",
-                blocked: blocked,
+                blocked: blockedTags.length > 0,
+                blocked_tags: blockedTags,
                 repair_scene: scene,
               };
             });
@@ -12042,6 +12108,13 @@
             Toast.error("Could not build the cleanup preview: " + (err && err.message ? err.message : err));
           }
         );
+    }
+
+    function queueCleanup(args) {
+      setPreview(null);
+      if (onRunCleanup) {
+        onRunCleanup(args || {});
+      }
     }
 
     function updatePreviewScene(sceneId, urls) {
@@ -12125,9 +12198,7 @@
                 return;
               }
               setPreview(null);
-              if (onRunCleanup) {
-                onRunCleanup();
-              }
+              queueCleanup({});
             },
           },
           "Clean up existing"
@@ -12175,6 +12246,7 @@
                   shared: props.shared,
                   boxInfo: boxInfo,
                   onLinkSaved: updatePreviewScene,
+                  onRunCleanup: queueCleanup,
                 })
               : null
           )
@@ -12228,6 +12300,7 @@
                 "span",
                 { className: "sm-muted" },
                 " \u00b7 " +
+                  (cleanupReport.scope ? String(cleanupReport.scope) + " \u00b7 " : "") +
                   formatCount(cleanupDeleted) +
                   " fileless deleted \u00b7 " +
                   formatCount(cleanupKept) +
@@ -14047,8 +14120,8 @@
             studioMap: parseStudioMap(settings.studio_map),
           },
           onOptionChange: onOptionChange,
-          onRunCleanup: function () {
-            queueTask(TASK_CLEANUP_MISSING, {});
+          onRunCleanup: function (args) {
+            queueTask(TASK_CLEANUP_MISSING, args || {});
           },
           onReload: function () {
             setReloadFlag(reloadFlag + 1);

@@ -768,7 +768,9 @@ SMASH handles `Missing or Removed` as unavailable by default:
   wins over Missing or Removed as the skip reason. **Clean up existing** then queues
   **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
   local files are kept (your downloads are untouched) and listed with their
-  StashDB links. The task makes no StashDB calls.
+  StashDB links. Each network, sub-studio and studio row in the preview also
+  has its own **Clean up** action, which limits the deletion to that studio
+  and its sub-studios. The task makes no StashDB calls.
 
 ### "Worth it?" stats
 

@@ -3027,6 +3027,8 @@ class SyncOptions:
     link_depth: int = 0
     link_batch: int = LINK_CHECK_DEFAULT_BATCH
     link_force: bool = False
+    # Optional cleanup scope (mode "cleanup_missing"): local studio id.
+    cleanup_studio_id: Optional[str] = None
 
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
@@ -3175,6 +3177,8 @@ class SyncOptions:
 
         studio_arg = cli.link_studio_id or task_args.get("studio_id")
         options.link_studio_id = str(studio_arg).strip() if studio_arg else None
+        cleanup_arg = getattr(cli, "cleanup_studio_id", None) or task_args.get("studio_id")
+        options.cleanup_studio_id = str(cleanup_arg).strip() if cleanup_arg else None
         try:
             depth_arg = int(task_args.get("depth", 0))
         except (TypeError, ValueError):
@@ -6400,12 +6404,22 @@ class SyncEngine:
             return report
 
         tag_id = str(tag["id"])
+        scene_filter: Dict[str, Any] = {
+            "tags": {"value": [tag_id], "modifier": "INCLUDES", "depth": 0}
+        }
+        scope = "all studios"
+        if self.options.cleanup_studio_id:
+            scene_filter["studios"] = {
+                "value": [str(self.options.cleanup_studio_id)],
+                "modifier": "INCLUDES",
+                "depth": -1,
+            }
+            scope = "studio " + str(self.options.cleanup_studio_id)
+        report["scope"] = scope
         scenes: List[Dict[str, Any]] = []
         page = 1
         while page <= 200:
-            block = self.stash.scenes_page_missing_removed(
-                {"tags": {"value": [tag_id], "modifier": "INCLUDES", "depth": 0}}, page, 500
-            )
+            block = self.stash.scenes_page_missing_removed(scene_filter, page, 500)
             rows = block.get("scenes") or []
             if not rows:
                 break
@@ -6439,10 +6453,18 @@ class SyncEngine:
             studio = scene.get("studio") or {}
             if not isinstance(studio, dict):
                 studio = {}
-            blocked = bool(self.blocked_tag_names) and any(
-                str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
-                for tag in scene.get("tags") or []
-            )
+            blocked_tags: List[str] = []
+            for tag in scene.get("tags") or []:
+                if not isinstance(tag, dict):
+                    continue
+                name = str(tag.get("name") or "").strip()
+                if (
+                    name
+                    and self.blocked_tag_names
+                    and name.casefold() in self.blocked_tag_names
+                    and name not in blocked_tags
+                ):
+                    blocked_tags.append(name)
             entries.append(
                 {
                     "local_id": local_id,
@@ -6453,7 +6475,8 @@ class SyncEngine:
                     "date": str(scene.get("date") or ""),
                     "stashdb_url": self._stashdb_scene_url(stash_id),
                     "status": "kept" if has_files else "deleted",
-                    "blocked": blocked,
+                    "blocked": bool(blocked_tags),
+                    "blocked_tags": blocked_tags,
                 }
             )
             if has_files:
@@ -7148,6 +7171,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Sync only the subscription with this StashDB studio id (box id).")
     parser.add_argument("--studio-id", dest="link_studio_id", default=None,
                         help="Links mode: only this local Stash studio id (with --depth for its descendants).")
+    parser.add_argument("--cleanup-studio-id", dest="cleanup_studio_id", default=None,
+                        help="cleanup_missing mode: only this local Stash studio id (and its descendants).")
     parser.add_argument("--force", action="store_true",
                         help="Links mode: re-check URLs even when a cached result is still fresh.")
     parser.add_argument("--limit", type=int, default=None,
@@ -7301,8 +7326,11 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
         if not result.get("found"):
             lines.append(f'{prefix}Missing or Removed cleanup: no local "{MISSING_REMOVED_TAG_NAME}" tag; nothing to clean up.')
         else:
+            scope = result.get("scope")
             lines.append(
-                f"{prefix}Missing or Removed cleanup: {result.get('deleted', 0)} fileless scene(s) "
+                f"{prefix}Missing or Removed cleanup"
+                + (f" ({scope})" if scope else "")
+                + f": {result.get('deleted', 0)} fileless scene(s) "
                 f"deleted, {result.get('kept', 0)} kept (local file)"
                 + (f", {result.get('errors', 0)} error(s)" if result.get("errors") else "")
                 + "."
