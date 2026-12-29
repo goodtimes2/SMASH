@@ -761,7 +761,9 @@ SMASH handles `Missing or Removed` as unavailable by default:
   (local file). Each preview row has **Repair** helpers like the broken-link
   repair box: the scene's cover and performers, member-site title/plain-title
   and performer search links, a URL input with **Save link**, and an **Open
-  on StashDB** link for fixing a wrong tag. **Clean up existing** then queues
+  on StashDB** link for fixing a wrong tag. Scenes that also carry one of
+  your **Blocked tags** are marked `blocked tag`; blocked wins over Missing
+  or Removed as the skip reason. **Clean up existing** then queues
   **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
   local files are kept (your downloads are untouched) and listed with their
   StashDB links. The task makes no StashDB calls.

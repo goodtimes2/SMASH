@@ -235,7 +235,7 @@
 
   /* Local scenes tagged Missing or Removed, for the cleanup preview. */
   var MISSING_REMOVED_SCENES_DOC = gql(
-    "query SM_MissingRemovedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } performers { id name } paths { screenshot } stash_ids { endpoint stash_id } studio { id name } } } }"
+    "query SM_MissingRemovedScenes($tagId: ID!, $page: Int!) { findScenes(scene_filter: { tags: { value: [$tagId], modifier: INCLUDES, depth: 0 } }, filter: { page: $page, per_page: 500 }) { count scenes { id title date urls files { id } tags { id name } performers { id name } paths { screenshot } stash_ids { endpoint stash_id } studio { id name } } } }"
   );
 
   /* Fresh scene details (performers + their cross-site ids, release date) for
@@ -11580,6 +11580,7 @@
               : h("span", { className: "t" }, title),
             scene.studio ? h("span", { className: "sm-host-chip" }, scene.studio) : null,
             scene.date ? h("span", { className: "sm-small sm-muted" }, scene.date) : null,
+            scene.blocked ? h("span", { className: "sm-host-chip sm-chip-blocked" }, "blocked tag") : null,
             scene.status
               ? h(
                   "span",
@@ -11734,6 +11735,10 @@
           }
           return fetchPage(1).then(function (all) {
             var base = stashBoxBaseUrl(endpoint);
+            var blockedNames = {};
+            parseBlockedTags(settings.blocked_tags).forEach(function (tag) {
+              blockedNames[String(tag.name || "").trim().toLowerCase()] = true;
+            });
             var entries = (all || []).map(function (scene) {
               var stashId = stashDbRefFor(scene, endpoint) || "";
               if (!stashId && Array.isArray(scene.stash_ids)) {
@@ -11745,6 +11750,9 @@
                 }
               }
               var hasFiles = !!(scene.files && scene.files.length);
+              var blocked = (scene.tags || []).some(function (tag) {
+                return !!blockedNames[String((tag && tag.name) || "").trim().toLowerCase()];
+              });
               return {
                 id: String(scene.id),
                 local_id: String(scene.id),
@@ -11755,6 +11763,7 @@
                 stashdb_url:
                   base && stashId ? base + "/scenes/" + encodeURIComponent(stashId) : "",
                 status: hasFiles ? "kept" : "deleted",
+                blocked: blocked,
                 repair_scene: scene,
               };
             });

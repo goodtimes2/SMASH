@@ -4404,6 +4404,17 @@ class SyncEngine:
                 self.stats["skipped"] += 1
                 log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
                 continue
+            if self.blocked_tag_names and any(
+                str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
+                for tag in scene.get("tags") or []
+            ):
+                # Blocked tags are the user's explicit choice, so they win the
+                # skip reason when a scene also happens to be Missing or Removed.
+                report["blocked"] += 1
+                self.stats["blocked_scenes"] += 1
+                log_debug(f"Scene {scene['id']} skipped: carries a blocked tag")
+                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+                continue
             if self.options.skip_missing_removed and scene_has_missing_removed_tag(scene):
                 report["missing_removed"] += 1
                 self.stats["missing_removed_skipped"] += 1
@@ -4411,15 +4422,6 @@ class SyncEngine:
                 log_debug(
                     f"Scene {scene['id']} skipped: StashDB Missing or Removed tag"
                 )
-                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
-                continue
-            if self.blocked_tag_names and any(
-                str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
-                for tag in scene.get("tags") or []
-            ):
-                report["blocked"] += 1
-                self.stats["blocked_scenes"] += 1
-                log_debug(f"Scene {scene['id']} skipped: carries a blocked tag")
                 log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
                 continue
             try:
@@ -6436,6 +6438,10 @@ class SyncEngine:
             studio = scene.get("studio") or {}
             if not isinstance(studio, dict):
                 studio = {}
+            blocked = bool(self.blocked_tag_names) and any(
+                str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
+                for tag in scene.get("tags") or []
+            )
             entries.append(
                 {
                     "local_id": local_id,
@@ -6445,6 +6451,7 @@ class SyncEngine:
                     "date": str(scene.get("date") or ""),
                     "stashdb_url": self._stashdb_scene_url(stash_id),
                     "status": "kept" if has_files else "deleted",
+                    "blocked": blocked,
                 }
             )
             if has_files:
