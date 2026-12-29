@@ -46,11 +46,12 @@ probe     Answer one worth-it stats lookup for the SMASH page ("Worth it?"
           blocks external connections); the result is cached in the
           stashdb_stats plugin setting for the page to pick up. No library
           changes.
-links     Validate a small manual batch of stream links (cached and paced,
-          no credentials/cookies and no StashDB calls) for stream-only
-          subscribed scenes. Only a clear 404/410 marks a link dead and adds
-          the configurable "Dead link" tag; member/rewrite hosts and archive
-          snapshots are skipped, and 429/503 hosts are cooled down.
+links     Validate a small manual batch of each scene's actual watch link
+          (normally the member-area URL; cached and paced, no credentials or
+          cookies and no StashDB calls) for stream-only subscribed scenes.
+          Only a clear 404/410 marks a link dead and adds the configurable
+          "Dead link" tag; archive/metadata links are skipped, login walls
+          stay unverified, and 429/503 hosts are cooled down.
 
 Logging follows the Stash plugin protocol: messages are written to stderr
 prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
@@ -619,21 +620,21 @@ def link_check_is_fresh(entry: Optional[Dict[str, Any]], now: Optional[float] = 
 
 def link_check_candidate_url(
     urls: Sequence[str],
-    studio_urls: Sequence[str],
-    skip_hosts: Iterable[str],
+    member_hosts: Iterable[str] = (),
 ) -> Optional[str]:
-    """The one URL worth checking for a scene, or None when there is none.
+    """The actual watch link worth checking for a scene.
 
-    Studio-host links come first (the page the studio itself owns), then any
-    other public link. Metadata sites, archive snapshots and the member /
-    rewrite hosts are skipped: an archive URL always opens (it is a snapshot,
-    not the studio's live page), and the member host is exactly the one the
-    user does not want hammered.
+    SMASH opens the first non-metadata URL in the scene's ranked URL list;
+    that is normally the rewritten member-area link (``site-ma...`` /
+    ``members...``), then the studio's public page. Member/rewrite hosts are
+    deliberately included: their links are the ones that matter here. A
+    member-host URL wins even if a stale scene has it below a public URL.
+    Archive snapshots and metadata aggregators are skipped; None means the
+    scene has no checkable studio/watch link.
     """
-    wanted: List[str] = []
-    rest: List[str] = []
-    studio_hosts = [host for host in (_host_of(u) for u in studio_urls) if host]
-    skip = {str(host).strip().lower() for host in skip_hosts if str(host).strip()}
+    members = {link_check_member_host(host) for host in member_hosts}
+    members.discard("")
+    fallback: Optional[str] = None
     for raw in urls or []:
         if not isinstance(raw, str):
             continue
@@ -643,14 +644,30 @@ def link_check_candidate_url(
         host = _link_check_host(url)
         if not host or host in ARCHIVE_URL_HOSTS or _host_matches(host, METADATA_URL_HOSTS):
             continue
-        if host in skip or _host_matches(host, skip):
-            continue
-        if _host_matches(host, studio_hosts):
-            wanted.append(url)
-        else:
-            rest.append(url)
-    ordered = wanted + rest
-    return ordered[0] if ordered else None
+        if members and _host_matches(host, members):
+            return url
+        if fallback is None:
+            fallback = url
+    return fallback
+
+
+def link_check_member_host(value: Any) -> str:
+    """Normalize a member/rewrite host setting (bare host or URL) to a host."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    return _link_check_host(text)
+
+
+def link_check_url_is_member(url: str, member_hosts: Iterable[str]) -> bool:
+    host = _link_check_host(url)
+    if not host:
+        return False
+    members = {link_check_member_host(item) for item in member_hosts}
+    members.discard("")
+    return bool(members and _host_matches(host, members))
 
 
 def _parse_retry_after(value: Any) -> Optional[float]:
@@ -674,9 +691,8 @@ def _link_check_request(
 ) -> Tuple[Optional[int], str, Optional[Any], str]:
     """One request, following redirects manually and never into skip hosts.
 
-    Redirects stay limited to a handful of hops and are re-checked against the
-    same public-host and member/rewrite filters as the original URL, so a
-    redirect cannot make the checker hit a login/member host.
+    Redirects stay limited to a handful of hops and each hop is re-checked
+    for a public destination; callers can pass hosts to refuse.
     """
     current = url
     for hop in range(LINK_CHECK_MAX_REDIRECTS + 1):
@@ -719,7 +735,8 @@ def check_http_link(session: Any, url: str, skip_hosts: Optional[Iterable[str]] 
     Only a 404/410 is reported as dead. 401/403, redirects to a login page,
     429, 5xx and transport errors stay unverified - they say nothing about
     whether the page exists behind a login or a transient outage. No cookies
-    or credentials are sent; redirects to member/rewrite hosts are refused.
+    or credentials are sent; member links are checked like any other watch
+    URL, while a login redirect is reported as a login wall.
     """
     headers = {
         "User-Agent": USER_AGENT + " (link check)",
@@ -6399,9 +6416,10 @@ class SyncEngine:
 
         Manual only (the page queues it). The batch is picked least-recently
         checked first and round-robin per host, so a batch never sends a
-        burst of requests to one studio. Archive snapshots and the member /
-        rewrite hosts are skipped - they are either not the studio's live
-        page or exactly the host that should not be hammered.
+        burst of requests to one studio. The candidate is the scene's actual
+        watch link - normally the rewritten member-area URL - so member links
+        are what get validated. Archive snapshots and metadata hosts are
+        skipped; login walls stay unverified.
         """
         batch = max(1, min(self.options.link_batch or LINK_CHECK_DEFAULT_BATCH, LINK_CHECK_MAX_BATCH))
         subscribed = self.stash.find_tag_by_name(self.options.subscribed_tag_name)
@@ -6444,19 +6462,29 @@ class SyncEngine:
             host: entry for host, entry in host_cooldowns.items() if float(entry.get("until") or 0) > now
         }
 
-        # The same hosts collect_ok_hosts() protects: rewrite targets and
-        # each "via member" account's member host.
-        skip_hosts: Set[str] = set()
+        # Member/rewrite hosts: these are the watch links the user cares
+        # about, so include them instead of protecting them from the check.
+        # The checker still uses no cookies/credentials and keeps its strict
+        # pacing and cooldowns.
+        member_hosts: Set[str] = set()
         for rule in self.options.url_rewrites:
-            set_host = str(rule.get("set_host") or "").strip().lower()
+            set_host = link_check_member_host(rule.get("set_host"))
             if set_host:
-                skip_hosts.add(set_host)
-            target_host = _host_of(str(rule.get("target") or ""))
+                member_hosts.add(set_host)
+            target_host = link_check_member_host(rule.get("target"))
             if target_host:
-                skip_hosts.add(target_host)
+                member_hosts.add(target_host)
+        for account in self.state.get("accounts") or []:
+            if not isinstance(account, dict):
+                continue
+            account_host = link_check_member_host(account.get("member_host"))
+            if account_host:
+                member_hosts.add(account_host)
         for target in collect_targets(self.state):
-            if target.get("via_member") and target.get("member_host"):
-                skip_hosts.add(str(target["member_host"]).strip().lower())
+            if target.get("member_host"):
+                host = link_check_member_host(target["member_host"])
+                if host:
+                    member_hosts.add(host)
 
         # One candidate per unique URL; collect every scene that uses it.
         by_url: Dict[str, Dict[str, Any]] = {}
@@ -6464,14 +6492,12 @@ class SyncEngine:
         no_url = 0
         for scene in scenes:
             studio = scene.get("studio") or {}
-            url = link_check_candidate_url(
-                scene.get("urls") or [],
-                studio.get("urls") or [],
-                skip_hosts,
-            )
+            url = link_check_candidate_url(scene.get("urls") or [], member_hosts)
             if not url:
                 no_url += 1
                 continue
+            host = _link_check_host(url)
+            is_member = link_check_url_is_member(url, member_hosts)
             key = link_check_cache_key(url)
             entry = cache.get(key)
             if not self.options.link_force and link_check_is_fresh(entry, now):
@@ -6482,7 +6508,8 @@ class SyncEngine:
                 record = {
                     "key": key,
                     "url": url,
-                    "host": _host_of(url),
+                    "host": host,
+                    "member": is_member,
                     "checked_ts": float((entry or {}).get("checked_ts") or 0),
                     "scene_ids": [],
                     "scene_id": str(scene.get("id")),
@@ -6529,6 +6556,9 @@ class SyncEngine:
             "unknown": 0,
             "fresh_skipped": fresh,
             "cooldown_skipped": cooldown_skipped,
+            "member_checked": 0,
+            "member_dead": 0,
+            "member_alive": 0,
             "no_url": no_url,
             "remaining": 0,
             "cached_urls": len(cache),
@@ -6552,7 +6582,9 @@ class SyncEngine:
             wait = max(wait_global, wait_host, 0.0)
             if wait > 0:
                 time.sleep(wait)
-            result = check_http_link(session, candidate["url"], skip_hosts)
+            result = check_http_link(session, candidate["url"])
+            # Never carry server-set cookies between links.
+            session.cookies.clear()
             last_request_at = time.monotonic()
             last_host_at[host] = last_request_at
             checked_wall = time.time()
@@ -6582,6 +6614,8 @@ class SyncEngine:
             if status == LINK_STATUS_DEAD:
                 report["dead"] += 1
                 dead_scene_ids.update(candidate["scene_ids"])
+                if candidate.get("member"):
+                    report["member_dead"] += 1
                 log_info(
                     f"Link check: DEAD {candidate['url']} (HTTP {result.get('http')}) - "
                     f"{candidate['studio_name'] or 'unknown studio'}"
@@ -6589,10 +6623,14 @@ class SyncEngine:
             elif status == LINK_STATUS_ALIVE:
                 report["alive"] += 1
                 alive_scene_ids.update(candidate["scene_ids"])
+                if candidate.get("member"):
+                    report["member_alive"] += 1
             elif status == LINK_STATUS_RESTRICTED:
                 report["restricted"] += 1
             else:
                 report["unknown"] += 1
+            if candidate.get("member"):
+                report["member_checked"] += 1
             report["checked"] += 1
             report["results"].append(
                 {
@@ -6603,6 +6641,7 @@ class SyncEngine:
                     "studio": candidate["studio_name"],
                     "url": candidate["url"],
                     "host": host,
+                    "member": bool(candidate.get("member")),
                     "status": status,
                     "http": result.get("http"),
                     "detail": result.get("detail") or "",

@@ -78,18 +78,19 @@ tasks:
       mode: rewrite
   - name: Check Stream Links
     description: >-
-      Validate a small batch of stream links for subscribed scenes without a
-      local file. Manual and opt-in: the SMASH page's "Check links" buttons
-      queue it for one studio or for the next batch across the catalog. Each
-      URL is requested at most once per run, with one request at a time
-      (two seconds apart globally, four seconds per host), and results are
-      cached (dead links are retried after a week, working ones after a
-      month). The check uses a fresh session with no cookies or credentials,
-      refuses private/local URLs and redirects into member/rewrite hosts, and
-      skips archive snapshots. Only a clear 404/410 marks a link dead, while
-      login walls, 429/503 (which park the host for a day) and server errors
-      stay unverified. Dead scenes get the "Dead link" tag, removed again
-      when a later check finds the link working. Makes no StashDB calls.
+      Validate a small batch of the actual watch links (normally the
+      rewritten member-area link) for subscribed scenes without a local file.
+      Manual and opt-in: the SMASH page's "Check links" buttons queue it for
+      one studio or for the next batch across the catalog. Each URL is
+      requested at most once per run, with one request at a time (two seconds
+      apart globally, four seconds per host), and results are cached (dead
+      links are retried after a week, working ones after a month). The check
+      uses a fresh session with no cookies or credentials, refuses
+      private/local URLs, and skips archive snapshots and metadata hosts;
+      login redirects stay login walls. Only a clear 404/410 marks a link
+      dead, while 429/503 park the host for a day and other errors stay
+      unverified. Dead scenes get the "Dead link" tag, removed again when a
+      later check finds the link working. Makes no StashDB calls.
     defaultArgs:
       mode: links
   - name: Export Coverage & Missing List

@@ -46,10 +46,11 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
   next sync cannot re-import it. Local-file scenes are kept unless you
   explicitly tick **Delete local files too**.
 - **Careful manual link validation.**
-  A **Check links** button (whole next batch, or one studio) validates stream
-  links with a cache, strict pacing, no credentials/cookies, member-host and
-  archive protection, and 429/503 host cooldowns. Only a clear 404/410 marks
-  a scene `Dead link`.
+  A **Check links** button (whole next batch, or one studio) validates each
+  scene's actual watch link - normally the member-area link - with a cache,
+  strict pacing, no credentials/cookies, archive/metadata protection, and
+  429/503 host cooldowns. The panel lists failed/unverified member links from
+  the last run; only a clear 404/410 marks a scene `Dead link`.
 - **Blocked tags.**
   A tag selector for content you do not want to see: scenes carrying a
   blocked tag are skipped on import, and fileless ones already imported are
@@ -588,23 +589,25 @@ route to:
   configurable; clear it to stop tagging). All three names are configurable.
 * **Link validation** - a manual **Check links (next N)** button at the top
   of the panel, plus **Check links** on every studio row, queues the **Check
-  Stream Links** task; nothing crawls automatically. It picks one candidate
-  URL per stream-only scene (the studio's own domain first, then other public
-  links; metadata hosts, archive snapshots, and member/rewrite hosts are
-  skipped) and checks at most 20 links per run by default (max 100). To stay
-  polite and avoid account/API bans:
+  Stream Links** task; nothing crawls automatically. It checks the scene's
+  actual watch link - normally the rewritten member-area link
+  (`site-ma...` / `members...`), then the studio's public page - and checks
+  at most 20 links per run by default (max 100). Member/rewrite hosts are
+  included (they are the links this is meant to verify); metadata sites and
+  archive snapshots are skipped. To stay polite and avoid account/API bans:
   * one request at a time, two seconds apart globally and four seconds per
     host, using HEAD then a ranged GET only when HEAD is refused;
   * a fresh session with **no cookies or credentials**, no StashDB calls,
-    private/local URLs rejected, redirects capped and refused into
-    member/rewrite hosts;
+    private/local URLs rejected and redirects capped;
   * results cached (dead links rechecked after 7 days, alive after 30 days,
     login walls/errors after 3 days); a 429/503 parks the host for a day (or
     its `Retry-After`, capped at a week);
-  * only a clear 404/410 is marked dead - login walls (401/403), 429s, 5xx
-    and transport errors stay unverified; a later alive check removes the
-    `Dead link` tag. **Dead links** gets its own group in the panel with the
-    last check time and per-scene status chips.
+  * only a clear 404/410 is marked dead - login walls (401/403 or a redirect
+    to a login page), 429s, 5xx and transport errors stay unverified; a
+    later alive check removes the `Dead link` tag. The panel's **Link check
+    issues** block lists the last run's non-alive results (each marked
+    `member link` where applicable) with a direct link to the scene and the
+    checked URL, and **Dead links** gets its own group for tagged scenes.
 * **Report** - a **Broken or missing links** panel (its own section, next to
   the coverage report) shows a totals line with percentages of the whole
   subscribed catalog (the header badge carries the overall share) plus
@@ -817,7 +820,7 @@ plugins/smash/
 | Fetch Studio Images | `studio_images` | Fill the covered studios' missing StashDB logos (the same backfill each sync runs) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
-| Check Stream Links | `links` | Manual paced batch link validation (cached, no credentials or StashDB calls; 404/410 gets the `Dead link` tag), queued from the Broken or missing links panel |
+| Check Stream Links | `links` | Manual paced batch validation of each scene's actual watch/member link (cached, no credentials or StashDB calls; 404/410 gets the `Dead link` tag), queued from the Broken or missing links panel |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
 | Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count), cached in `stashdb_stats`; no library changes |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |

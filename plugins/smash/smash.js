@@ -7419,14 +7419,18 @@
     function linkCheckSummary() {
       var ranAt = String(linkReport.ran_at || "");
       if (!ranAt) {
-        return "No link check yet. Manual only - checks a small paced batch (one request at a time, never member hosts, cached).";
+        return "No link check yet. Manual only - checks a small paced batch of the scene's actual watch/member link (cached, no cookies).";
       }
       var bits = [];
       if (linkReport.checked != null) {
         bits.push(
           "last check: " +
             formatCount(linkReport.checked) +
-            " checked, " +
+            " checked" +
+            (linkReport.member_checked != null
+              ? " (" + formatCount(linkReport.member_checked) + " member link" + (linkReport.member_checked === 1 ? "" : "s") + ")"
+              : "") +
+            ", " +
             formatCount(linkReport.alive || 0) +
             " alive, " +
             formatCount(linkReport.dead || 0) +
@@ -7452,43 +7456,128 @@
       return bits.join(" \u00b7 ");
     }
 
-    function linkCheckChip(scene) {
-      var row = scene && scene.id != null ? linkResultsByScene[String(scene.id)] : null;
+    function linkCheckChipForRow(row) {
       if (!row) {
         return null;
       }
       var status = String(row.status || "");
+      var prefix = row.member ? "member " : "";
+      var label = row.member ? "Member link check" : "Link check";
+      var when = String(row.checked_at || "").slice(0, 16).replace("T", " ");
+      var urlNote = row.url ? " - " + row.url : "";
       if (status === "dead") {
         return h(
           "span",
           {
             className: "sm-host-chip sm-chip-dead",
             title:
-              "Checked " +
-              String(row.checked_at || "").slice(0, 16).replace("T", " ") +
+              label +
+              " " +
+              when +
               " - HTTP " +
               (row.http != null ? row.http : "?") +
               " (" +
               (row.detail || "dead") +
-              ")",
+              ")" +
+              urlNote,
           },
-          "dead " + (row.http != null ? row.http : "")
+          prefix + "dead " + (row.http != null ? row.http : "")
         );
       }
       if (status === "restricted") {
         return h(
           "span",
-          { className: "sm-host-chip", title: "Login wall - the page may exist behind it: " + (row.detail || "") },
-          "login wall"
+          {
+            className: "sm-host-chip",
+            title: label + " " + when + " - login wall, the page may exist behind it: " + (row.detail || "") + urlNote,
+          },
+          prefix + "login wall"
         );
       }
       if (status === "alive") {
-        return h("span", { className: "sm-host-chip", title: "Last check returned HTTP " + (row.http || "200") }, "alive");
+        return h(
+          "span",
+          {
+            className: "sm-host-chip",
+            title: label + " " + when + " - returned HTTP " + (row.http || "200") + urlNote,
+          },
+          prefix + "alive"
+        );
       }
       return h(
         "span",
-        { className: "sm-host-chip", title: "Could not verify: " + (row.detail || "no answer") },
-        "unverified"
+        {
+          className: "sm-host-chip",
+          title: label + " " + when + " - could not verify: " + (row.detail || "no answer") + urlNote,
+        },
+        prefix + "unverified"
+      );
+    }
+
+    function linkCheckChip(scene) {
+      var row = scene && scene.id != null ? linkResultsByScene[String(scene.id)] : null;
+      return row ? linkCheckChipForRow(row) : null;
+    }
+
+    /* The last run's non-alive results, straight from the stored report -
+       an easy shortlist of member links that failed or need a human look. */
+    function linkCheckIssuesBlock() {
+      var rows = parseJsonList(linkReport.results).filter(function (row) {
+        return row && row.status && row.status !== "alive";
+      });
+      if (!rows.length) {
+        return null;
+      }
+      return h(
+        "div",
+        { className: "sm-linkcheck-issues", key: "linkcheck-issues" },
+        h(
+          "div",
+          { className: "sm-linkcheck-head sm-linkcheck-issues-head" },
+          h("span", { className: "name" }, "Link check issues"),
+          h("span", { className: "num" }, formatCount(rows.length) + (rows.length === 1 ? " scene" : " scenes")),
+          h(
+            "span",
+            { className: "sm-small sm-muted" },
+            "last check - login walls are unverified, not proven dead"
+          )
+        ),
+        rows.map(function (row, index) {
+          var sceneId = row.scene_id != null ? String(row.scene_id) : "";
+          var url = String(row.url || "");
+          return h(
+            "div",
+            { key: "link-issue-" + sceneId + "-" + index, className: "sm-linkcheck-scene" },
+            sceneId
+              ? h(
+                  "a",
+                  {
+                    className: "t sm-linkcheck-title-link",
+                    href: window.location.origin + "/scenes/" + sceneId,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                  },
+                  row.title || "Scene " + sceneId
+                )
+              : h("span", { className: "t" }, row.title || "Scene"),
+            row.member ? h("span", { className: "sm-flag-chip" }, "member link") : null,
+            row.host ? h("span", { className: "sm-host-chip" }, row.host) : null,
+            linkCheckChipForRow(row),
+            url
+              ? h(
+                  "a",
+                  {
+                    className: "sm-linkcheck-open",
+                    href: url,
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    title: "Open the checked link in a new tab",
+                  },
+                  "Link \u2197"
+                )
+              : null
+          );
+        })
       );
     }
 
@@ -10248,7 +10337,7 @@
                 className: "sm-studios-toggle sm-small",
                 disabled: linkBusy || !studio.id,
                 title:
-                  "Check this studio's stream links in a paced batch (never member hosts, cached, max " +
+                  "Check this studio's actual watch/member links in a paced batch (cached, no cookies, max " +
                   linkBatch +
                   " per run)",
                 onClick: function () {
@@ -11080,10 +11169,10 @@
             className: "sm-small",
             disabled: linkBusy,
             title:
-              "Check the next batch of stream links (at most " +
+              "Check the next batch of actual watch/member links (at most " +
               linkBatch +
               " per run). Manual only: one request at a time, " +
-              "paced per host, cached; member/rewrite hosts and archive snapshots are skipped.",
+              "paced per host, cached, no cookies; archive and metadata links are skipped.",
             onClick: function () {
               runLinkCheck({});
             },
@@ -11092,6 +11181,7 @@
         ),
         h("span", { className: "sm-small sm-muted" }, linkCheckSummary())
       ),
+      linkCheckIssuesBlock(),
       flaggedBlock(),
       groupBlock("dead"),
       groupBlock("offsite"),
