@@ -12111,7 +12111,9 @@
     }
 
     function queueCleanup(args) {
-      setPreview(null);
+      /* Keep the preview list on screen while the task runs - the user can
+         see what is being cleaned and does not lose the list to a blank
+         panel that looks like a reload. */
       if (onRunCleanup) {
         onRunCleanup(args || {});
       }
@@ -12197,7 +12199,6 @@
               ) {
                 return;
               }
-              setPreview(null);
               queueCleanup({});
             },
           },
