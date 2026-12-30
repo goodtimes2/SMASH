@@ -755,6 +755,8 @@ SMASH handles `Missing or Removed` as unavailable by default:
 * **See what was skipped** - the panel lists the scenes skipped by the last
   sync with title, studio, date and a direct **StashDB** link, plus a filter
   box, so you can check the tag or fix a scene that was marked by mistake.
+  Network and scene groups start folded; **Show studios** / **Hide all
+  studios** rolls them up or down in one click.
 * **Optional cleanup** - for scenes imported before this check existed, use
   **Preview cleanup** to load a filterable list of local matches grouped by
   network, sub-studio and studio - the same folding flow as the broken-links
@@ -767,10 +769,12 @@ SMASH handles `Missing or Removed` as unavailable by default:
   also carry one of your **Blocked tags** are marked `blocked tag`; blocked
   wins over Missing or Removed as the skip reason. **Clean up existing** then queues
   **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
-  local files are kept (your downloads are untouched) and listed with their
-  StashDB links. Each network, sub-studio and studio row in the preview also
-  has its own **Clean up** action, which limits the deletion to that studio
-  and its sub-studios. The task makes no StashDB calls.
+  local files are kept (your downloads are untouched) and listed separately
+  under a collapsed **Kept with local files** section with their StashDB
+  links, so the deleted result stays the main list. Each network, sub-studio
+  and studio row in the preview also has its own **Clean up** action, which
+  limits the deletion to that studio and its sub-studios. The task makes no
+  StashDB calls.
 
 ### "Worth it?" stats
 

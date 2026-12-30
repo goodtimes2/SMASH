@@ -1360,6 +1360,23 @@ a.sm-coverage-link:hover {
   margin-left: 1.5rem;
 }
 
+/* Local-file scenes are kept by the cleanup, not deleted - show them in a
+   quiet, rolled-up sub-section below the deleted list instead. */
+.sm-missing-removed-kept {
+  margin-top: 0.6rem;
+  padding: 0.45rem 0.55rem 0.55rem;
+  border: 1px dashed var(--sm-border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.sm-missing-removed-kept-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .sm-chip-dead {
   border-color: rgba(248, 113, 113, 0.5);
   color: #fca5a5;

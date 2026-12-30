@@ -100,10 +100,11 @@ tasks:
       Optional cleanup for scenes already imported with StashDB's "Missing
       or Removed" tag (scenes no longer available from their original studio
       or whose studio no longer exists). Fileless matches are deleted; scenes
-      with local files are kept. The preview's studio rows can also queue it
-      for one studio (and its sub-studios) via a studio_id task argument.
-      Saves the affected list, including StashDB scene links, to the SMASH
-      page so you can inspect or fix them. Makes no StashDB calls.
+      with local files are kept and listed separately on the page. The
+      preview's studio rows can also queue it for one studio (and its
+      sub-studios) via a studio_id task argument. Saves the affected list,
+      including StashDB scene links, to the SMASH page so you can inspect or
+      fix them. Makes no StashDB calls.
     defaultArgs:
       mode: cleanup_missing
   - name: Export Coverage & Missing List
@@ -235,8 +236,9 @@ settings:
     description: >-
       Result of the last "Clean Up Missing or Removed" run: fileless scenes
       deleted, local-file scenes kept, and the affected scene list with
-      StashDB links. Rendered on the SMASH page's Missing or Removed panel.
-      Do not edit by hand.
+      StashDB links. The page splits the deleted scenes from the kept
+      local-file scenes. Rendered on the SMASH page's Missing or Removed
+      panel. Do not edit by hand.
     type: STRING
   locked_tag_name:
     displayName: Locked tag name

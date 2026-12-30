@@ -11539,9 +11539,9 @@
     var expandedState = useState({});
     var expandedStudios = expandedState[0];
     var setExpandedStudios = expandedState[1];
-    var collapsedState = useState({});
-    var collapsedNetworks = collapsedState[0];
-    var setCollapsedNetworks = collapsedState[1];
+    var networksState = useState({});
+    var expandedNetworks = networksState[0];
+    var setExpandedNetworks = networksState[1];
     var limitState = useState({});
     var studioLimits = limitState[0];
     var setStudioLimits = limitState[1];
@@ -11853,7 +11853,7 @@
       var ownScenes = studio.scenes || studio.ownScenes || [];
       var kids = children || [];
       var isOpen = !!expandedStudios[studioId];
-      var collapsed = !!collapsedNetworks[studioId];
+      var networkOpen = !!expandedNetworks[studioId];
       var total = ownScenes.length + kids.reduce(function (sum, child) {
         return sum + child.scenes.length;
       }, 0);
@@ -11872,10 +11872,10 @@
                 type: "button",
                 className: "sm-studios-toggle sm-small",
                 onClick: function () {
-                  toggleMap(setCollapsedNetworks, studioId);
+                  toggleMap(setExpandedNetworks, studioId);
                 },
               },
-              collapsed ? "Show sub-studios" : "Hide sub-studios"
+              networkOpen ? "Hide sub-studios" : "Show sub-studios"
             )
           : null,
         h("span", { className: "sm-grow" }),
@@ -11938,12 +11938,33 @@
           )
         );
       }
-      if (isNetwork && kids.length && !collapsed) {
+      if (isNetwork && kids.length && networkOpen) {
         kids.forEach(function (child) {
           rows = rows.concat(renderStudioRow(child, false, []));
         });
       }
       return rows;
+    }
+
+    var hasNetworkGroups = blocks.some(function (block) {
+      return block.children.length > 0;
+    });
+    var anyStudioOpen =
+      Object.keys(expandedStudios).length > 0 || Object.keys(expandedNetworks).length > 0;
+
+    function collapseAllStudios() {
+      setExpandedStudios({});
+      setExpandedNetworks({});
+    }
+
+    function expandAllStudios() {
+      var next = {};
+      blocks.forEach(function (block) {
+        if (block.children.length) {
+          next[block.id] = true;
+        }
+      });
+      setExpandedNetworks(next);
     }
 
     return h(
@@ -11971,7 +11992,27 @@
             formatCount(scenes.length) +
             " scene" +
             (scenes.length === 1 ? "" : "s")
-        )
+        ),
+        hasNetworkGroups || anyStudioOpen
+          ? h(
+              Fragment,
+              null,
+              h("span", { className: "sm-grow" }),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  className: "sm-small",
+                  title: anyStudioOpen
+                    ? "Collapse every studio row and its scenes"
+                    : "Expand every network's sub-studios (scenes stay collapsed)",
+                  onClick: anyStudioOpen ? collapseAllStudios : expandAllStudios,
+                },
+                anyStudioOpen ? "Hide all studios" : "Show studios"
+              )
+            )
+          : null
       ),
       filtered.length
         ? blocks.map(function (block) {
@@ -12007,15 +12048,29 @@
     var previewBusyState = useState(false);
     var previewBusy = previewBusyState[0];
     var setPreviewBusy = previewBusyState[1];
+    var keptOpenState = useState(false);
+    var keptOpen = keptOpenState[0];
+    var setKeptOpen = keptOpenState[1];
     var skip = settingSkipMissingRemoved(settings);
     var skippedReport = parseJsonMap(settings.missing_removed_report);
     var cleanupReport = parseJsonMap(settings.missing_removed_cleanup_report);
     var skippedScenes = parseJsonList(skippedReport.scenes);
     var cleanupScenes = parseJsonList(cleanupReport.scenes);
+    var cleanupKeptScenes = cleanupScenes.filter(function (scene) {
+      return scene && scene.status === "kept";
+    });
+    var cleanupDeletedScenes = cleanupScenes.filter(function (scene) {
+      return !scene || scene.status !== "kept";
+    });
     var skippedCount =
       skippedReport.count != null ? toInt(skippedReport.count, skippedScenes.length) : skippedScenes.length;
     var cleanupDeleted = toInt(cleanupReport.deleted, 0);
     var cleanupKept = toInt(cleanupReport.kept, 0);
+
+    /* A fresh cleanup report opens with the kept list rolled up. */
+    useEffect(function () {
+      setKeptOpen(false);
+    }, [cleanupReport.finished_at]);
 
     function loadPreview() {
       if (previewBusy) {
@@ -12264,6 +12319,7 @@
             ),
             preview.scenes && preview.scenes.length
               ? h(MissingRemovedSceneList, {
+                  key: "missing-removed-preview-list",
                   scenes: preview.scenes,
                   preview: true,
                   settings: settings,
@@ -12294,6 +12350,7 @@
             ),
             skippedScenes.length
               ? h(MissingRemovedSceneList, {
+                  key: "missing-removed-skipped-list",
                   scenes: skippedScenes,
                   settings: settings,
                   shared: props.shared,
@@ -12339,12 +12396,71 @@
                   "No local \u201cMissing or Removed\u201d tag was found - nothing to clean up."
                 )
               : cleanupScenes.length
-              ? h(MissingRemovedSceneList, {
-                  scenes: cleanupScenes,
-                  settings: settings,
-                  shared: props.shared,
-                  boxInfo: boxInfo,
-                })
+              ? h(
+                  Fragment,
+                  { key: "missing-removed-cleanup-sections" },
+                  cleanupDeletedScenes.length
+                    ? h(MissingRemovedSceneList, {
+                        key: "missing-removed-cleanup-deleted",
+                        scenes: cleanupDeletedScenes,
+                        settings: settings,
+                        shared: props.shared,
+                        boxInfo: boxInfo,
+                      })
+                    : h(
+                        "div",
+                        { className: "sm-small sm-muted" },
+                        "No fileless scenes were deleted in this run."
+                      ),
+                  cleanupKeptScenes.length
+                    ? h(
+                        "div",
+                        { key: "missing-removed-kept", className: "sm-missing-removed-kept" },
+                        h(
+                          "div",
+                          { className: "sm-missing-removed-kept-head" },
+                          h(
+                            "span",
+                            { className: "sm-small" },
+                            h("strong", null, "Kept with local files"),
+                            h(
+                              "span",
+                              { className: "sm-muted" },
+                              " \u00b7 " +
+                                formatCount(cleanupKeptScenes.length) +
+                                " scene" +
+                                (cleanupKeptScenes.length === 1 ? "" : "s") +
+                                " not deleted - this report is a snapshot from cleanup time"
+                            )
+                          ),
+                          h("span", { className: "sm-grow" }),
+                          h(
+                            Button,
+                            {
+                              variant: "link",
+                              size: "sm",
+                              className: "sm-small",
+                              onClick: function () {
+                                setKeptOpen(function (prev) {
+                                  return !prev;
+                                });
+                              },
+                            },
+                            keptOpen ? "Hide kept scenes" : "Show kept scenes"
+                          )
+                        ),
+                        keptOpen
+                          ? h(MissingRemovedSceneList, {
+                              key: "missing-removed-cleanup-kept",
+                              scenes: cleanupKeptScenes,
+                              settings: settings,
+                              shared: props.shared,
+                              boxInfo: boxInfo,
+                            })
+                          : null
+                      )
+                    : null
+                )
               : h("div", { className: "sm-small sm-muted" }, "No scenes needed cleanup.")
           )
         : null
