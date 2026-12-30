@@ -755,8 +755,8 @@ SMASH handles `Missing or Removed` as unavailable by default:
 * **See what was skipped** - the panel lists the scenes skipped by the last
   sync with title, studio, date and a direct **StashDB** link, plus a filter
   box, so you can check the tag or fix a scene that was marked by mistake.
-  Network and scene groups start folded; **Show studios** / **Hide all
-  studios** rolls them up or down in one click.
+  Network and scene groups start folded; **Expand all** / **Collapse all**
+  opens or rolls up the whole list in one click.
 * **Optional cleanup** - for scenes imported before this check existed, use
   **Preview cleanup** to load a filterable list of local matches grouped by
   network, sub-studio and studio - the same folding flow as the broken-links

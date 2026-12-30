@@ -11848,7 +11848,7 @@
       );
     }
 
-    function renderStudioRow(studio, isNetwork, children) {
+    function renderStudioRow(studio, isNetwork, children, isChild) {
       var studioId = String(studio.id);
       var ownScenes = studio.scenes || studio.ownScenes || [];
       var kids = children || [];
@@ -11861,10 +11861,20 @@
         "div",
         {
           key: "missing-removed-studio-" + studioId,
-          className: "sm-coverage-row " + (isNetwork ? "sm-coverage-network" : "sm-coverage-child"),
+          className:
+            "sm-coverage-row " +
+            (isNetwork
+              ? "sm-coverage-network"
+              : isChild
+              ? "sm-coverage-child"
+              : "sm-missing-removed-studio"),
         },
         studioLink(studioId, studio.name),
-        isNetwork ? h("span", { className: "sm-entry-kind" }, "network") : null,
+        isNetwork
+          ? h("span", { className: "sm-entry-kind" }, "network")
+          : isChild
+          ? null
+          : h("span", { className: "sm-entry-kind" }, "studio"),
         kids.length
           ? h(
               "button",
@@ -11940,7 +11950,7 @@
       }
       if (isNetwork && kids.length && networkOpen) {
         kids.forEach(function (child) {
-          rows = rows.concat(renderStudioRow(child, false, []));
+          rows = rows.concat(renderStudioRow(child, false, [], true));
         });
       }
       return rows;
@@ -11958,13 +11968,23 @@
     }
 
     function expandAllStudios() {
-      var next = {};
+      var networks = {};
+      var studios = {};
       blocks.forEach(function (block) {
         if (block.children.length) {
-          next[block.id] = true;
+          networks[block.id] = true;
         }
+        if (block.ownScenes.length) {
+          studios[block.id] = true;
+        }
+        block.children.forEach(function (child) {
+          if (child.scenes.length) {
+            studios[child.id] = true;
+          }
+        });
       });
-      setExpandedNetworks(next);
+      setExpandedNetworks(networks);
+      setExpandedStudios(studios);
     }
 
     return h(
@@ -12005,11 +12025,11 @@
                   size: "sm",
                   className: "sm-small",
                   title: anyStudioOpen
-                    ? "Collapse every studio row and its scenes"
-                    : "Expand every network's sub-studios (scenes stay collapsed)",
+                    ? "Collapse every network, sub-studio and scene group"
+                    : "Expand every network, sub-studio and scene group",
                   onClick: anyStudioOpen ? collapseAllStudios : expandAllStudios,
                 },
-                anyStudioOpen ? "Hide all studios" : "Show studios"
+                anyStudioOpen ? "Collapse all" : "Expand all"
               )
             )
           : null
