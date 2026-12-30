@@ -2573,7 +2573,7 @@
        stay, so this refines the view instead of replacing it. */
     var criterion = tag && tag.id != null ? tagIncludesCriterion([tag]) : null;
     var isActive = searchHasCriterion(location.search, criterion);
-    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
+    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive, location.pathname) : null;
 
     var button = h(
       Button,
@@ -2618,7 +2618,7 @@
       value: { value: 0 },
     });
     var isActive = searchHasCriterion(location.search, criterion);
-    var targetUrl = sceneUrlWithCriterion(location.search, criterion, isActive);
+    var targetUrl = sceneUrlWithCriterion(location.search, criterion, isActive, location.pathname);
 
     var button = h(
       Button,
@@ -2654,7 +2654,7 @@
 
     var criterion = tag && tag.id != null ? tagIncludesCriterion([tag]) : null;
     var isActive = searchHasCriterion(location.search, criterion);
-    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive) : null;
+    var targetUrl = criterion ? sceneUrlWithCriterion(location.search, criterion, isActive, location.pathname) : null;
 
     var button = h(
       Button,
@@ -2782,13 +2782,25 @@
     }
   }
 
+  /* The scenes list lives at /scenes, but also under a studio, tag,
+     performer or group route (/studios/459/scenes). Keep that route so a
+     toolbar toggle refines the page the user is already on instead of
+     jumping to the main scenes search. */
+  function scenesListBase(pathname) {
+    var path = String(pathname || "");
+    if (/\/scenes\/?$/.test(path)) {
+      return path.replace(/\/+$/, "");
+    }
+    return "/scenes";
+  }
+
   /* The scenes list URL with the given criteria dropped (decoded forms, so
      a URL Stash has re-encoded matches) and one optional criterion added.
      Every other criterion (a search term, a saved filter's tags, a studio
      filter) and list option stays, so a toggle refines the view instead of
      replacing it; the page number is dropped so the result starts on page
      one. */
-  function sceneUrlWithCriteria(search, removeCriteria, addCriterion) {
+  function sceneUrlWithCriteria(search, removeCriteria, addCriterion, pathname) {
     function decoded(value) {
       if (!value) {
         return "";
@@ -2825,14 +2837,15 @@
     }
     params.delete("p");
     var query = params.toString();
-    return query ? "/scenes?" + query : "/scenes";
+    var base = scenesListBase(pathname);
+    return query ? base + "?" + query : base;
   }
 
   /* One criterion in or out - the subscription toggles' shorthand. */
-  function sceneUrlWithCriterion(search, criterion, remove) {
+  function sceneUrlWithCriterion(search, criterion, remove, pathname) {
     return remove
-      ? sceneUrlWithCriteria(search, [criterion], null)
-      : sceneUrlWithCriteria(search, [], criterion);
+      ? sceneUrlWithCriteria(search, [criterion], null, pathname)
+      : sceneUrlWithCriteria(search, [], criterion, pathname);
   }
 
   /* The scenes toolbar's link-state toggles: "Hide broken" goes to the
@@ -2865,7 +2878,12 @@
        filter never carries an include and an exclude of the same tags
        (which would match nothing). */
     var targetUrl = criterion
-      ? sceneUrlWithCriteria(location.search, [hideCriterion, showCriterion], isActive ? null : criterion)
+      ? sceneUrlWithCriteria(
+          location.search,
+          [hideCriterion, showCriterion],
+          isActive ? null : criterion,
+          location.pathname
+        )
       : null;
     var names = tags
       .map(function (tag) {

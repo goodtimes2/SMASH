@@ -429,15 +429,17 @@ identify by URL* or assign the file; the plugin will detect
 
 ### Filter integration
 
-* Click **Subscribed Only** in the scenes toolbar to jump to a scene list
-  filtered by the `Subscribed` tag. **Local only** narrows the same view to
+* Click **Subscribed Only** in the scenes toolbar to filter the current
+  scene list by the `Subscribed` tag. **Local only** narrows the same view to
   the scenes that have a local file (a file-count criterion, no tags
   involved); it refines the current filter and clicks off the same way.
 * Click **Missing downloads** to see subscribed scenes with no local file
-  (the `Missing` tag).
-* Both are refinements: when a search or another filter is already applied
-  they add their tag criterion to it (and clicking the active toggle takes
-  only that criterion off again), so the current view is never replaced.
+  (the `Missing` tag) in the current list.
+* All of these are refinements: when a search or another filter is already
+  applied they add their tag criterion to it (and clicking the active toggle
+  takes only that criterion off again). They stay on the page you are viewing
+  - including a studio, tag, performer or group's Scenes tab - so the studio
+  view is never replaced by the main scenes search.
 * Or click the **Subscribed** tag itself, or use `Sub: <account>` tags to
   filter per account.
 * Use the `Off-site link` and `No link` tags to find scenes whose watch
