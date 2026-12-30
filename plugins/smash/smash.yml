@@ -1,6 +1,6 @@
 name: SMASH (Subscription Manager And Stream Handler)
 description: Manage subscriptions to StashDB studios/networks, import metadata-only scenes for the subscriptions you enable, keep a "Subscribed" tag in sync, and open the external scene URL when a scene has no local file instead of playing.
-version: 26.12.28
+version: 26.12.28.2
 url: https://github.com/goodtimes2/SMASH
 # Raw interface: task input is received as JSON on stdin (server_connection + args).
 interface: raw
@@ -15,8 +15,10 @@ tasks:
       Import or update metadata-only scenes (performers, tags and studio
       links) for every enabled subscription, then keep the subscription tags
       in sync. Scenes carrying a blocked tag (see the "Blocked tags" panel on
-      the SMASH page) are skipped on import, and already-imported ones are
-      cleaned up by the tag reconcile at the end of the run. Cover images are
+      the SMASH page) or StashDB's "Missing or Removed" tag (see the "Missing
+      or Removed" panel; can be switched off) are skipped on import, and
+      already-imported blocked scenes are cleaned up by the tag reconcile at
+      the end of the run. Cover images are
       fetched by the separate "Fetch Cover Images" task, which this sync
       queues automatically at the end (turn that off with the "Fetch covers
       after each sync" setting). Missing studio logos and performer photos
@@ -76,6 +78,34 @@ tasks:
       "Repair URLs" button next to the sync controls.
     defaultArgs:
       mode: rewrite
+  - name: Check Stream Links
+    description: >-
+      Validate a small batch of the actual watch links (normally the
+      rewritten member-area link) for subscribed scenes without a local file.
+      Manual and opt-in: the SMASH page's "Check links" buttons queue it for
+      one studio or for the next batch across the catalog. Each URL is
+      requested at most once per run, with one request at a time (two seconds
+      apart globally, four seconds per host), and results are cached (dead
+      links are retried after a week, working ones after a month). The check
+      uses a fresh session with no cookies or credentials, refuses
+      private/local URLs, and skips archive snapshots and metadata hosts;
+      login redirects stay login walls. Only a clear 404/410 marks a link
+      dead, while 429/503 park the host for a day and other errors stay
+      unverified. Dead scenes get the "Dead link" tag, removed again when a
+      later check finds the link working. Makes no StashDB calls.
+    defaultArgs:
+      mode: links
+  - name: Clean Up Missing or Removed
+    description: >-
+      Optional cleanup for scenes already imported with StashDB's "Missing
+      or Removed" tag (scenes no longer available from their original studio
+      or whose studio no longer exists). Fileless matches are deleted; scenes
+      with local files are kept. The preview's studio rows can also queue it
+      for one studio (and its sub-studios) via a studio_id task argument.
+      Saves the affected list, including StashDB scene links, to the SMASH
+      page so you can inspect or fix them. Makes no StashDB calls.
+    defaultArgs:
+      mode: cleanup_missing
   - name: Export Coverage & Missing List
     description: >-
       Compute downloaded-vs-subscribed coverage for every enabled account
@@ -101,7 +131,9 @@ tasks:
       Answer one studio/network "worth it?" lookup for the SMASH page:
       catalog size, scenes released in the last 30 days, the latest release
       date, per-decade catalog counts and (when the page asks for it)
-      scenes released since a date. The
+      scenes released since a date. StashDB scenes tagged "Missing or
+      Removed" are excluded from those counts and reported as a separate
+      excluded total. The
       page's "Worth it?" buttons queue this task because the browser cannot
       reach StashDB directly (Stash's CSP blocks external connections);
       results are cached in the stashdb_stats plugin setting under
@@ -182,6 +214,30 @@ settings:
       content). Powers the "Missing downloads" filter in the scenes toolbar.
       Defaults to "Missing".
     type: STRING
+  skip_missing_removed:
+    displayName: Skip Missing or Removed scenes
+    description: >-
+      When enabled (default), the sync skips StashDB scenes tagged "Missing
+      or Removed" - StashDB's marker for scenes no longer available from
+      their original studio or whose studio no longer exists. Skipped scenes
+      are listed on the SMASH page with links to StashDB so you can inspect
+      or fix them. Turn off to import/update them like any other scene.
+    type: BOOLEAN
+  missing_removed_report:
+    displayName: Missing or Removed report (JSON, managed by the sync task)
+    description: >-
+      Scenes skipped by the last sync because StashDB tags them "Missing or
+      Removed", with title, studio, date and StashDB scene link. Rendered on
+      the SMASH page's Missing or Removed panel. Do not edit by hand.
+    type: STRING
+  missing_removed_cleanup_report:
+    displayName: Missing or Removed cleanup report (JSON, managed by the cleanup task)
+    description: >-
+      Result of the last "Clean Up Missing or Removed" run: fileless scenes
+      deleted, local-file scenes kept, and the affected scene list with
+      StashDB links. Rendered on the SMASH page's Missing or Removed panel.
+      Do not edit by hand.
+    type: STRING
   locked_tag_name:
     displayName: Locked tag name
     description: >-
@@ -205,6 +261,40 @@ settings:
       URLs, or metadata sites such as theporndb/data18/iafd only). Powers the
       "No link" group in the "Broken or missing links" section on the SMASH
       page. Defaults to "No link".
+    type: STRING
+  dead_link_tag_name:
+    displayName: Dead link tag name
+    description: >-
+      Tag applied by the "Check Stream Links" task to scenes whose checked
+      stream link returned 404 or 410, and removed again when a later check
+      finds it working. Clear the name to stop the tag being applied (the
+      task still records results in the page's link-check summary). Defaults
+      to "Dead link".
+    type: STRING
+  link_check_batch:
+    displayName: Links per manual check
+    description: >-
+      How many links one "Check links" run may validate (default 20, maximum
+      100). Runs are paced (one request at a time, two seconds apart
+      globally and four seconds per host) and cached, so a larger batch is
+      slower rather than heavier on the studios. The page's buttons use this
+      batch size.
+    type: NUMBER
+  link_check_cache:
+    displayName: Link check cache (JSON, managed by the task)
+    description: >-
+      Per-URL results of the "Check Stream Links" task. Fresh results are
+      skipped on the next run (dead links for a week, working ones for a
+      month, login walls and errors for three days). Managed by the task -
+      do not edit by hand.
+    type: STRING
+  link_check_report:
+    displayName: Link check report (JSON, managed by the task)
+    description: >-
+      Result of the last "Check Stream Links" run: checked/alive/dead/
+      login-walled/unverified counts, cached and remaining totals, any
+      rate-limited hosts, and one row per checked scene. Rendered on the
+      SMASH page's Broken or missing links panel. Do not edit by hand.
     type: STRING
   blocked_tag_name:
     displayName: Blocked tag name

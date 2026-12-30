@@ -46,6 +46,17 @@ probe     Answer one worth-it stats lookup for the SMASH page ("Worth it?"
           blocks external connections); the result is cached in the
           stashdb_stats plugin setting for the page to pick up. No library
           changes.
+links     Validate a small manual batch of each scene's actual watch link
+          (normally the member-area URL; cached and paced, no credentials or
+          cookies and no StashDB calls) for stream-only subscribed scenes.
+          Only a clear 404/410 marks a link dead and adds the configurable
+          "Dead link" tag; archive/metadata links are skipped, login walls
+          stay unverified, and 429/503 hosts are cooled down.
+cleanup_missing
+          Optional cleanup for scenes already imported with StashDB's
+          "Missing or Removed" tag: delete fileless matches, keep scenes
+          with local files, and save the affected list with StashDB links.
+          No StashDB calls; the sync already skips these scenes on import.
 
 Logging follows the Stash plugin protocol: messages are written to stderr
 prefixed with SOH + level character + STX (see ``pkg/plugin/common/log`` in
@@ -58,7 +69,9 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
@@ -67,7 +80,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
-from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
 
 try:
     import requests
@@ -126,6 +139,7 @@ COVERS_WALK_PAGE_CAP = 300
 # it?" buttons queue this task and poll the stashdb_stats setting for the
 # result (entries keyed "<box id>|<studio|network>|<since or empty>").
 PROBE_SETTING = "stashdb_stats"
+PROBE_ENTRY_VERSION = 2  # bumped when catalog filtering changes (invalidates old cache entries)
 PROBE_MAX_AGE_SECONDS = 30 * 24 * 3600  # prune cached entries after 30 days
 PROBE_MAX_ENTRIES = 200  # cap on the cache; newest entries win
 # Scenes released in the last N days - the "release pace" number.
@@ -143,6 +157,34 @@ ERA_TIERS = (
 # scene has several URLs, these are pushed to the end so the watch button
 # opens the actual studio page.
 METADATA_URL_HOSTS = ("theporndb.net", "data18.com", "iafd.com")
+
+# StashDB's editorial "this scene is gone" tag. StashDB defines it as "Scene
+# is no longer available from its original studio, or its original studio no
+# longer exists." The aliases are the tag's StashDB aliases; only the StashDB
+# side matches them (the local SMASH "Missing" tag is a different thing).
+MISSING_REMOVED_TAG_NAME = "Missing or Removed"
+MISSING_REMOVED_REPORT_SETTING = "missing_removed_report"
+MISSING_REMOVED_CLEANUP_REPORT_SETTING = "missing_removed_cleanup_report"
+MISSING_REMOVED_CLEANUP_TASK_NAME = "Clean Up Missing or Removed"
+STASHDB_MISSING_REMOVED_TAG_NAMES = frozenset(
+    {
+        "missing or removed",
+        "missing/removed",
+        "missing",
+        "removed",
+        "deleted",
+        "unavailable",
+        "nuked",
+        "purged",
+        "n/a",
+        "不可用",
+        "丢失",
+        "丢失或删除",
+        "已删除",
+        "已移除",
+    }
+)
+LOCAL_MISSING_REMOVED_TAG_NAMES = frozenset({"missing or removed", "missing/removed"})
 
 # Performer field mapping helpers (StashDB performer records -> Stash fields).
 # --------------------------------------------------------------------------
@@ -281,6 +323,21 @@ def parse_url_rewrites(raw: Any) -> List[Dict[str, Any]]:
         for entry in raw
         if isinstance(entry, dict) and str(entry.get("match") or "").strip()
     ]
+
+
+def scene_has_missing_removed_tag(scene: Dict[str, Any], local: bool = False) -> bool:
+    """Whether a scene carries StashDB's Missing or Removed tag.
+
+    ``local=True`` matches only the canonical local tag names so SMASH's own
+    ``Missing`` download tag can never be mistaken for the StashDB one.
+    """
+    names = LOCAL_MISSING_REMOVED_TAG_NAMES if local else STASHDB_MISSING_REMOVED_TAG_NAMES
+    for tag in scene.get("tags") or []:
+        if not isinstance(tag, dict):
+            continue
+        if str(tag.get("name") or "").strip().casefold() in names:
+            return True
+    return False
 
 
 def parse_blocked_tags(raw: Any) -> List[Dict[str, str]]:
@@ -453,6 +510,384 @@ def unwrap_archive_url(url: str) -> Optional[str]:
     if netloc.endswith(":443"):
         netloc = netloc[:-4]
     return urlunparse(original_parsed._replace(netloc=netloc))
+
+
+# Link liveness check (the "Check Stream Links" task). It is manual - the
+# page queues a small batch - and deliberately cheap for the studios: one
+# paced request per URL, results cached, and a link is only called dead on a
+# clear 404/410. Anything that looks like a login wall or a server problem
+# stays "unknown" and is retried later instead of being flagged.
+LINK_CHECK_CACHE_SETTING = "link_check_cache"
+LINK_CHECK_REPORT_SETTING = "link_check_report"
+LINK_CHECK_DEFAULT_BATCH = 20
+LINK_CHECK_MAX_BATCH = 100
+LINK_CHECK_ALIVE_DAYS = 30
+LINK_CHECK_DEAD_DAYS = 7
+LINK_CHECK_UNKNOWN_DAYS = 3
+# Deliberately slow: one request at a time, spaced out globally and per
+# host, so a manual batch looks nothing like a crawl. A 429/503 parks the
+# host for a day (or its Retry-After, capped at a week).
+LINK_CHECK_GLOBAL_INTERVAL = 2.0
+LINK_CHECK_HOST_INTERVAL = 4.0
+LINK_CHECK_TIMEOUT = (5, 8)
+LINK_CHECK_MAX_REDIRECTS = 5
+LINK_CHECK_COOLDOWN_SECONDS = 24 * 3600
+LINK_CHECK_MAX_COOLDOWN_SECONDS = 7 * 86400
+LINK_CHECK_CACHE_MAX = 2000
+
+LINK_STATUS_ALIVE = "alive"
+LINK_STATUS_DEAD = "dead"
+LINK_STATUS_RESTRICTED = "restricted"
+LINK_STATUS_UNKNOWN = "unknown"
+
+
+def link_check_cache_key(url: str) -> str:
+    return hashlib.sha1(str(url or "").encode("utf-8")).hexdigest()
+
+
+def parse_link_check_hosts(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """Hosts parked after a 429/503, stored beside the URL cache."""
+    data: Any = raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    hosts_data = data.get("hosts")
+    if not isinstance(hosts_data, dict):
+        return {}
+    hosts: Dict[str, Dict[str, Any]] = {}
+    for host, entry in hosts_data.items():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            until = float(entry.get("until") or 0)
+        except (TypeError, ValueError):
+            continue
+        if until <= 0:
+            continue
+        hosts[str(host).strip().lower()] = {
+            "until": until,
+            "reason": str(entry.get("reason") or ""),
+        }
+    return hosts
+
+
+def _link_check_host(url: str) -> str:
+    """Hostname only (port stripped, lowercase) for link-check comparisons."""
+    try:
+        return (urlparse(str(url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def link_check_is_public_url(url: str) -> bool:
+    """Reject non-http(s), embedded credentials and obvious local targets."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    )
+
+
+def parse_link_check_cache(raw: Any) -> Dict[str, Dict[str, Any]]:
+    """Stored URL -> result map. Bad entries are dropped, never fatal."""
+    data: Any = raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(data, dict):
+        return {}
+    # Accept either the bare map or {"entries": {...}}.
+    if isinstance(data.get("entries"), dict):
+        data = data["entries"]
+    entries: Dict[str, Dict[str, Any]] = {}
+    for key, entry in data.items():
+        if not isinstance(entry, dict) or not entry.get("url"):
+            continue
+        clean = {
+            "url": str(entry.get("url") or ""),
+            "host": str(entry.get("host") or ""),
+            "status": str(entry.get("status") or LINK_STATUS_UNKNOWN),
+            "http": entry.get("http"),
+            "final_url": str(entry.get("final_url") or ""),
+            "detail": str(entry.get("detail") or ""),
+            "checked_at": str(entry.get("checked_at") or ""),
+            "checked_ts": entry.get("checked_ts") or 0,
+        }
+        try:
+            clean["checked_ts"] = float(clean["checked_ts"] or 0)
+        except (TypeError, ValueError):
+            clean["checked_ts"] = 0.0
+        entries[str(key)] = clean
+    return entries
+
+
+def link_check_is_fresh(entry: Optional[Dict[str, Any]], now: Optional[float] = None) -> bool:
+    """Whether a cached result is still young enough to skip.
+
+    Dead links are retried sooner (a page may be restored), alive links sit
+    longer; login walls and errors are retried soonest.
+    """
+    if not entry:
+        return False
+    status = str(entry.get("status") or "")
+    days = {
+        LINK_STATUS_DEAD: LINK_CHECK_DEAD_DAYS,
+        LINK_STATUS_ALIVE: LINK_CHECK_ALIVE_DAYS,
+    }.get(status, LINK_CHECK_UNKNOWN_DAYS)
+    checked = float(entry.get("checked_ts") or 0)
+    if checked <= 0:
+        return False
+    age = (now if now is not None else time.time()) - checked
+    return 0 <= age < days * 86400
+
+
+def link_check_candidate_url(
+    urls: Sequence[str],
+    member_hosts: Iterable[str] = (),
+) -> Optional[str]:
+    """The actual watch link worth checking for a scene.
+
+    SMASH opens the first non-metadata URL in the scene's ranked URL list;
+    that is normally the rewritten member-area link (``site-ma...`` /
+    ``members...``), then the studio's public page. Member/rewrite hosts are
+    deliberately included: their links are the ones that matter here. A
+    member-host URL wins even if a stale scene has it below a public URL.
+    Archive snapshots and metadata aggregators are skipped; None means the
+    scene has no checkable studio/watch link.
+    """
+    members = {link_check_member_host(host) for host in member_hosts}
+    members.discard("")
+    fallback: Optional[str] = None
+    for raw in urls or []:
+        if not isinstance(raw, str):
+            continue
+        url = raw.strip()
+        if not url or not link_check_is_public_url(url):
+            continue
+        host = _link_check_host(url)
+        if not host or host in ARCHIVE_URL_HOSTS or _host_matches(host, METADATA_URL_HOSTS):
+            continue
+        if members and _host_matches(host, members):
+            return url
+        if fallback is None:
+            fallback = url
+    return fallback
+
+
+def link_check_member_host(value: Any) -> str:
+    """Normalize a member/rewrite host setting (bare host or URL) to a host."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "https://" + text
+    return _link_check_host(text)
+
+
+def link_check_url_is_member(url: str, member_hosts: Iterable[str]) -> bool:
+    host = _link_check_host(url)
+    if not host:
+        return False
+    members = {link_check_member_host(item) for item in member_hosts}
+    members.discard("")
+    return bool(members and _host_matches(host, members))
+
+
+def _parse_retry_after(value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if seconds < 0:
+        return 0.0
+    return seconds
+
+
+def _link_check_request(
+    session: Any,
+    url: str,
+    method: str,
+    headers: Dict[str, str],
+    skip_hosts: Set[str],
+) -> Tuple[Optional[int], str, Optional[Any], str]:
+    """One request, following redirects manually and never into skip hosts.
+
+    Redirects stay limited to a handful of hops and each hop is re-checked
+    for a public destination; callers can pass hosts to refuse.
+    """
+    current = url
+    for hop in range(LINK_CHECK_MAX_REDIRECTS + 1):
+        if not link_check_is_public_url(current):
+            return None, current, None, "not a public URL"
+        host = _link_check_host(current)
+        if skip_hosts and host and _host_matches(host, skip_hosts):
+            return None, current, None, "redirected to a skipped host"
+        try:
+            response = session.request(
+                method,
+                current,
+                allow_redirects=False,
+                timeout=LINK_CHECK_TIMEOUT,
+                headers=headers,
+                stream=(method == "GET"),
+            )
+        except requests.RequestException as exc:
+            return None, current, None, str(exc)[:200]
+        except ValueError as exc:
+            return None, current, None, str(exc)[:200]
+        code = int(response.status_code)
+        location = response.headers.get("Location")
+        if code in (301, 302, 303, 307, 308) and location:
+            try:
+                response.close()
+            except Exception:
+                pass
+            if hop >= LINK_CHECK_MAX_REDIRECTS:
+                return None, current, None, "too many redirects"
+            current = urljoin(current, location)
+            continue
+        return code, current, response, ""
+    return None, current, None, "too many redirects"
+
+
+def check_http_link(session: Any, url: str, skip_hosts: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+    """HEAD (then a ranged GET when HEAD is refused) one public URL.
+
+    Only a 404/410 is reported as dead. 401/403, redirects to a login page,
+    429, 5xx and transport errors stay unverified - they say nothing about
+    whether the page exists behind a login or a transient outage. No cookies
+    or credentials are sent; member links are checked like any other watch
+    URL, while a login redirect is reported as a login wall.
+    """
+    headers = {
+        "User-Agent": USER_AGENT + " (link check)",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    skip = {str(host).strip().lower() for host in (skip_hosts or []) if str(host).strip()}
+    if not link_check_is_public_url(url):
+        return {
+            "status": LINK_STATUS_UNKNOWN,
+            "http": None,
+            "final_url": "",
+            "final_host": "",
+            "detail": "not a public URL",
+        }
+    response = None
+    try:
+        code, final_url, response, error = _link_check_request(session, url, "HEAD", headers, skip)
+        if response is None:
+            return {
+                "status": LINK_STATUS_RESTRICTED if error.startswith("redirected") else LINK_STATUS_UNKNOWN,
+                "http": None,
+                "final_url": final_url if error.startswith("redirected") else "",
+                "final_host": _host_of(final_url) if error.startswith("redirected") else "",
+                "detail": error,
+            }
+        if code in (405, 501):
+            try:
+                response.close()
+            except Exception:
+                pass
+            response = None
+            range_headers = dict(headers, Range="bytes=0-2047")
+            code, final_url, response, error = _link_check_request(session, url, "GET", range_headers, skip)
+            if response is None:
+                return {
+                    "status": LINK_STATUS_RESTRICTED if error.startswith("redirected") else LINK_STATUS_UNKNOWN,
+                    "http": None,
+                    "final_url": final_url if error.startswith("redirected") else "",
+                    "final_host": _host_of(final_url) if error.startswith("redirected") else "",
+                    "detail": error,
+                }
+        code = int(code or 0)
+        path = urlparse(final_url).path.lower()
+        final_host = _host_of(final_url)
+        retry_after = _parse_retry_after(response.headers.get("Retry-After")) if response is not None else None
+        detail = ""
+        rate_limited = False
+        if code in (401, 403):
+            status = LINK_STATUS_RESTRICTED
+            detail = "login wall"
+        elif code in (404, 410):
+            status = LINK_STATUS_DEAD
+            detail = "HTTP " + str(code)
+        elif 200 <= code < 400:
+            if "login" in path or "signin" in path or "sign-in" in path:
+                status = LINK_STATUS_RESTRICTED
+                detail = "redirected to a login page"
+            else:
+                status = LINK_STATUS_ALIVE
+        elif code == 429:
+            status = LINK_STATUS_UNKNOWN
+            detail = "rate limited (HTTP 429)"
+            rate_limited = True
+        elif code >= 500:
+            status = LINK_STATUS_UNKNOWN
+            detail = "server error (HTTP " + str(code) + ")"
+            if code == 503:
+                rate_limited = True
+        else:
+            status = LINK_STATUS_UNKNOWN
+            detail = "HTTP " + str(code)
+        return {
+            "status": status,
+            "http": code,
+            "final_url": final_url,
+            "final_host": final_host,
+            "detail": detail,
+            "retry_after": retry_after,
+            "rate_limited": rate_limited,
+        }
+    except requests.RequestException as exc:
+        return {
+            "status": LINK_STATUS_UNKNOWN,
+            "http": None,
+            "final_url": "",
+            "final_host": "",
+            "detail": str(exc)[:200],
+        }
+    except Exception as exc:
+        return {
+            "status": LINK_STATUS_UNKNOWN,
+            "http": None,
+            "final_url": "",
+            "final_host": "",
+            "detail": str(exc)[:200],
+        }
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
 
 
 def _stashbox_base_url(endpoint: str) -> str:
@@ -1032,6 +1467,35 @@ query SM_ScenesPage($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!
 }
 """
 
+Q_SCENES_PAGE_MISSING_REMOVED = """
+query SM_ScenesPageMissingRemoved($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      title
+      date
+      urls
+      files {
+        id
+      }
+      tags {
+        id
+        name
+      }
+      stash_ids {
+        endpoint
+        stash_id
+      }
+      studio {
+        id
+        name
+      }
+    }
+  }
+}
+"""
+
 Q_SCENES_PAGE_COVERS = """
 query SM_ScenesPageCovers($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
   findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
@@ -1056,6 +1520,32 @@ query SM_ScenesPageStudioUrls($scene_filter: SceneFilterType, $page: Int!, $per_
     scenes {
       id
       urls
+      studio {
+        id
+        name
+        urls
+      }
+    }
+  }
+}
+"""
+
+# The manual link check: titles + URLs + studio URLs + the tags needed to
+# see the current Dead link marker.
+Q_SCENES_PAGE_LINKS = """
+query SM_ScenesPageLinks($scene_filter: SceneFilterType, $page: Int!, $per_page: Int!) {
+  findScenes(scene_filter: $scene_filter, filter: { page: $page, per_page: $per_page }) {
+    count
+    scenes {
+      id
+      title
+      urls
+      files {
+        id
+      }
+      tags {
+        id
+      }
       studio {
         id
         name
@@ -1222,6 +1712,17 @@ query SM_BoxSceneImagePage($input: SceneQueryInput!) {
       images {
         url
       }
+    }
+  }
+}
+"""
+
+BOX_QUERY_TAG_BY_NAME = """
+query SM_BoxTagByName($name: String!) {
+  queryTags(input: { names: $name, page: 1, per_page: 5 }) {
+    tags {
+      id
+      name
     }
   }
 }
@@ -1862,6 +2363,16 @@ class StashClient(GraphQLClient):
         data = self.gql(Q_SCENES_PAGE, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
         return data.get("findScenes") or {"count": 0, "scenes": []}
 
+    def scenes_page_missing_removed(
+        self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int
+    ) -> Dict[str, Any]:
+        """Scene page with StashDB links for the Missing or Removed cleanup."""
+        data = self.gql(
+            Q_SCENES_PAGE_MISSING_REMOVED,
+            {"scene_filter": scene_filter, "page": page, "per_page": per_page},
+        )
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
     def scenes_page_covers(self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int) -> Dict[str, Any]:
         """Scene page with the fields the covers pass needs (stash_ids)."""
         data = self.gql(Q_SCENES_PAGE_COVERS, {"scene_filter": scene_filter, "page": page, "per_page": per_page})
@@ -1873,6 +2384,16 @@ class StashClient(GraphQLClient):
         """Scene page with the studio's URLs, for the local rewrite pass."""
         data = self.gql(
             Q_SCENES_PAGE_STUDIO_URLS,
+            {"scene_filter": scene_filter, "page": page, "per_page": per_page},
+        )
+        return data.get("findScenes") or {"count": 0, "scenes": []}
+
+    def scenes_page_links(
+        self, scene_filter: Optional[Dict[str, Any]], page: int, per_page: int
+    ) -> Dict[str, Any]:
+        """Scene page with the fields the link checker needs."""
+        data = self.gql(
+            Q_SCENES_PAGE_LINKS,
             {"scene_filter": scene_filter, "page": page, "per_page": per_page},
         )
         return data.get("findScenes") or {"count": 0, "scenes": []}
@@ -1952,6 +2473,7 @@ class StashBoxClient(GraphQLClient):
         self.studio_query_variant = 0
         self.sub_studios_variant = 0
         self.include_studio_images = True  # studio/performer images in scene queries
+        self._tag_id_cache: Dict[str, Optional[str]] = {}
 
     def throttle(self, extra_interval: float = 0.0) -> None:
         """Sleep until the next StashDB request slot and claim it.
@@ -2052,6 +2574,28 @@ class StashBoxClient(GraphQLClient):
         """One queryScenes page of scene ids + image URLs (covers pass)."""
         data = self.gql(BOX_QUERY_SCENE_IMAGE_PAGE, {"input": input_obj})
         return data.get("queryScenes") or {"count": 0, "scenes": []}
+
+    def tag_id_by_name(self, name: str) -> Optional[str]:
+        """Find a stash-box tag id by its exact name, cached per client."""
+        clean = str(name or "").strip()
+        key = clean.casefold()
+        if not clean:
+            return None
+        if key in self._tag_id_cache:
+            return self._tag_id_cache[key]
+        data = self.gql(BOX_QUERY_TAG_BY_NAME, {"name": clean})
+        tags = (data.get("queryTags") or {}).get("tags") or []
+        found: Optional[str] = None
+        for tag in tags:
+            if (
+                isinstance(tag, dict)
+                and str(tag.get("name") or "").strip().casefold() == key
+                and tag.get("id") is not None
+            ):
+                found = str(tag["id"])
+                break
+        self._tag_id_cache[key] = found
+        return found
 
     def sub_studio_count(self, studio_id: str) -> Optional[int]:
         """Number of sub-studios of one stash-box studio (None when the
@@ -2487,6 +3031,8 @@ class SyncOptions:
     locked_tag_name: str = "Locked"
     offsite_tag_name: str = "Off-site link"
     nolink_tag_name: str = "No link"
+    dead_link_tag_name: str = "Dead link"
+    skip_missing_removed: bool = True
     blocked_tag_name: str = "Blocked"
     blocked_tags: List[Dict[str, str]] = field(default_factory=list)
     # Scenes flagged from the scene page ("Report broken link"): the UI puts
@@ -2510,6 +3056,14 @@ class SyncOptions:
     probe_kind: str = "studio"
     probe_since: Optional[str] = None
     probe_request_id: Optional[str] = None
+    # Manual link check (mode "links"): local studio scope, depth, batch and
+    # force flag. The task queues a small batch from the page.
+    link_studio_id: Optional[str] = None
+    link_depth: int = 0
+    link_batch: int = LINK_CHECK_DEFAULT_BATCH
+    link_force: bool = False
+    # Optional cleanup scope (mode "cleanup_missing"): local studio id.
+    cleanup_studio_id: Optional[str] = None
 
     @staticmethod
     def _as_bool(value: Any, default: bool = False) -> bool:
@@ -2540,6 +3094,15 @@ class SyncOptions:
             # Covers/performer mode: only an explicit limit caps the run. The
             # sync's per-studio import setting must not throttle image fetching.
             limit_raw = cli.limit if cli.limit is not None else task_args.get("limit", 0)
+        if options.mode == "links":
+            # Link checks are a fixed-size batch: the page's "check next N"
+            # button and the link_check_batch setting decide, not the import
+            # cap.
+            limit_raw = (
+                cli.limit
+                if cli.limit is not None
+                else task_args.get("limit", settings.get("link_check_batch", LINK_CHECK_DEFAULT_BATCH))
+            )
         try:
             options.limit = int(limit_raw)
         except (TypeError, ValueError):
@@ -2585,6 +3148,20 @@ class SyncOptions:
             or "No link"
         )
         options.nolink_tag_name = str(nolink_name).strip() or "No link"
+
+        # An explicitly cleared setting disables the dead-link tag; an unset
+        # one keeps the default name.
+        dead_name: Any = cli.dead_link_tag_name
+        if dead_name is None:
+            dead_name = task_args.get("dead_link_tag_name")
+        if dead_name is None:
+            dead_name = settings.get("dead_link_tag_name", "Dead link")
+        options.dead_link_tag_name = str(dead_name if dead_name is not None else "Dead link").strip()
+
+        # Built in: skip StashDB scenes whose editorial tag says the scene is
+        # gone (missing/removed). The tag name itself is StashDB's; settings
+        # only switch the behaviour off if someone wants those imports.
+        options.skip_missing_removed = cls._as_bool(settings.get("skip_missing_removed"), True)
 
         blocked_name = (
             cli.blocked_tag_name
@@ -2632,6 +3209,21 @@ class SyncOptions:
         options.probe_since = since_arg if DATE_RE.match(since_arg) else None
         request_arg = task_args.get("request_id")
         options.probe_request_id = str(request_arg).strip() if request_arg else None
+
+        studio_arg = cli.link_studio_id or task_args.get("studio_id")
+        options.link_studio_id = str(studio_arg).strip() if studio_arg else None
+        cleanup_arg = getattr(cli, "cleanup_studio_id", None) or task_args.get("studio_id")
+        options.cleanup_studio_id = str(cleanup_arg).strip() if cleanup_arg else None
+        try:
+            depth_arg = int(task_args.get("depth", 0))
+        except (TypeError, ValueError):
+            depth_arg = 0
+        options.link_depth = -1 if depth_arg < 0 else 0
+        options.link_force = bool(cli.force) or cls._as_bool(task_args.get("force"), False)
+        if options.mode == "links":
+            options.link_batch = max(1, min(options.limit or LINK_CHECK_DEFAULT_BATCH, LINK_CHECK_MAX_BATCH))
+            if not options.link_studio_id:
+                options.limit = options.link_batch
 
         if cli.max_pages:
             options.max_pages = int(cli.max_pages)
@@ -3053,6 +3645,7 @@ class SyncEngine:
             "unchanged": 0,
             "skipped": 0,
             "blocked_scenes": 0,
+            "missing_removed_skipped": 0,
             "blocked_deleted": 0,
             "blocked_kept": 0,
             "blocked_untagged": 0,
@@ -3074,6 +3667,9 @@ class SyncEngine:
             "covers_no_image": 0,
         }
         self.target_reports: List[Dict[str, Any]] = []
+        # StashDB scenes skipped because they carry the Missing or Removed tag
+        # (keyed by StashDB scene id; collected across targets for the UI).
+        self.missing_removed_scenes: Dict[str, Dict[str, Any]] = {}
 
     # --------------------------------------------------------- resolution --
 
@@ -3743,6 +4339,32 @@ class SyncEngine:
             complete=complete,
         )
 
+    def _stashdb_scene_url(self, box_scene_id: str) -> str:
+        """Public StashDB (or configured stash-box) scene URL."""
+        clean = str(box_scene_id or "").strip()
+        if not clean:
+            return ""
+        base = _stashbox_base_url(self.endpoint).rstrip("/")
+        return f"{base}/scenes/{quote(clean, safe='')}" if base else ""
+
+    def _record_missing_removed_scene(
+        self, box_scene: Dict[str, Any], target: Dict[str, Any]
+    ) -> None:
+        box_id = str(box_scene.get("id") or "").strip()
+        if not box_id:
+            return
+        studio = box_scene.get("studio") or {}
+        if not isinstance(studio, dict):
+            studio = {}
+        self.missing_removed_scenes[box_id] = {
+            "id": box_id,
+            "title": str(box_scene.get("title") or ""),
+            "studio_id": str(studio.get("id") or ""),
+            "studio": str(studio.get("name") or ""),
+            "date": str(box_scene.get("date") or ""),
+            "stashdb_url": self._stashdb_scene_url(box_id),
+        }
+
     def run_target(self, target: Dict[str, Any]) -> Dict[str, Any]:
         report: Dict[str, Any] = {
             "box_id": target["box_id"],
@@ -3756,6 +4378,7 @@ class SyncEngine:
             "updated": 0,
             "unchanged": 0,
             "blocked": 0,
+            "missing_removed": 0,
             "errors": 0,
         }
 
@@ -3825,9 +4448,20 @@ class SyncEngine:
                 str(tag.get("name") or "").strip().casefold() in self.blocked_tag_names
                 for tag in scene.get("tags") or []
             ):
+                # Blocked tags are the user's explicit choice, so they win the
+                # skip reason when a scene also happens to be Missing or Removed.
                 report["blocked"] += 1
                 self.stats["blocked_scenes"] += 1
                 log_debug(f"Scene {scene['id']} skipped: carries a blocked tag")
+                log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
+                continue
+            if self.options.skip_missing_removed and scene_has_missing_removed_tag(scene):
+                report["missing_removed"] += 1
+                self.stats["missing_removed_skipped"] += 1
+                self._record_missing_removed_scene(scene, target)
+                log_debug(
+                    f"Scene {scene['id']} skipped: StashDB Missing or Removed tag"
+                )
                 log_progress(self._target_progress_target + (index / max(1, len(scenes))) * self._target_progress_weight)
                 continue
             try:
@@ -5579,6 +6213,29 @@ class SyncEngine:
                 if performers_job:
                     log_info(f"Queued '{PERFORMERS_TASK_NAME}' as job {performers_job}; it runs after this task")
 
+        if not self.options.dry_run:
+            scenes = sorted(
+                self.missing_removed_scenes.values(),
+                key=lambda row: (
+                    str(row.get("studio") or "").casefold(),
+                    str(row.get("title") or "").casefold(),
+                ),
+            )
+            try:
+                self.stash.save_plugin_setting(
+                    MISSING_REMOVED_REPORT_SETTING,
+                    json.dumps(
+                        {
+                            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                            "skip_enabled": bool(self.options.skip_missing_removed),
+                            "count": len(scenes),
+                            "scenes": scenes,
+                        }
+                    ),
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the Missing or Removed report: {exc}")
+
         log_progress(1.0)
         return {"targets": self.target_reports, "tags": tag_report}
 
@@ -5746,6 +6403,148 @@ class SyncEngine:
         log_progress(1.0)
         return {"tags": tags}
 
+    def run_cleanup_missing_removed(self) -> Dict[str, Any]:
+        """Clean up already-imported scenes carrying StashDB's Missing or Removed tag.
+
+        Fileless scenes are deleted; scenes with a local file are kept and
+        reported. No StashDB calls are made - this is the optional cleanup
+        step for scenes imported before the import skip existed. The report
+        keeps each affected scene's title/studio and StashDB link so the list
+        can be reviewed after the fact.
+        """
+        tag = None
+        for name in (MISSING_REMOVED_TAG_NAME, "Missing/Removed"):
+            tag = self.stash.find_tag_by_name(name)
+            if tag:
+                break
+        report: Dict[str, Any] = {
+            "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "dry_run": self.options.dry_run,
+            "tag": MISSING_REMOVED_TAG_NAME,
+            "found": bool(tag),
+            "deleted": 0,
+            "kept": 0,
+            "errors": 0,
+            "scenes": [],
+        }
+        if not tag:
+            log_info(f'Tag "{MISSING_REMOVED_TAG_NAME}" was not found locally; nothing to clean up')
+            if not self.options.dry_run:
+                try:
+                    self.stash.save_plugin_setting(
+                        MISSING_REMOVED_CLEANUP_REPORT_SETTING, json.dumps(report)
+                    )
+                except ApiError as exc:
+                    log_warning(f"Could not store the Missing or Removed cleanup report: {exc}")
+            return report
+
+        tag_id = str(tag["id"])
+        scene_filter: Dict[str, Any] = {
+            "tags": {"value": [tag_id], "modifier": "INCLUDES", "depth": 0}
+        }
+        scope = "all studios"
+        if self.options.cleanup_studio_id:
+            scene_filter["studios"] = {
+                "value": [str(self.options.cleanup_studio_id)],
+                "modifier": "INCLUDES",
+                "depth": -1,
+            }
+            scope = "studio " + str(self.options.cleanup_studio_id)
+        report["scope"] = scope
+        scenes: List[Dict[str, Any]] = []
+        page = 1
+        while page <= 200:
+            block = self.stash.scenes_page_missing_removed(scene_filter, page, 500)
+            rows = block.get("scenes") or []
+            if not rows:
+                break
+            scenes.extend(rows)
+            if page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+
+        doomed: List[str] = []
+        entries: List[Dict[str, Any]] = []
+        endpoint_key = str(self.endpoint or "").strip().lower()
+        for scene in scenes:
+            local_id = str(scene.get("id") or "").strip()
+            if not local_id:
+                continue
+            has_files = bool(scene.get("files"))
+            stash_id = ""
+            fallback_stash_id = ""
+            for ref in scene.get("stash_ids") or []:
+                if not isinstance(ref, dict):
+                    continue
+                ref_id = str(ref.get("stash_id") or "").strip()
+                if not ref_id:
+                    continue
+                if not fallback_stash_id:
+                    fallback_stash_id = ref_id
+                if str(ref.get("endpoint") or "").strip().lower() == endpoint_key:
+                    stash_id = ref_id
+                    break
+            stash_id = stash_id or fallback_stash_id
+            studio = scene.get("studio") or {}
+            if not isinstance(studio, dict):
+                studio = {}
+            blocked_tags: List[str] = []
+            for tag in scene.get("tags") or []:
+                if not isinstance(tag, dict):
+                    continue
+                name = str(tag.get("name") or "").strip()
+                if (
+                    name
+                    and self.blocked_tag_names
+                    and name.casefold() in self.blocked_tag_names
+                    and name not in blocked_tags
+                ):
+                    blocked_tags.append(name)
+            entries.append(
+                {
+                    "local_id": local_id,
+                    "stash_id": stash_id,
+                    "title": str(scene.get("title") or ""),
+                    "studio_id": str(studio.get("id") or ""),
+                    "studio": str(studio.get("name") or ""),
+                    "date": str(scene.get("date") or ""),
+                    "stashdb_url": self._stashdb_scene_url(stash_id),
+                    "status": "kept" if has_files else "deleted",
+                    "blocked": bool(blocked_tags),
+                    "blocked_tags": blocked_tags,
+                }
+            )
+            if has_files:
+                report["kept"] += 1
+            else:
+                doomed.append(local_id)
+
+        if self.options.dry_run:
+            report["deleted"] = len(doomed)
+        else:
+            for start in range(0, len(doomed), 100):
+                chunk = doomed[start : start + 100]
+                try:
+                    self.stash.bulk_destroy_scenes(chunk)
+                    report["deleted"] += len(chunk)
+                except ApiError as exc:
+                    report["errors"] += len(chunk)
+                    log_warning(f"Could not delete Missing or Removed scenes: {exc}")
+        report["scenes"] = entries
+        log_info(
+            f'Missing or Removed cleanup: {report["deleted"]} fileless scene(s) '
+            f'deleted, {report["kept"]} kept (local file)'
+            + (f', {report["errors"]} error(s)' if report["errors"] else "")
+        )
+        if not self.options.dry_run:
+            try:
+                self.stash.save_plugin_setting(
+                    MISSING_REMOVED_CLEANUP_REPORT_SETTING, json.dumps(report)
+                )
+            except ApiError as exc:
+                log_warning(f"Could not store the Missing or Removed cleanup report: {exc}")
+        return report
+
     def run_probe(self) -> Dict[str, Any]:
         """Answer one worth-it stats lookup for the SMASH page.
 
@@ -5763,6 +6562,8 @@ class SyncEngine:
         entry: Dict[str, Any] = {
             "request_id": self.options.probe_request_id,
             "at": int(time.time()),
+            "version": PROBE_ENTRY_VERSION,
+            "missing_removed": 0,
         }
         if not box_id:
             entry["error"] = "the page did not send a studio id"
@@ -5790,8 +6591,37 @@ class SyncEngine:
                 else:
                     input_base["studios"] = {"value": [box_id], "modifier": "EQUALS"}
 
+                # StashDB's Missing or Removed scenes are not available to
+                # stream, so leave them out of the catalog value / pace /
+                # decade counts and bubble the excluded count up separately.
+                missing_removed_tag_id: Optional[str] = None
+                try:
+                    missing_removed_tag_id = self.box.tag_id_by_name(MISSING_REMOVED_TAG_NAME)
+                except ApiError as exc:
+                    log_warning(f"Could not resolve StashDB's {MISSING_REMOVED_TAG_NAME} tag: {exc}")
+
+                filtered_base = dict(input_base)
+                if missing_removed_tag_id:
+                    filtered_base["tags"] = {
+                        "value": [missing_removed_tag_id],
+                        "modifier": "EXCLUDES",
+                    }
+
+                if missing_removed_tag_id:
+                    try:
+                        include_base = dict(input_base)
+                        include_base["tags"] = {
+                            "value": [missing_removed_tag_id],
+                            "modifier": "INCLUDES",
+                        }
+                        entry["missing_removed"] = int(
+                            self.box.query_scenes(include_base).get("count") or 0
+                        )
+                    except ApiError as exc:
+                        log_debug(f"StashDB Missing or Removed count failed for {box_id}: {exc}")
+
                 # One query answers the catalog size and the latest release.
-                newest = self.box.query_scenes(dict(input_base))
+                newest = self.box.query_scenes(dict(filtered_base))
                 entry["total"] = int(newest.get("count") or 0)
                 scenes = newest.get("scenes") or []
                 if scenes:
@@ -5799,7 +6629,7 @@ class SyncEngine:
                     entry["latest"] = scene.get("release_date") or scene.get("date")
 
                 def count_with(extra: Dict[str, Any]) -> int:
-                    input_obj = dict(input_base)
+                    input_obj = dict(filtered_base)
                     input_obj.update(extra)
                     return int(self.box.query_scenes(input_obj).get("count") or 0)
 
@@ -5834,8 +6664,13 @@ class SyncEngine:
                         for index, (key, label) in enumerate(labels)
                     ]
                 log_info(
-                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} scene(s), "
-                    f"{entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
+                    f"Worth-it stats for {box_id} [{effective_kind}]: {entry['total']} available scene(s)"
+                    + (
+                        f" ({entry.get('missing_removed', 0)} Missing or Removed excluded)"
+                        if entry.get("missing_removed")
+                        else ""
+                    )
+                    + f", {entry['recent30']} released in the last {PROBE_RECENT_DAYS} days"
                     + (f", {entry['since']} since {since}" if since else "")
                     + (f", latest {entry['latest']}" if entry.get("latest") else "")
                 )
@@ -5947,6 +6782,287 @@ class SyncEngine:
             f"{report['unchanged']} unchanged"
             + (f", {report['errors']} error(s)" if report["errors"] else "")
         )
+        return report
+
+    # ---------------------------------------------------- link liveness --
+
+    def run_link_check(self) -> Dict[str, Any]:
+        """Validate a small, cache-aware batch of stream links.
+
+        Manual only (the page queues it). The batch is picked least-recently
+        checked first and round-robin per host, so a batch never sends a
+        burst of requests to one studio. The candidate is the scene's actual
+        watch link - normally the rewritten member-area URL - so member links
+        are what get validated. Archive snapshots and metadata hosts are
+        skipped; login walls stay unverified.
+        """
+        batch = max(1, min(self.options.link_batch or LINK_CHECK_DEFAULT_BATCH, LINK_CHECK_MAX_BATCH))
+        subscribed = self.stash.find_tag_by_name(self.options.subscribed_tag_name)
+        if not subscribed:
+            raise ApiError(
+                f'The "{self.options.subscribed_tag_name}" tag does not exist yet - '
+                "run the sync or the tag task first."
+            )
+
+        scene_filter: Dict[str, Any] = {
+            "tags": {"value": [str(subscribed["id"])], "modifier": "INCLUDES_ALL", "depth": 0},
+            "file_count": {"value": 0, "modifier": "EQUALS"},
+        }
+        if self.options.link_studio_id:
+            scene_filter["studios"] = {
+                "value": [str(self.options.link_studio_id)],
+                "modifier": "INCLUDES",
+                "depth": self.options.link_depth,
+            }
+
+        scenes: List[Dict[str, Any]] = []
+        page = 1
+        while page <= 200:
+            block = self.stash.scenes_page_links(scene_filter, page, 500)
+            rows = block.get("scenes") or []
+            if not rows:
+                break
+            scenes.extend(rows)
+            if page * 500 >= (block.get("count") or 0):
+                break
+            page += 1
+        log_info(f"Link check: {len(scenes)} stream-only subscribed scene(s) in scope")
+
+        settings = self.stash.get_plugin_settings(refresh=True)
+        raw_cache = settings.get(LINK_CHECK_CACHE_SETTING)
+        cache = parse_link_check_cache(raw_cache)
+        host_cooldowns = parse_link_check_hosts(raw_cache)
+        now = time.time()
+        host_cooldowns = {
+            host: entry for host, entry in host_cooldowns.items() if float(entry.get("until") or 0) > now
+        }
+
+        # Member/rewrite hosts: these are the watch links the user cares
+        # about, so include them instead of protecting them from the check.
+        # The checker still uses no cookies/credentials and keeps its strict
+        # pacing and cooldowns.
+        member_hosts: Set[str] = set()
+        for rule in self.options.url_rewrites:
+            set_host = link_check_member_host(rule.get("set_host"))
+            if set_host:
+                member_hosts.add(set_host)
+            target_host = link_check_member_host(rule.get("target"))
+            if target_host:
+                member_hosts.add(target_host)
+        for account in self.state.get("accounts") or []:
+            if not isinstance(account, dict):
+                continue
+            account_host = link_check_member_host(account.get("member_host"))
+            if account_host:
+                member_hosts.add(account_host)
+        for target in collect_targets(self.state):
+            if target.get("member_host"):
+                host = link_check_member_host(target["member_host"])
+                if host:
+                    member_hosts.add(host)
+
+        # One candidate per unique URL; collect every scene that uses it.
+        by_url: Dict[str, Dict[str, Any]] = {}
+        fresh = 0
+        no_url = 0
+        for scene in scenes:
+            studio = scene.get("studio") or {}
+            url = link_check_candidate_url(scene.get("urls") or [], member_hosts)
+            if not url:
+                no_url += 1
+                continue
+            host = _link_check_host(url)
+            is_member = link_check_url_is_member(url, member_hosts)
+            key = link_check_cache_key(url)
+            entry = cache.get(key)
+            if not self.options.link_force and link_check_is_fresh(entry, now):
+                fresh += 1
+                continue
+            record = by_url.get(key)
+            if record is None:
+                record = {
+                    "key": key,
+                    "url": url,
+                    "host": host,
+                    "member": is_member,
+                    "checked_ts": float((entry or {}).get("checked_ts") or 0),
+                    "scene_ids": [],
+                    "scene_id": str(scene.get("id")),
+                    "title": str(scene.get("title") or ""),
+                    "studio_name": str(studio.get("name") or ""),
+                    "studio_id": str(studio.get("id") or ""),
+                }
+                by_url[key] = record
+            if str(scene.get("id")) not in record["scene_ids"]:
+                record["scene_ids"].append(str(scene.get("id")))
+
+        cooldown_skipped = 0
+        candidates: List[Dict[str, Any]] = []
+        for candidate in by_url.values():
+            cooldown = host_cooldowns.get(candidate["host"])
+            if cooldown and float(cooldown.get("until") or 0) > now:
+                cooldown_skipped += 1
+                continue
+            candidates.append(candidate)
+        candidates.sort(key=lambda row: (row["checked_ts"], row["url"]))
+        # Round-robin across hosts so one batch spreads across studios.
+        buckets: Dict[str, List[Dict[str, Any]]] = {}
+        for candidate in candidates:
+            buckets.setdefault(candidate["host"] or "", []).append(candidate)
+        picked: List[Dict[str, Any]] = []
+        host_order = sorted(buckets.keys(), key=lambda host: buckets[host][0]["checked_ts"])
+        while len(picked) < batch and any(buckets[host] for host in host_order):
+            for host in host_order:
+                if buckets[host] and len(picked) < batch:
+                    picked.append(buckets[host].pop(0))
+
+        report: Dict[str, Any] = {
+            "ran_at": datetime.now(timezone.utc).isoformat(),
+            "scope": (
+                "studio " + str(self.options.link_studio_id)
+                if self.options.link_studio_id
+                else "all stream-only subscribed scenes"
+            ),
+            "batch": batch,
+            "checked": 0,
+            "alive": 0,
+            "dead": 0,
+            "restricted": 0,
+            "unknown": 0,
+            "fresh_skipped": fresh,
+            "cooldown_skipped": cooldown_skipped,
+            "member_checked": 0,
+            "member_dead": 0,
+            "member_alive": 0,
+            "no_url": no_url,
+            "remaining": 0,
+            "cached_urls": len(cache),
+            "results": [],
+        }
+
+        dead_scene_ids: Set[str] = set()
+        alive_scene_ids: Set[str] = set()
+        rate_limited_hosts: Set[str] = set()
+        # Fresh session: no cookies, no auth headers, no plugin credentials.
+        session = requests.Session()
+        last_request_at = 0.0
+        last_host_at: Dict[str, float] = {}
+
+        for candidate in picked:
+            host = candidate["host"] or ""
+            if host in rate_limited_hosts:
+                continue
+            wait_global = LINK_CHECK_GLOBAL_INTERVAL - (time.monotonic() - last_request_at)
+            wait_host = LINK_CHECK_HOST_INTERVAL - (time.monotonic() - last_host_at.get(host, 0.0))
+            wait = max(wait_global, wait_host, 0.0)
+            if wait > 0:
+                time.sleep(wait)
+            result = check_http_link(session, candidate["url"])
+            # Never carry server-set cookies between links.
+            session.cookies.clear()
+            last_request_at = time.monotonic()
+            last_host_at[host] = last_request_at
+            checked_wall = time.time()
+            checked_iso = datetime.now(timezone.utc).isoformat()
+            status = str(result.get("status") or LINK_STATUS_UNKNOWN)
+            cache[candidate["key"]] = {
+                "url": candidate["url"],
+                "host": host,
+                "status": status,
+                "http": result.get("http"),
+                "final_url": result.get("final_url") or "",
+                "detail": result.get("detail") or "",
+                "checked_at": checked_iso,
+                "checked_ts": checked_wall,
+            }
+            if result.get("rate_limited"):
+                rate_limited_hosts.add(host)
+                cooldown = LINK_CHECK_COOLDOWN_SECONDS
+                retry_after = result.get("retry_after")
+                if retry_after is not None:
+                    cooldown = max(cooldown, min(float(retry_after), float(LINK_CHECK_MAX_COOLDOWN_SECONDS)))
+                cooldown = min(float(cooldown), float(LINK_CHECK_MAX_COOLDOWN_SECONDS))
+                host_cooldowns[host] = {
+                    "until": checked_wall + cooldown,
+                    "reason": "HTTP " + str(result.get("http") or "rate limit"),
+                }
+            if status == LINK_STATUS_DEAD:
+                report["dead"] += 1
+                dead_scene_ids.update(candidate["scene_ids"])
+                if candidate.get("member"):
+                    report["member_dead"] += 1
+                log_info(
+                    f"Link check: DEAD {candidate['url']} (HTTP {result.get('http')}) - "
+                    f"{candidate['studio_name'] or 'unknown studio'}"
+                )
+            elif status == LINK_STATUS_ALIVE:
+                report["alive"] += 1
+                alive_scene_ids.update(candidate["scene_ids"])
+                if candidate.get("member"):
+                    report["member_alive"] += 1
+            elif status == LINK_STATUS_RESTRICTED:
+                report["restricted"] += 1
+            else:
+                report["unknown"] += 1
+            if candidate.get("member"):
+                report["member_checked"] += 1
+            report["checked"] += 1
+            report["results"].append(
+                {
+                    "scene_id": candidate["scene_id"],
+                    "scene_ids": candidate["scene_ids"],
+                    "title": candidate["title"],
+                    "studio_id": candidate["studio_id"],
+                    "studio": candidate["studio_name"],
+                    "url": candidate["url"],
+                    "host": host,
+                    "member": bool(candidate.get("member")),
+                    "status": status,
+                    "http": result.get("http"),
+                    "detail": result.get("detail") or "",
+                    "checked_at": checked_iso,
+                }
+            )
+        session.close()
+
+        # Anything selected but stopped by a 429/503, plus every candidate
+        # outside this batch, stays due for a later run.
+        report["remaining"] = max(0, len(candidates) - report["checked"]) + cooldown_skipped
+        report["rate_limited_hosts"] = sorted(rate_limited_hosts)
+        report["cached_urls"] = len(cache)
+
+        # The Dead link tag follows the checks: confirmed 404/410 scenes get
+        # it, scenes checked alive lose it. Restricted/unknown left alone.
+        dead_tag_id: Optional[str] = None
+        if self.options.dead_link_tag_name:
+            existing = self.stash.find_tag_by_name(self.options.dead_link_tag_name)
+            if existing:
+                dead_tag_id = str(existing["id"])
+            if dead_scene_ids and not self.options.dry_run:
+                dead_tag = self.stash.ensure_tag(self.options.dead_link_tag_name)
+                dead_tag_id = str(dead_tag["id"]) if dead_tag else None
+            if dead_tag_id and alive_scene_ids and not self.options.dry_run:
+                self.stash.bulk_scene_tags(sorted(alive_scene_ids), dead_tag_id, "REMOVE")
+        if dead_tag_id and dead_scene_ids and not self.options.dry_run:
+            self.stash.bulk_scene_tags(sorted(dead_scene_ids), dead_tag_id, "ADD")
+        report["dead_tagged"] = len(dead_scene_ids) if dead_tag_id else 0
+        report["alive_untagged"] = len(alive_scene_ids) if dead_tag_id else 0
+
+        if len(cache) > LINK_CHECK_CACHE_MAX:
+            kept = sorted(cache.items(), key=lambda item: item[1].get("checked_ts") or 0, reverse=True)
+            cache = dict(kept[:LINK_CHECK_CACHE_MAX])
+        if not self.options.dry_run:
+            save_hosts = {
+                host: entry
+                for host, entry in host_cooldowns.items()
+                if float(entry.get("until") or 0) > time.time()
+            }
+            self.stash.save_plugin_setting(
+                LINK_CHECK_CACHE_SETTING, json.dumps({"entries": cache, "hosts": save_hosts})
+            )
+            self.stash.save_plugin_setting(
+                LINK_CHECK_REPORT_SETTING, json.dumps(report)
+            )
         return report
 
     def run_status(self) -> Dict[str, Any]:
@@ -6116,7 +7232,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="smash.py",
         description="SMASH (Subscription Manager And Stream Handler) - Stash plugin task",
     )
-    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "rewrite", "export", "status", "submit", "probe"], default=None,
+    parser.add_argument("--mode", choices=["sync", "covers", "reconcile", "rewrite", "export", "status", "submit", "probe", "links", "cleanup_missing"], default=None,
                         help="Task mode (default: sync, or the 'mode' task argument).")
     parser.add_argument("--dry-run", action="store_true", help="Log actions without changing anything.")
     parser.add_argument("--full", action="store_true",
@@ -6124,6 +7240,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "every target (watermarks still advance afterwards).")
     parser.add_argument("--target", default=None,
                         help="Sync only the subscription with this StashDB studio id (box id).")
+    parser.add_argument("--studio-id", dest="link_studio_id", default=None,
+                        help="Links mode: only this local Stash studio id (with --depth for its descendants).")
+    parser.add_argument("--cleanup-studio-id", dest="cleanup_studio_id", default=None,
+                        help="cleanup_missing mode: only this local Stash studio id (and its descendants).")
+    parser.add_argument("--force", action="store_true",
+                        help="Links mode: re-check URLs even when a cached result is still fresh.")
     parser.add_argument("--limit", type=int, default=None,
                         help="Max scenes per studio per run (in covers mode: max covers fetched per run; "
                              "0 = no limit). Defaults to the plugin setting.")
@@ -6139,6 +7261,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "Defaults to the plugin setting.")
     parser.add_argument("--nolink-tag-name", dest="nolink_tag_name", default=None,
                         help="Name of the 'No link' (no usable stream link) tag. Defaults to the plugin setting.")
+    parser.add_argument("--dead-link-tag-name", dest="dead_link_tag_name", default=None,
+                        help="Name of the 'Dead link' tag applied by the link check. An empty value disables tagging.")
     parser.add_argument("--blocked-tag-name", dest="blocked_tag_name", default=None,
                         help="Name of the 'Blocked' (kept blocked scenes) tag. Defaults to the plugin setting.")
     parser.add_argument("--export-path", dest="export_path", default=None,
@@ -6159,6 +7283,27 @@ def build_parser() -> argparse.ArgumentParser:
 def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine], result: Dict[str, Any]) -> str:
     lines: List[str] = []
     prefix = "DRY RUN - " if options.dry_run else ""
+    if mode == "links":
+        lines.append(
+            f"{prefix}Link check ({result.get('scope')}): checked {result.get('checked', 0)} of "
+            f"{result.get('batch', 0)} in this batch - {result.get('alive', 0)} alive, "
+            f"{result.get('dead', 0)} dead, {result.get('restricted', 0)} login-walled, "
+            f"{result.get('unknown', 0)} unverified"
+        )
+        lines.append(
+            f"  {result.get('fresh_skipped', 0)} fresh cached link(s) skipped, "
+            f"{result.get('remaining', 0)} due for a later batch, "
+            f"{result.get('cached_urls', 0)} URL(s) cached"
+        )
+        for row in result.get("results") or []:
+            if row.get("status") == LINK_STATUS_DEAD:
+                lines.append(
+                    f"  - DEAD {row.get('url')} (HTTP {row.get('http')}) "
+                    f"- {row.get('studio') or 'unknown studio'}: {row.get('title') or 'Untitled scene'}"
+                )
+        if result.get("dead_tagged"):
+            lines.append(f"  Dead link tag: +{result['dead_tagged']} scene(s)")
+        return "\n".join(lines)
     if mode == "status":
         lines.append(f"{prefix}Subscription status:")
         for account in result.get("accounts") or []:
@@ -6245,6 +7390,21 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
         if remaining:
             lines.append(
                 f"  {len(remaining)} entr{'y' if len(remaining) == 1 else 'ies'} left in the queue (will retry)"
+            )
+        return "\n".join(lines)
+
+    if mode == "cleanup_missing":
+        if not result.get("found"):
+            lines.append(f'{prefix}Missing or Removed cleanup: no local "{MISSING_REMOVED_TAG_NAME}" tag; nothing to clean up.')
+        else:
+            scope = result.get("scope")
+            lines.append(
+                f"{prefix}Missing or Removed cleanup"
+                + (f" ({scope})" if scope else "")
+                + f": {result.get('deleted', 0)} fileless scene(s) "
+                f"deleted, {result.get('kept', 0)} kept (local file)"
+                + (f", {result.get('errors', 0)} error(s)" if result.get("errors") else "")
+                + "."
             )
         return "\n".join(lines)
 
@@ -6358,6 +7518,10 @@ def format_summary(mode: str, options: SyncOptions, engine: Optional[SyncEngine]
         if stats.get("blocked_scenes"):
             lines.append(
                 f"{prefix}Blocked tags: {stats['blocked_scenes']} scene(s) skipped at import."
+            )
+        if stats.get("missing_removed_skipped"):
+            lines.append(
+                f"{prefix}Missing or Removed: {stats['missing_removed_skipped']} scene(s) skipped at import."
             )
         blocked_parts = []
         if stats.get("blocked_deleted"):
@@ -6501,6 +7665,12 @@ def main(argv: Sequence[str]) -> int:
         elif mode == "probe":
             result = engine.run_probe()
             summary = format_summary(mode, options, engine, result)
+        elif mode == "links":
+            result = engine.run_link_check()
+            summary = format_summary(mode, options, engine, result)
+        elif mode == "cleanup_missing":
+            result = engine.run_cleanup_missing_removed()
+            summary = format_summary(mode, options, engine, result)
         else:
             result = engine.run_status()
             summary = format_summary(mode, options, None, result)
@@ -6515,9 +7685,10 @@ def main(argv: Sequence[str]) -> int:
         if mode == "status":
             report["status"] = result.get("targets")
             report["status_accounts"] = result.get("accounts")
-        # The probe's result goes to stashdb_stats (written by run_probe);
-        # it must not overwrite the sync report the page renders.
-        if mode != "probe" and not options.dry_run:
+        # The probe's result goes to stashdb_stats (written by run_probe) and
+        # the link check keeps its own report/cache - neither must overwrite
+        # the sync report the page renders.
+        if mode not in ("probe", "links", "cleanup_missing") and not options.dry_run:
             try:
                 stash.save_plugin_setting("last_sync_report", json.dumps(report))
             except ApiError as exc:

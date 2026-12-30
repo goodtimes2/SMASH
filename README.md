@@ -40,10 +40,27 @@ Setup help? Point your AI of choice at this README. The [route addons](#optional
 - **Missing content help.**
   Mark content that's gone from the site and export links + a ready-to-send
   e-mail to ask the studio for it back.
+- **Purge a studio.**
+  Each linked studio/sub-studio has a confirmed **Purge** action: it deletes
+  the studio's fileless scenes and removes it from the SMASH account so the
+  next sync cannot re-import it. Local-file scenes are kept unless you
+  explicitly tick **Delete local files too**.
+- **Careful manual link validation.**
+  A **Check links** button (whole next batch, or one studio) validates each
+  scene's actual watch link - normally the member-area link - with a cache,
+  strict pacing, no credentials/cookies, archive/metadata protection, and
+  429/503 host cooldowns. The panel lists failed/unverified member links from
+  the last run; only a clear 404/410 marks a scene `Dead link`.
 - **Blocked tags.**
   A tag selector for content you do not want to see: scenes carrying a
   blocked tag are skipped on import, and fileless ones already imported are
   deleted on the next tag run (downloaded scenes keep a `Blocked` tag).
+- **Missing or Removed handling.**
+  StashDB scenes tagged `Missing or Removed` are skipped on import by
+  default, with a panel listing every skipped scene and its StashDB link so
+  you can inspect or fix false tags. An optional cleanup handles scenes
+  imported before this check - fileless matches are deleted, local-file
+  scenes are kept and listed.
 - **Bundle addons.**
   Sites your subscription includes through the member area sit in the same
   account, and their Watch links open the member area automatically.
@@ -147,6 +164,16 @@ disabled studios on request, after showing the count and asking to confirm
 (local files are never touched). The **Blocked tags** row has the same
 **Remove blocked content** action for scenes carrying a blocked tag.
 
+Each linked studio, sub-studio and network entry also has a **Purge** action
+(the sub-studio grid row carries its own **Purge** link). It first counts the
+local studio's fileless and local-file scenes and opens a confirmation box:
+confirming deletes the fileless scenes, deletes empty studio records, and
+removes the entry from this SMASH account so the next sync cannot re-import
+it. Scenes with local files are kept - and the studio record is kept with
+them - unless you tick **Delete local files too** (permanent). If no local
+studio exists, **Purge** only removes the entry from SMASH. **Remove disabled
+content** remains the bulk cleanup for disabled studios.
+
 Optionally, give the account a **login** - the member-area user id/password
 you type when a Watch link opens the member site: click **Set credentials**
 on the account card, and the card and every entry row then offer one-tap
@@ -166,13 +193,17 @@ On the same page (or **Settings → Plugins → SMASH**):
 | Tag scenes & studios | on | Applies `Subscribed` + `Sub: <account>` tags |
 
 More tag names (`Missing download tag`, `Locked tag`, `Off-site link tag`,
-`No link tag`, `Blocked tag name`, plus the quick-tag names `Watch later tag
-name`, `Quick rating tag - good` and `Quick rating tag - best`), the
+`No link tag`, `Dead link tag`, `Blocked tag name`, plus the quick-tag names
+`Watch later tag name`, `Quick rating tag - good` and `Quick rating tag -
+best`), **Links per manual check** (default `20`, maximum `100`), **Skip
+Missing or Removed scenes** (on by default), the
 server-side `Export directory`, and the `Fetch covers after each sync` /
 `Fetch performer images after each sync` switches live in the same settings
 list - see
 [Expiry, coverage & prospects](#6-expiry-coverage--prospects),
-[Blocked tags](#blocked-tags) and
+[Blocked tags](#blocked-tags),
+[Broken or missing links](#broken-or-missing-links),
+[Missing or Removed](#missing-or-removed) and
 [Covers](#covers).
 
 ## 4. Run the sync
@@ -226,6 +257,14 @@ python3 ~/.stash/plugins/smash/smash.py --mode export --export-path /tmp/smash-e
 
 python3 ~/.stash/plugins/smash/smash.py --mode rewrite
 # re-applies the Stream URL rewrites rules to already-imported scenes
+
+python3 ~/.stash/plugins/smash/smash.py --mode links --limit 20
+# validates one small paced batch of stream links; add --studio-id <id>
+# (with --depth -1 for the studio and its descendants) to scope it
+
+python3 ~/.stash/plugins/smash/smash.py --mode cleanup_missing
+# optional cleanup: deletes fileless scenes tagged Missing or Removed,
+# keeps local-file scenes, and records the affected list
 ```
 
 After the sync finishes, open **Scenes**: the newly imported metadata-only
@@ -557,8 +596,30 @@ route to:
   tags. Plain Stash filters, no Stash or SMASH settings touched.
 * **Tags** - `Off-site link` marks those scenes and `No link` marks
   subscribed scenes with nothing the watch button can open (no URLs, or
-  metadata sites such as theporndb/data18/iafd only). Both names are
-  configurable.
+  metadata sites such as theporndb/data18/iafd only). `Dead link` marks
+  scenes whose live check returned a clear 404/410 (the name is
+  configurable; clear it to stop tagging). All three names are configurable.
+* **Link validation** - a manual **Check links (next N)** button at the top
+  of the panel, plus **Check links** on every studio row, queues the **Check
+  Stream Links** task; nothing crawls automatically. It checks the scene's
+  actual watch link - normally the rewritten member-area link
+  (`site-ma...` / `members...`), then the studio's public page - and checks
+  at most 20 links per run by default (max 100). Member/rewrite hosts are
+  included (they are the links this is meant to verify); metadata sites and
+  archive snapshots are skipped. To stay polite and avoid account/API bans:
+  * one request at a time, two seconds apart globally and four seconds per
+    host, using HEAD then a ranged GET only when HEAD is refused;
+  * a fresh session with **no cookies or credentials**, no StashDB calls,
+    private/local URLs rejected and redirects capped;
+  * results cached (dead links rechecked after 7 days, alive after 30 days,
+    login walls/errors after 3 days); a 429/503 parks the host for a day (or
+    its `Retry-After`, capped at a week);
+  * only a clear 404/410 is marked dead - login walls (401/403 or a redirect
+    to a login page), 429s, 5xx and transport errors stay unverified; a
+    later alive check removes the `Dead link` tag. The panel's **Link check
+    issues** block lists the last run's non-alive results (each marked
+    `member link` where applicable) with a direct link to the scene and the
+    checked URL, and **Dead links** gets its own group for tagged scenes.
 * **Report** - a **Broken or missing links** panel (its own section, next to
   the coverage report) shows a totals line with percentages of the whole
   subscribed catalog (the header badge carries the overall share) plus
@@ -679,6 +740,38 @@ local studios (additively - existing URLs are never changed) and keeps a
 `studio_hosts` map in the plugin settings for the UI. Studios without known
 URLs are left unjudged rather than flagged.
 
+### Missing or Removed
+
+StashDB has an editorial **`Missing or Removed`** scene tag meaning “the
+scene is no longer available from its original studio, or its original studio
+no longer exists.” It is not SMASH's `Missing` download tag - `Missing` just
+means the subscribed scene has no local file.
+
+SMASH handles `Missing or Removed` as unavailable by default:
+
+* **Skip on import** - StashDB scenes carrying the tag are not created or
+  updated. Turn off **Skip Missing or Removed scenes on import** in the
+  **Missing or Removed** panel to import them again.
+* **See what was skipped** - the panel lists the scenes skipped by the last
+  sync with title, studio, date and a direct **StashDB** link, plus a filter
+  box, so you can check the tag or fix a scene that was marked by mistake.
+* **Optional cleanup** - for scenes imported before this check existed, use
+  **Preview cleanup** to load a filterable list of local matches grouped by
+  network, sub-studio and studio - the same folding flow as the broken-links
+  panel - with their StashDB links and fileless/local status. Scenes with no
+  studio roll into their own **Unknown studio** group. Expand a studio
+  to see its scenes; each preview row has **Repair** helpers like the
+  broken-link repair box: the scene's cover and performers, member-site
+  title/plain-title and performer search links, a URL input with **Save
+  link**, and an **Open on StashDB** link for fixing a wrong tag. Scenes that
+  also carry one of your **Blocked tags** are marked `blocked tag`; blocked
+  wins over Missing or Removed as the skip reason. **Clean up existing** then queues
+  **Clean Up Missing or Removed**: fileless matches are deleted; scenes with
+  local files are kept (your downloads are untouched) and listed with their
+  StashDB links. Each network, sub-studio and studio row in the preview also
+  has its own **Clean up** action, which limits the deletion to that studio
+  and its sub-studios. The task makes no StashDB calls.
+
 ### "Worth it?" stats
 
 Before subscribing (or renewing), the **Prospects** panel and the
@@ -689,7 +782,9 @@ Before subscribing (or renewing), the **Prospects** panel and the
 * your local scene count, your newest local scene and an approximate
   missing count,
 * coverage by decade - where the catalog lives vs how much of each era
-  you already have.
+  you already have,
+* how many StashDB scenes tagged `Missing or Removed` were excluded from
+  the catalog counts.
 
 The StashDB numbers run through the plugin's own backend: the page queues
 the **Check Worth-It Stats** task (the browser cannot reach StashDB -
@@ -697,7 +792,10 @@ Stash's CSP blocks external connections) and picks the result up from the
 plugin settings once it lands, so the numbers can take a couple of seconds
 to appear; the **Refresh** link re-runs a check on demand. Lookups are a
 handful of count queries, cached for ten minutes, so the stash-box rate
-limit stays happy. A studio that actually has sub-studios is measured as a
+limit stays happy. Scenes tagged `Missing or Removed` on StashDB are left
+out of the catalog, pace, latest-release and decade counts (the excluded
+count is shown separately), so they do not inflate what the subscription is
+worth. A studio that actually has sub-studios is measured as a
 network, so its catalog number covers the whole family. The exact missing
 list only exists for content you already imported. Expired accounts also
 get a **"Renew? See what you'd get"** expander with the same numbers plus
@@ -770,9 +868,11 @@ plugins/smash/
 | Fetch Performer Images | `performers` | Fill the photos missing from StashDB-linked performers (one paced lookup per performer, resumable; queued automatically after each sync) |
 | Fetch Studio Images | `studio_images` | Fill the covered studios' missing StashDB logos (the same backfill each sync runs) |
 | Apply Subscription Tags | `reconcile` | Tags only (`Subscribed`, `Sub:`, `Missing`, `Locked`, `Off-site link`, `No link`) plus the blocked-tags cleanup (fileless matches deleted, kept ones `Blocked`-tagged), no StashDB import |
+| Clean Up Missing or Removed | `cleanup_missing` | Optional cleanup for already-imported scenes tagged `Missing or Removed`: deletes fileless matches, keeps local files, saves the affected list with StashDB links; no StashDB calls |
 | Export Coverage & Missing List | `export` | Coverage per account/studio + missing-list and known-missing-links (studio outreach) files, no library changes |
+| Check Stream Links | `links` | Manual paced batch validation of each scene's actual watch/member link (cached, no credentials or StashDB calls; 404/410 gets the `Dead link` tag), queued from the Broken or missing links panel |
 | Submit StashDB Updates | `submit` | URL edits queued from the panel, submitted to StashDB server-side (no library changes) |
-| Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count), cached in `stashdb_stats`; no library changes |
+| Check Worth-It Stats | `probe` | One studio/network worth-it lookup for the page's "Worth it?" buttons (catalog size, 30-day pace, latest release, since-date count, excluding StashDB `Missing or Removed` scenes), cached in `stashdb_stats`; no library changes |
 | Subscription Status | `status` | Resolve studios, print counts and account expiry, no changes |
 
 ## Troubleshooting

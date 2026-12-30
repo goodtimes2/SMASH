@@ -1295,6 +1295,77 @@ a.sm-coverage-link:hover {
   font-weight: 700;
 }
 
+/* Dead links: the automated check's confirmed 404/410 group. */
+.sm-linkcheck-dead .name,
+.sm-linkcheck-dead .num {
+  color: #f87171;
+}
+
+.sm-linkcheck-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin: 0.4rem 0 0.6rem;
+}
+
+.sm-linkcheck-issues {
+  margin-bottom: 0.6rem;
+}
+
+.sm-linkcheck-issues-head {
+  background: rgba(248, 113, 113, 0.07);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+.sm-linkcheck-issues-head .num {
+  color: #f87171;
+}
+
+.sm-linkcheck-issues .sm-linkcheck-scene {
+  margin-left: 0;
+}
+
+.sm-missing-removed-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin: 0.5rem 0 0.6rem;
+}
+
+.sm-missing-removed-report {
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--sm-border);
+}
+
+.sm-missing-removed-toolbar {
+  margin: 0.35rem 0;
+}
+
+.sm-missing-removed-list .sm-linkcheck-scene {
+  margin-left: 0;
+}
+
+.sm-missing-removed-list .sm-repair-box {
+  margin-left: 0;
+}
+
+.sm-missing-removed-block {
+  margin-bottom: 0.25rem;
+}
+
+.sm-missing-removed-scenes {
+  margin-left: 1.5rem;
+}
+
+.sm-chip-dead {
+  border-color: rgba(248, 113, 113, 0.5);
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.1);
+}
+
 .sm-host-chip {
   display: inline-flex;
   align-items: center;
@@ -1615,6 +1686,22 @@ a.sm-coverage-link:hover {
 .sm-silence-box {
   background: rgba(255, 194, 102, 0.05);
   border-color: rgba(255, 194, 102, 0.35);
+}
+
+/* Purge studio confirmation: destructive, so keep the warning red. */
+.sm-purge-box {
+  background: rgba(248, 113, 113, 0.05);
+  border-color: rgba(248, 113, 113, 0.35);
+  margin-left: 0;
+}
+
+.sm-purge-box .sm-repair-old {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.sm-child-purge {
+  color: #fca5a5;
 }
 
 /* The box's explanation is prose - the repair box's line is a URL, so
